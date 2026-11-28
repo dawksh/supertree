@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"time"
 
@@ -154,6 +155,13 @@ func daemonStatus(ctx context.Context, options workspace.Options, socket string)
 }
 
 func startDaemon(ctx context.Context, options workspace.Options, socket string) (rpc.Status, error) {
+	return startDaemonMode(ctx, options, socket, false)
+}
+
+func startDaemonMode(ctx context.Context, options workspace.Options, socket string, native bool) (rpc.Status, error) {
+	if err := rpc.CheckAssembly(options.StateDir, native, true); err != nil {
+		return rpc.Status{}, err
+	}
 	// Serialize the check and launch across CLI processes. The daemon's own
 	// lock alone does not prevent a losing child from exiting before the winner
 	// is ready to answer status requests.
@@ -183,7 +191,7 @@ func startDaemon(ctx context.Context, options workspace.Options, socket string) 
 	}
 	status, err := daemonStatus(deadline, options, socket)
 	if err == nil && status.Running {
-		if status.WorktreeRoot != options.WorktreeRoot || status.TmuxSocket != options.TmuxSocket {
+		if status.WorktreeRoot != options.WorktreeRoot || (!native && status.TmuxSocket != options.TmuxSocket) || slices.Contains(status.Capabilities, "native-workspace-metadata") != native {
 			return status, &command.Error{Code: "configuration_mismatch", Message: "daemon uses different workspace or tmux settings; stop it before starting with this configuration"}
 		}
 		return status, nil
@@ -202,7 +210,11 @@ func startDaemon(ctx context.Context, options workspace.Options, socket string) 
 	if err != nil {
 		return status, err
 	}
-	child := exec.Command(executable, "daemon", "serve")
+	childArgs := []string{"daemon", "serve"}
+	if native {
+		childArgs = []string{"native", "daemon", "serve", "--native-state", options.StateDir, "--worktree-root", options.WorktreeRoot, "--directory", options.Directory}
+	}
+	child := exec.Command(executable, childArgs...)
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// The same flock must outlive the initiating CLI, including on SIGKILL.
 	// The child releases its copy only once it can answer status requests.

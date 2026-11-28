@@ -129,6 +129,89 @@ editor, at the new terminal size. Only one attachment owns input and geometry;
 their last screen and exit status until an explicit restart. The client restores
 terminal modes and the alternate screen on normal exit; after a forced client
 kill the outer terminal may need `reset`.
+The experimental workspace client composes saved native tabs and split panes:
+
+```sh
+native_root="$PWD/.dev/native-core"
+st native daemon start --native-state "$native_root" --directory "$PWD"
+st next terminal host start --state "$native_root/native-host"
+printf '{}\n' | st native invoke --native-state "$native_root" --method command.list
+st native workspace --native-state "$native_root" --workspace <workspace-id>
+# Stop control only; programs remain in the independent terminal host:
+st native daemon stop --native-state "$native_root"
+```
+
+Use a new private root for native control; legacy and unmarked nonempty roots
+are rejected. Native mode ignores the legacy socket override and never starts
+its host implicitly. This stage requires explicitly saved buffers: inspect
+`workspace.inspect`, launch programs with `terminal.launch`, then seed their
+ordered tabs and terminal IDs with `buffer.save`. Send arguments as JSON on stdin
+to `native invoke --method <command>`; `command.list` supplies the exact schemas.
+One-command setup, worktree creation and automatic tab recipes come later.
+
+| Workspace key | Action |
+|---|---|
+| Option-w | Buffer picker; arrows, Enter, Escape |
+| Option-1…9 | Ordered tab slots |
+| Option-h/j/k/l | Focus left/down/up/right |
+| Option-Shift-h/j/k/l | Move the focused pane |
+| Option-z | Zoom the focused pane |
+| Option-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
+| Option-o | Hide, restore, move, tab reorder, and separately confirmed stop/force stop |
+| Option-v | Fresh recipe or existing terminal beside the current pane |
+| Option-m | Merge another local tab into this tab |
+| Option-Shift-v | Borrow a terminal from another buffer |
+| Option-u / Enter on a source holder | Return a merged or borrowed terminal |
+| Option-/ | Help, including alternatives for unavailable shifted Meta keys |
+| Option-q | Detach |
+
+A buffer has one writable view; add `--read-only` for another viewer. Hidden
+panes keep running at their last size. Narrow windows temporarily show one pane
+without changing the saved arrangement. A merge or loan preserves the terminal's
+owner, cwd, PID, generation and conversation; it leaves a source holder, rather
+than copying a conversation. Detach retains loans. Conflicting views and stale
+revisions fail explicitly. Background updates preserve selection and never
+redirect input to a newly selected pane.
+
+Managed buffers use `pane.edit`, `pane.split`, `tab.reorder`, `tab.merge`,
+`terminal.borrow` and `terminal.return`; raw metadata saves cannot bypass their
+input fences. Each operation needs a stable request ID and expected revisions
+for every affected buffer. Repeating the same request reconciles its outcome;
+a different payload conflicts. Transfers journal their intent, quiesce the old
+writer, commit the compound layout and loan, then activate the new binding.
+Control restarts reconcile pending phases; host loss never automatically
+relaunches an old operation. Direct writable single-terminal attachment remains
+available for unmanaged terminals; use workspace attachment for managed panes.
+
+Fresh programs use trusted user recipes, read once when the client starts, from
+`$XDG_CONFIG_HOME/supertree/config.toml` (default `~/.config/supertree/config.toml`).
+Override with `--native-config` or `ST_NATIVE_CONFIG`. The minimal format is:
+
+```toml
+version = 1
+[programs.agent]
+role = "agent"
+fresh_argv = ["codex", "--no-daemon"]
+cwd = "."
+[programs.editor]
+role = "editor"
+fresh_argv = ["nvim"]
+cwd = "."
+[programs.shell]
+role = "shell"
+fresh_argv = ["/bin/zsh", "-l"]
+cwd = "."
+```
+
+Arguments are literal argv; cwd must resolve inside the owning worktree. A fresh
+recipe starts a new process; application-defined resume arguments can still
+resume application state. Missing configuration uses the recipes above (with
+`$SHELL`, falling back to `/bin/sh`). Unknown fields, duplicate TOML keys and
+oversized files are rejected. Full key remapping and live configuration reload
+remain later stages. The host currently retains at most eight terminal IDs,
+including stopped programs, and 128 launch receipts. Placement history retains
+128 request outcomes; hiding a pane does not free a terminal or history slot.
+
 The provisional binary still imports the legacy UI's startup color probe;
 terminals that ignore that query can add about five seconds before attachment.
 
@@ -136,9 +219,8 @@ Screen updates use bounded, complete snapshots with geometry revisions; slow
 viewers coalesce updates while the host continues reading every PTY. Input has
 per-attachment leases, sequence numbers and acknowledgements. Unacknowledged
 input is never automatically replayed. Paste is limited to 64 KiB; an oversized
-bracketed paste is drained and rejected before sending it to the program. Mouse
-forwarding, advanced graphics and multi-pane composition are not implemented
-in this single-terminal client. Child clipboard, title and hyperlink escapes
+bracketed paste is drained and rejected before sending it to the program. Mouse forwarding and advanced graphics are not implemented. Use the workspace
+client for multi-pane composition. Child clipboard, title and hyperlink escapes
 cannot pass through to the outer terminal.
 
 Low-level `terminal

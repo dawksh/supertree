@@ -21,6 +21,9 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	}
 	lease := ""
 	if err == nil && !req.ReadOnly {
+		err = h.allowAttachment(req, r.Info.TerminalID)
+	}
+	if err == nil && !req.ReadOnly {
 		if h.writers[r.Info.TerminalID] != "" {
 			err = failure("writer_busy", "terminal has a writer; detach it before requesting another")
 		} else {
@@ -37,10 +40,15 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	if err != nil {
 		if lease != "" {
 			delete(h.writers, r.Info.TerminalID)
+			delete(h.writerHandles, r.Info.TerminalID)
 		}
 		h.mu.Unlock()
 		_ = writeFrame(conn, responseError(err))
 		return
+	}
+	readerDone := make(chan struct{})
+	if lease != "" {
+		h.writerHandles[r.Info.TerminalID] = &writerHandle{conn: conn, done: readerDone, view: req.View}
 	}
 	h.mu.Unlock()
 	ctx, cancel := context.WithCancel(parent)
@@ -48,7 +56,6 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	control := make(chan Response, 16)
-	readerDone := make(chan struct{})
 	go h.readAttachment(ctx, conn, req, r.Info, p, lease, control, readerDone)
 	defer func() {
 		cancel()
@@ -58,6 +65,10 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		h.mu.Lock()
 		if lease != "" && h.writers[r.Info.TerminalID] == lease {
 			delete(h.writers, r.Info.TerminalID)
+			delete(h.writerHandles, r.Info.TerminalID)
+		}
+		if w := h.writerHandles[r.Info.TerminalID]; w != nil && w.conn == conn {
+			delete(h.writerHandles, r.Info.TerminalID)
 		}
 		h.mu.Unlock()
 	}()
@@ -65,10 +76,10 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		return writeFrame(conn, response)
 	}
-	if send(Response{Event: "attached", Attached: &Attached{Info: info, Lease: lease, ReadOnly: req.ReadOnly}}) != nil {
+	if send(Response{Event: "attached", Attached: &Attached{Info: info, Lease: lease, ReadOnly: req.ReadOnly, Binding: req.Binding}}) != nil {
 		return
 	}
-	if sendSnapshot(send, initial, info) != nil {
+	if sendSnapshot(send, boundScreen(initial, req.Binding), info) != nil {
 		return
 	}
 	lastPaint := time.Now()
@@ -91,7 +102,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 					_ = send(responseError(err))
 					return
 				}
-				if sendSnapshot(send, frame, current) != nil {
+				if sendSnapshot(send, boundScreen(frame, req.Binding), current) != nil {
 					return
 				}
 				lastPaint = time.Now()
@@ -114,7 +125,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 				return
 			}
 			if frame.Sequence != lastSequence {
-				if sendSnapshot(send, frame, current) != nil {
+				if sendSnapshot(send, boundScreen(frame, req.Binding), current) != nil {
 					return
 				}
 				lastSequence = frame.Sequence

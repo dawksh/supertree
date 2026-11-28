@@ -24,6 +24,12 @@ class NativeCheck(harness.HarnessCheck):
         return str(Path(os.environ["SUPERTREE_TEST_SANDBOX"]) / "tmp")
 
     def attach_command(self):
+        if self.args.workspace_client:
+            command = [self.binary, "native", "workspace", "--native-state", self.control,
+                       "--workspace", self.workspace_id, "--directory", self.workspace]
+            if self.remote:
+                command = ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command]
+            return command
         command = [self.binary, "native", "attach", "--state", self.state,
                    "--terminal", "codex", "--generation", "1"]
         if self.remote:
@@ -44,6 +50,13 @@ class NativeCheck(harness.HarnessCheck):
             with self.reader_lock:
                 ready = b"\x1b[?1049h" in self.outer_tail
             if ready:
+                if self.args.workspace_client:
+                    until = time.monotonic() + 10
+                    while time.monotonic() < until:
+                        if "codex" in self.native_request("native.session", {}).get("writers", []):
+                            return
+                        time.sleep(.05)
+                    raise RuntimeError("workspace compositor did not attach its Codex pane")
                 return
             time.sleep(.05)
         raise RuntimeError("native client did not acquire its outer terminal")
@@ -62,6 +75,15 @@ class NativeCheck(harness.HarnessCheck):
 
     def request(self, operation, value):
         command = [self.binary, "terminal", operation, "--state", self.state]
+        if self.remote:
+            command = self.ssh + ["--", self.args.ssh, shlex.join(
+                ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command])]
+        return json.loads(subprocess.check_output(command, input=json.dumps(value),
+                          env=self.env, text=True, stderr=subprocess.PIPE, timeout=20))
+
+    def native_request(self, method, value):
+        command = [self.binary, "native", "invoke", "--native-state", self.control,
+                   "--directory", self.workspace, "--method", method]
         if self.remote:
             command = self.ssh + ["--", self.args.ssh, shlex.join(
                 ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command])]
@@ -94,6 +116,14 @@ class NativeCheck(harness.HarnessCheck):
                     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY")
             child_env = {key: self.env[key] for key in keys if key in self.env}
         self.run(["git", "-C", self.workspace, "init", "-q", "-b", "main"])
+        if self.args.workspace_client:
+            self.control = str(PurePosixPath(self.base) / "native-core")
+            self.run([self.binary, "native", "daemon", "start", "--native-state", self.control,
+                      "--directory", self.workspace, "--worktree-root", str(PurePosixPath(self.base) / "trees")])
+            self.workspace_id = self.native_request("workspace.inspect", {})["workspaces"][0]["id"]
+            self.state = str(PurePosixPath(self.control) / "native-host")
+        else:
+            self.workspace_id = "native-fixture"
         status = json.loads(self.run([self.binary, "terminal", "host", "start", "--state", self.state]))
         self.epoch = status["epoch"]
         self.started = True
@@ -105,11 +135,18 @@ class NativeCheck(harness.HarnessCheck):
                     ("shell", [self.executable("zsh"), "-f", "-i"])]
         for ident, argv in programs:
             launch = dict(request_id="fixture-" + ident, terminal_id=ident, generation=1,
-                          definition=dict(workspace_id="native-fixture", executable=argv[0], args=argv[1:],
+                          definition=dict(workspace_id=self.workspace_id, executable=argv[0], args=argv[1:],
                                           directory=self.workspace, environment=child_env, columns=140, rows=40))
             result = self.request("ensure", dict(epoch=self.epoch, launch=launch))["info"]
             if result["state"] != "running":
                 raise RuntimeError("native fixture program did not start")
+        if self.args.workspace_client:
+            tabs = [dict(id=ident, name=ident, root=ident + "-pane",
+                         nodes=[dict(id=ident + "-pane", kind="pane", terminal_id=ident)])
+                    for ident, _ in programs]
+            document = dict(version=1, workspace_id=self.workspace_id,
+                            terminals=[dict(id=ident) for ident, _ in programs], tabs=tabs, loans=[])
+            self.native_request("buffer.save", dict(edits=[dict(expected_revision=0, buffer=document)]))
         self.pids = [frame["PID"] for frame in self.frames()]
         self.attach()
         initial = self.wait(lambda text: "Trust this folder?" in text or (
@@ -162,6 +199,9 @@ print("\\n".join("".join(cell.get("t"," ") for cell in cells[i:i+width]) for i i
             if self.child is not None:
                 self.detach(crash=True)
         finally:
+            if hasattr(self, "control"):
+                self.run([self.binary, "native", "daemon", "stop", "--native-state", self.control,
+                          "--directory", self.workspace])
             if self.started:
                 self.run([self.binary, "terminal", "host", "stop", "--state", self.state, "--force"])
             if failed:

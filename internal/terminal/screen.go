@@ -16,6 +16,7 @@ type Cell struct {
 	Underline      uint8       `json:"u,omitempty"`
 }
 type Screen struct {
+	Binding           int64  `json:"binding,omitempty"`
 	HostEpoch         string `json:"host_epoch"`
 	TerminalID        string `json:"terminal_id"`
 	Generation        int64  `json:"generation"`

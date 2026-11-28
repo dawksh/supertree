@@ -12,6 +12,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 
+	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/command"
 )
 
@@ -102,19 +103,41 @@ type Status struct {
 
 // Request is private local transport, not an agent terminal-input primitive.
 // Every connection starts with hello; mutations require its exact host epoch.
+type Binding struct {
+	TerminalID string          `json:"terminal_id"`
+	Location   buffer.Location `json:"location"`
+	Version    int64           `json:"version"`
+}
+
+// Placement is private coordination between the native core and host.
+// A prepared operation fences writers without touching the PTY or its size.
+type Placement struct {
+	OperationID string    `json:"operation_id"`
+	View        string    `json:"view,omitempty"`
+	Before      []Binding `json:"before"`
+	After       []Binding `json:"after"`
+}
+type ViewClaim struct {
+	WorkspaceID string `json:"workspace_id"`
+	Token       string `json:"token,omitempty"`
+}
 type Request struct {
-	Version   int     `json:"version"`
-	Namespace string  `json:"namespace"`
-	Op        string  `json:"op"`
-	Epoch     string  `json:"epoch,omitempty"`
-	Launch    *Launch `json:"launch,omitempty"`
-	Target    *Target `json:"target,omitempty"`
-	Force     bool    `json:"force,omitempty"`
-	Row       int     `json:"row,omitempty"`
-	Rows      int     `json:"rows,omitempty"`
-	ReadOnly  bool    `json:"read_only,omitempty"`
-	Input     *Input  `json:"input,omitempty"`
-	Resize    *Resize `json:"resize,omitempty"`
+	View      string     `json:"view,omitempty"`
+	Binding   int64      `json:"binding,omitempty"`
+	Placement *Placement `json:"placement,omitempty"`
+	Claim     *ViewClaim `json:"claim,omitempty"`
+	Version   int        `json:"version"`
+	Namespace string     `json:"namespace"`
+	Op        string     `json:"op"`
+	Epoch     string     `json:"epoch,omitempty"`
+	Launch    *Launch    `json:"launch,omitempty"`
+	Target    *Target    `json:"target,omitempty"`
+	Force     bool       `json:"force,omitempty"`
+	Row       int        `json:"row,omitempty"`
+	Rows      int        `json:"rows,omitempty"`
+	ReadOnly  bool       `json:"read_only,omitempty"`
+	Input     *Input     `json:"input,omitempty"`
+	Resize    *Resize    `json:"resize,omitempty"`
 }
 
 type Input struct {
@@ -131,6 +154,7 @@ type Resize struct {
 	Rows    int    `json:"rows"`
 }
 type Attached struct {
+	Binding  int64  `json:"binding,omitempty"`
 	Info     Info   `json:"info"`
 	Lease    string `json:"lease,omitempty"`
 	ReadOnly bool   `json:"read_only"`
@@ -142,6 +166,9 @@ type Ack struct {
 }
 
 type Response struct {
+	Writers  []string       `json:"writers,omitempty"`
+	Bindings []Binding      `json:"bindings,omitempty"`
+	View     *ViewClaim     `json:"view,omitempty"`
 	Event    string         `json:"event,omitempty"`
 	Attached *Attached      `json:"attached,omitempty"`
 	Ack      *Ack           `json:"ack,omitempty"`

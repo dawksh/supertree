@@ -440,6 +440,7 @@ class DesktopHarnessCheck(HarnessCheck):
 def main(pty_check=HarnessCheck, desktop_check=DesktopHarnessCheck):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--authenticated", action="store_true")
+    parser.add_argument("--workspace-client", action="store_true", help="exercise the native workspace compositor instead of single-terminal attachment")
     parser.add_argument("--codex-home", default="")
     parser.add_argument("--binary", required=True)
     parser.add_argument("--ssh", default="")
