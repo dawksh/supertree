@@ -1,0 +1,294 @@
+package muxui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/nativeconfig"
+)
+
+// Actions name user intent. Raw keys/paste never enter this catalog, which is
+// shared by effective bindings, help and the palette (and later recordings).
+type actionID string
+type clientAction struct {
+	ID      actionID
+	Title   string
+	Keys    []string
+	Mutates bool
+}
+type keymap struct {
+	actions []clientAction
+	keys    map[string]actionID
+	prefix  string
+}
+
+func actionCatalog() []clientAction {
+	actions := []clientAction{
+		{ID: "buffer.pick", Title: "Switch buffer", Keys: []string{"alt+w"}},
+		{ID: "buffer.next", Title: "Next buffer", Keys: []string{"alt+j"}},
+		{ID: "buffer.previous", Title: "Previous buffer", Keys: []string{"alt+k"}},
+		{ID: "buffer.last", Title: "Return to last buffer", Keys: []string{"alt+tab"}},
+		{ID: "buffer.new", Title: "New worktree / setup"},
+		{ID: "sidebar.toggle", Title: "Toggle sidebar", Keys: []string{"alt+B"}},
+		{ID: "sidebar.focus", Title: "Focus sidebar", Keys: []string{"alt+s"}},
+		{ID: "tab.next", Title: "Next tab", Keys: []string{"alt+n"}},
+		{ID: "tab.previous", Title: "Previous tab", Keys: []string{"alt+p"}},
+		{ID: "tab.primary", Title: "Toggle first two tabs", Keys: []string{"alt+e"}},
+		{ID: "pane.left", Title: "Focus pane left", Keys: []string{"alt+h", "alt+left"}},
+		{ID: "pane.right", Title: "Focus pane right", Keys: []string{"alt+l", "alt+right"}},
+		{ID: "pane.up", Title: "Focus pane above", Keys: []string{"alt+up"}},
+		{ID: "pane.down", Title: "Focus pane below", Keys: []string{"alt+down"}},
+		{ID: "pane.move-left", Title: "Move pane left", Keys: []string{"alt+H"}, Mutates: true},
+		{ID: "pane.move-right", Title: "Move pane right", Keys: []string{"alt+L"}, Mutates: true},
+		{ID: "pane.move-up", Title: "Move pane above", Keys: []string{"alt+K"}, Mutates: true},
+		{ID: "pane.move-down", Title: "Move pane below", Keys: []string{"alt+J"}, Mutates: true},
+		{ID: "pane.zoom", Title: "Toggle pane zoom", Keys: []string{"alt+z"}},
+		{ID: "pane.resize", Title: "Resize split", Keys: []string{"alt+r"}, Mutates: true},
+		{ID: "pane.actions", Title: "Pane actions", Keys: []string{"alt+o"}},
+		{ID: "pane.restore", Title: "Restore hidden terminal", Mutates: true},
+		{ID: "tab.move-left", Title: "Move tab left", Mutates: true},
+		{ID: "tab.move-right", Title: "Move tab right", Mutates: true},
+		{ID: "pane.hide", Title: "Hide pane (keep program running)", Keys: []string{"alt+0"}, Mutates: true},
+		{ID: "pane.split", Title: "Start new program or merge existing", Keys: []string{"alt+v"}, Mutates: true},
+		{ID: "pane.merge", Title: "Merge local terminal here", Keys: []string{"alt+m"}, Mutates: true},
+		{ID: "pane.borrow", Title: "Borrow terminal from another buffer", Keys: []string{"alt+V"}, Mutates: true},
+		{ID: "pane.return", Title: "Return borrowed / merged terminal", Keys: []string{"alt+u"}, Mutates: true},
+		{ID: "pane.stop", Title: "Stop program (confirm)", Keys: []string{"alt+x"}, Mutates: true},
+		{ID: "pane.force-stop", Title: "Force stop program (confirm)", Mutates: true},
+		{ID: "view.reconnect", Title: "Reconnect same programs"},
+		{ID: "actions", Title: "Action palette", Keys: []string{"alt+space"}},
+		{ID: "help", Title: "Help / effective keys", Keys: []string{"alt+/"}},
+		{ID: "detach", Title: "Detach (keep programs running)", Keys: []string{"alt+q", "alt+Q"}},
+	}
+	for slot := 1; slot <= 9; slot++ {
+		actions = append(actions, clientAction{ID: actionID(fmt.Sprintf("tab.%d", slot)), Title: fmt.Sprintf("Select tab slot %d", slot), Keys: []string{fmt.Sprintf("alt+%d", slot)}})
+	}
+	return actions
+}
+func parseBinding(text string) (uv.Key, error) {
+	parts := strings.Split(text, "+")
+	var k uv.Key
+	for _, mod := range parts[:len(parts)-1] {
+		switch mod {
+		case "alt":
+			k.Mod |= uv.ModAlt
+		case "ctrl":
+			k.Mod |= uv.ModCtrl
+		case "shift":
+			k.Mod |= uv.ModShift
+		default:
+			return k, fmt.Errorf("unsupported key modifier; use alt, ctrl or shift")
+		}
+	}
+	last := parts[len(parts)-1]
+	named := map[string]rune{"space": ' ', "tab": uv.KeyTab, "enter": uv.KeyEnter, "escape": uv.KeyEscape, "left": uv.KeyLeft, "right": uv.KeyRight, "up": uv.KeyUp, "down": uv.KeyDown, "home": uv.KeyHome, "end": uv.KeyEnd, "pageup": uv.KeyPgUp, "pagedown": uv.KeyPgDown, "backspace": uv.KeyBackspace, "delete": uv.KeyDelete}
+	if code, ok := named[last]; ok {
+		k.Code = code
+	} else if strings.HasPrefix(last, "f") && len(last) <= 3 {
+		n, err := strconv.Atoi(last[1:])
+		if err != nil || n < 1 || n > 12 {
+			return k, fmt.Errorf("unsupported function key")
+		}
+		k.Code = uv.KeyF1 + rune(n-1)
+	} else if utf8.RuneCountInString(last) == 1 {
+		k.Code, _ = utf8.DecodeRuneInString(last)
+		if unicode.IsControl(k.Code) {
+			return k, fmt.Errorf("use a named control key")
+		}
+	} else {
+		return k, fmt.Errorf("invalid key; use a single character, a named key or f1-f12")
+	}
+	return k, nil
+}
+func keyName(k uv.Key) string {
+	if unicode.IsUpper(k.Code) {
+		k.Code = unicode.ToLower(k.Code)
+		k.Mod |= uv.ModShift
+	}
+	k.Mod &^= uv.ModCapsLock | uv.ModNumLock
+	k.Text = ""
+	k.ShiftedCode = 0
+	k.BaseCode = 0
+	return k.Keystroke()
+}
+func buildKeymap(config nativeconfig.Config) (*keymap, error) {
+	m := &keymap{actions: actionCatalog(), keys: map[string]actionID{}}
+	for id := range config.Bindings {
+		known := false
+		for _, a := range m.actions {
+			known = known || a.ID == actionID(id)
+		}
+		if !known {
+			return nil, fmt.Errorf("unknown native action %q", id)
+		}
+	}
+	for i := range m.actions {
+		a := &m.actions[i]
+		if binding, ok := config.Bindings[string(a.ID)]; ok {
+			a.Keys = nil
+			if binding != "" {
+				a.Keys = []string{binding}
+			}
+		}
+		for _, text := range a.Keys {
+			k, err := parseBinding(text)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", a.ID, err)
+			}
+			name := keyName(k)
+			if old, ok := m.keys[name]; ok && old != a.ID {
+				return nil, fmt.Errorf("native key %q is assigned to both %s and %s", text, old, a.ID)
+			}
+			m.keys[name] = a.ID
+		}
+	}
+	reachable := false
+	for _, id := range m.keys {
+		reachable = reachable || id == "actions" || id == "help" || id == "detach"
+	}
+	if !reachable {
+		return nil, fmt.Errorf("keep a key for actions, help or detach so the workspace remains escapable")
+	}
+	if config.Keyboard.Prefix != "" {
+		k, err := parseBinding(config.Keyboard.Prefix)
+		if err != nil {
+			return nil, err
+		}
+		if k.Mod&uv.ModCtrl == 0 && (k.Code < uv.KeyF1 || k.Code > uv.KeyF12) {
+			return nil, fmt.Errorf("native prefix must use Control or a function key")
+		}
+		m.prefix = keyName(k)
+		if _, ok := m.keys[m.prefix]; ok {
+			return nil, fmt.Errorf("native prefix conflicts with an action key")
+		}
+	}
+	return m, nil
+}
+func (u *workspaceUI) dispatch(id actionID) {
+	if u.sidebarFocused && (strings.HasPrefix(string(id), "pane.") || strings.HasPrefix(string(id), "tab.move-")) {
+		u.message = "Enter selects the sidebar buffer; Escape returns to its pane"
+		return
+	}
+	if strings.HasPrefix(string(id), "tab.") {
+		if n, err := strconv.Atoi(strings.TrimPrefix(string(id), "tab.")); err == nil {
+			if b := u.saved(); b != nil && n >= 1 && n <= len(b.Buffer.Tabs) {
+				u.chooseTab(b.Buffer.Tabs[n-1].ID)
+				u.reconcile()
+			}
+			return
+		}
+	}
+	for _, a := range u.keys.actions {
+		if a.ID == id && a.Mutates && (u.readOnly || u.view == nil) {
+			u.message = "Writable view required"
+			return
+		}
+	}
+	switch id {
+	case "detach":
+		u.wantDetach = true
+	case "buffer.pick":
+		u.bufferPicker()
+	case "buffer.next":
+		u.cycleBuffer(1)
+	case "buffer.previous":
+		u.cycleBuffer(-1)
+	case "buffer.last":
+		u.lastBuffer()
+	case "buffer.new":
+		u.newTreeHelp()
+	case "sidebar.toggle":
+		u.sidebarVisible = !u.sidebarVisible
+		if !u.sidebarVisible {
+			u.sidebarFocused = false
+		}
+		u.reconcile()
+	case "sidebar.focus":
+		u.sidebarVisible = true
+		u.sidebarFocused = true
+		u.sidebarSelection = u.workspace
+		u.reconcile()
+	case "tab.next":
+		u.cycleTab(1)
+	case "tab.previous":
+		u.cycleTab(-1)
+	case "tab.primary":
+		if b := u.saved(); b != nil && len(b.Buffer.Tabs) > 1 {
+			target := b.Buffer.Tabs[0].ID
+			if u.tab == target {
+				target = b.Buffer.Tabs[1].ID
+			}
+			u.chooseTab(target)
+			u.reconcile()
+		}
+	case "pane.left":
+		u.focusDirection('h', false)
+	case "pane.right":
+		u.focusDirection('l', false)
+	case "pane.up":
+		u.focusDirection('k', false)
+	case "pane.down":
+		u.focusDirection('j', false)
+	case "pane.move-left":
+		u.focusDirection('h', true)
+	case "pane.move-right":
+		u.focusDirection('l', true)
+	case "pane.move-up":
+		u.focusDirection('k', true)
+	case "pane.move-down":
+		u.focusDirection('j', true)
+	case "pane.zoom":
+		u.zoom = !u.zoom
+		u.reconcile()
+	case "pane.resize":
+		t := u.currentTab()
+		u.draft = &t
+		u.resizeChange = buffer.Change{}
+		u.message = "Resize: arrows adjust nearest split; Enter saves; Esc cancels"
+	case "pane.actions":
+		u.paneMenu()
+	case "pane.restore":
+		u.restorePicker()
+	case "tab.move-left":
+		u.reorderTab(-1)
+	case "tab.move-right":
+		u.reorderTab(1)
+	case "pane.hide":
+		a := u.args()
+		a.Change = buffer.Change{Operation: "hide", TabID: u.tab, PaneID: u.focus}
+		u.submit("pane.edit", a, "")
+	case "pane.split":
+		u.splitMenu(false, false)
+	case "pane.merge":
+		u.splitMenu(false, true)
+	case "pane.borrow":
+		u.splitMenu(true, false)
+	case "pane.return":
+		u.returnPane()
+	case "pane.stop":
+		u.confirmStop(false)
+	case "pane.force-stop":
+		u.confirmStop(true)
+	case "view.reconnect":
+		u.claimView()
+		u.reconcile()
+	case "actions", "help":
+		u.help()
+	}
+}
+
+func (u *workspaceUI) keyHint(id actionID) string {
+	if u.keys != nil {
+		for _, a := range u.keys.actions {
+			if a.ID == id && len(a.Keys) > 0 {
+				return strings.NewReplacer("alt+", "M-", "ctrl+", "C-", "shift+", "S-").Replace(a.Keys[0])
+			}
+		}
+	}
+	return "palette"
+}

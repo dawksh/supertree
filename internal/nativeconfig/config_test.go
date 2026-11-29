@@ -24,3 +24,16 @@ func TestStrictNativeRecipes(t *testing.T) {
 		}
 	}
 }
+
+func TestBindingsOnlyConfigInheritsRecipesAndRejectsUnknownKeyboardFields(t *testing.T) {
+	c, err := Decode(strings.NewReader("version=1\n[bindings]\n'buffer.pick'='ctrl+b'\n[keyboard]\nprefix='ctrl+x'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Programs) != 3 || c.Bindings["buffer.pick"] != "ctrl+b" || c.Keyboard.Prefix != "ctrl+x" {
+		t.Fatal("key-only config lost defaults")
+	}
+	if _, err = Decode(strings.NewReader("version=1\n[keyboard]\nunknown=true\n")); err == nil {
+		t.Fatal("unknown keyboard field accepted")
+	}
+}

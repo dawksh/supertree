@@ -271,11 +271,11 @@ print(json.dumps(sorted(result)))
         return next(b for b in data["buffers"]["buffers"] if b["buffer"]["workspace_id"] == workspace_id)["buffer"]
 
     def switch_buffer(self, workspace_id, terminal_id):
-        data = self.native_request("native.session", {})
-        ids = [b["buffer"]["workspace_id"] for b in data["buffers"]["buffers"]]
         self.send(b"\x1bw")
         time.sleep(.2)
-        self.send(b"\x1b[B" * ids.index(workspace_id) + b"\r")
+        self.send(workspace_id, paste=True)
+        time.sleep(.2)
+        self.send(b"\r")
         self.await_native(lambda d: terminal_id in d["writers"], "selected buffer writer")
         self.view_workspace_id = workspace_id
 

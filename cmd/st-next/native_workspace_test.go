@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -123,7 +124,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	send("\x1b1")
 	await("agent slot", func() bool { return strings.Contains(outer.text(), "workspace>") })
 	send("\x1bm")
-	await("merge picker", func() bool { return strings.Contains(outer.text(), "Existing") })
+	await("merge picker", func() bool { return strings.Contains(outer.text(), "Merge") })
 	send("\r")
 	await("live merge", func() bool {
 		text := outer.text()
@@ -177,11 +178,11 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	// Escape cancels a fresh split without starting anything. Choose the shell
 	// recipe next; this creates a new PID while keeping three ordered tabs.
 	send("\x1bv")
-	await("split menu", func() bool { return strings.Contains(outer.text(), "Fresh shell") })
+	await("split menu", func() bool { return strings.Contains(outer.text(), "Start new shell") })
 	send("\x1b")
 	time.Sleep(100 * time.Millisecond)
 	send("\x1bv")
-	await("fresh shell choice", func() bool { return strings.Contains(outer.text(), "Fresh shell") })
+	await("fresh shell choice", func() bool { return strings.Contains(outer.text(), "Start new shell") })
 	send("\x1b[B\x1b[B\r")
 	await("fresh shell", func() bool {
 		var d core.NativeSession
@@ -192,12 +193,86 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("editor after fresh split", func() bool {
 		return strings.Contains(outer.text(), "2 [editor]") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED")
 	})
+	// Add a second real worktree, then navigate from cached data after the
+	// control daemon is offline. Worktree switching still uses only host claims.
+	gitArgs := []string{"-C", repo, "-c", "user.name=Native test", "-c", "user.email=native@example.invalid", "commit", "--allow-empty", "-qm", "fixture"}
+	if out, err := exec.Command("git", gitArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("commit fixture: %v %s", err, out)
+	}
+	second := filepath.Join(base, "trees", "nav-second")
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "-q", "-b", "nav-second", second).CombinedOutput(); err != nil {
+		t.Fatalf("second tree: %v %s", err, out)
+	}
+	var found workspace.Snapshot
+	_ = json.Unmarshal(invoke("workspace.inspect", struct{}{}), &found)
+	secondID := ""
+	for _, w := range found.Workspaces {
+		if w.Path == workspace.CanonicalPath(second) {
+			secondID = w.ID
+		}
+	}
+	if secondID == "" {
+		t.Fatal("second workspace not discovered")
+	}
+	secondDoc := buffer.Document{Version: 1, WorkspaceID: secondID, Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}
+	secondDefs := []terminal.Definition{defs[0], defs[1], defs[2]}
+	for i, name := range []string{"agent", "editor", "shell"} {
+		d := secondDefs[i]
+		d.WorkspaceID = secondID
+		d.Directory = second
+		d.Environment = map[string]string{"HOME": os.Getenv("HOME"), "PATH": os.Getenv("PATH"), "PS1": "second> "}
+		var info terminal.Info
+		_ = json.Unmarshal(invoke("terminal.launch", core.TerminalLaunchArgs{RequestID: "second-" + name, Definition: d}), &info)
+		secondDoc.Terminals = append(secondDoc.Terminals, buffer.Terminal{ID: info.TerminalID})
+		secondDoc.Tabs = append(secondDoc.Tabs, buffer.Tab{ID: name, Name: name, Root: "second-" + name, Nodes: []buffer.Node{{ID: "second-" + name, Kind: "pane", TerminalID: info.TerminalID}}})
+	}
+	invoke("buffer.save", core.BufferSave{Edits: []core.BufferEdit{{Buffer: secondDoc}}})
+	await("cached sidebar updated", func() bool { return strings.Contains(outer.text(), "nav-second") })
+	send("\x1bw")
+	await("buffer picker", func() bool { return strings.Contains(outer.text(), "Buffers - type") })
+	send("nav-second\r")
+	await("second buffer", func() bool { return strings.Contains(outer.text(), "second>") })
+	send("\x1b2")
+	await("second editor", func() bool { return strings.Contains(outer.text(), "NVIM") || strings.Contains(outer.text(), "Nvim") })
+	send("iSECOND_UNSAVED 界")
+	await("second edit", func() bool { return strings.Contains(outer.text(), "SECOND_UNSAVED 界") })
+	send("\x1b\t")
+	await("MRU returns first editor", func() bool {
+		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "2 [editor]")
+	})
+	send("\x1b\t")
+	await("MRU restores second editor", func() bool { return strings.Contains(outer.text(), "SECOND_UNSAVED 界") })
+	send("\x1bs")
+	await("sidebar focus", func() bool { return strings.Contains(outer.text(), "[Buffers]") })
+	send("\x1b")
+	await("sidebar cancel", func() bool { return !strings.Contains(outer.text(), "[Buffers]") })
+	send("_FOCUS_RESTORED")
+	await("sidebar cancel restored input", func() bool { return strings.Contains(outer.text(), "SECOND_UNSAVED 界_FOCUS_RESTORED") })
+	send("\x1bB")
+	await("sidebar hidden", func() bool { return !strings.Contains(outer.text(), "Buffers") })
+	send("\x1bB")
+	await("sidebar shown", func() bool { return strings.Contains(outer.text(), "Buffers") })
+	send("\x1b\t")
+	await("back to original before core stop", func() bool { return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") })
 	// Stop/restart control while the UI and editor keep their host connections.
 	if out, err := command("stop"); err != nil {
 		t.Fatalf("control stop: %v %s", err, out)
 	}
 	send("_CORE_OFFLINE")
 	await("typing without core", func() bool { return strings.Contains(outer.text(), "_CORE_OFFLINE") })
+	send("\x1bw")
+	await("offline picker", func() bool { return strings.Contains(outer.text(), "Buffers - type") })
+	send("nav-second\r")
+	await("offline buffer switch", func() bool { return strings.Contains(outer.text(), "SECOND_UNSAVED") })
+	send("\x1b\t")
+	await("offline history return", func() bool { return strings.Contains(outer.text(), "_CORE_OFFLINE") })
+	send(strings.Repeat("\x1b\t", 10))
+	time.Sleep(150 * time.Millisecond)
+	await("rapid cached switching settled", func() bool {
+		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && !strings.Contains(outer.text(), "Attaching / resizing")
+	})
+	send("_RAPID_NAV")
+	await("rapid switch retained input target", func() bool { return strings.Contains(outer.text(), "_RAPID_NAV") })
 	if out, err := command("start"); err != nil {
 		t.Fatalf("control restart: %v %s", err, out)
 	}
@@ -229,6 +304,29 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		if !found {
 			t.Fatal("program disappeared")
 		}
+	}
+	send("\x1bq")
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	outer.close()
+	configPath := filepath.Join(base, "keys.toml")
+	if err := os.WriteFile(configPath, []byte("version=1\n[bindings]\n'buffer.pick'='ctrl+b'\n[keyboard]\nprefix='ctrl+x'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	customArgs := append(slices.Clone(args), "--native-config", configPath)
+	outer = startNativeClientPTY(t, binary, customArgs, 120, 32)
+	await("custom-key client", func() bool { return strings.Contains(outer.text(), "workspace>") })
+	send("\x02")
+	await("configured buffer key", func() bool { return strings.Contains(outer.text(), "Buffers - type") })
+	send("\x1b")
+	await("configured picker cancelled", func() bool { return !strings.Contains(outer.text(), "Buffers - type") })
+	send("printf '__SHOULD_NOT_RUN__\\n'\x01#\r")
+	await("Ctrl-a still belongs to shell", func() bool { return strings.Contains(outer.text(), "#printf") })
+	send("\x18n")
+	await("explicit prefix next tab", func() bool {
+		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "2 [editor]")
+	})
+	if strings.Contains(outer.text(), "Prefix active") {
+		t.Fatal("completed prefix left a stale prefix indicator")
 	}
 	send("\x1bq")
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })

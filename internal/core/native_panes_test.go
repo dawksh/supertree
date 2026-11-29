@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +97,18 @@ func TestNativeLiveEditsBorrowReturnAndControlRestart(t *testing.T) {
 		return value.(core.NativeSession)
 	}
 	state := session()
+	if len(state.Programs) != 3 {
+		t.Fatal("missing safe program labels")
+	}
+	encoded, _ := json.Marshal(state)
+	if strings.Contains(string(encoded), "exec cat") || strings.Contains(string(encoded), "/usr/bin:/bin") {
+		t.Fatal("navigation labels exposed launch arguments or environment values")
+	}
+	for _, program := range state.Programs {
+		if program.Label != "sh" {
+			t.Fatal("program title did not reflect its executable")
+		}
+	}
 	view, err := terminal.OpenView(ctx, dir, a)
 	if err != nil {
 		t.Fatal(err)

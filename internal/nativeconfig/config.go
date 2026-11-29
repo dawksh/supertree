@@ -19,7 +19,13 @@ type Program struct {
 	FreshArgv []string `toml:"fresh_argv"`
 	Cwd       string   `toml:"cwd"`
 }
+type Keyboard struct {
+	Prefix string `toml:"prefix"`
+}
+
 type Config struct {
+	Bindings map[string]string  `toml:"bindings"`
+	Keyboard Keyboard           `toml:"keyboard"`
 	Version  int                `toml:"version"`
 	Programs map[string]Program `toml:"programs"`
 }
@@ -42,11 +48,7 @@ func Load(override string) (Config, error) {
 	path := Path(override)
 	f, err := os.Open(path)
 	if os.IsNotExist(err) && override == "" && os.Getenv("ST_NATIVE_CONFIG") == "" {
-		shell := os.Getenv("SHELL")
-		if shell == "" {
-			shell = "/bin/sh"
-		}
-		return Config{Version: 1, Programs: map[string]Program{"agent": {Role: "agent", FreshArgv: []string{"codex", "--no-daemon"}, Cwd: "."}, "editor": {Role: "editor", FreshArgv: []string{"nvim"}, Cwd: "."}, "shell": {Role: "shell", FreshArgv: []string{shell, "-l"}, Cwd: "."}}}, nil
+		return defaultConfig()
 	}
 	if err != nil {
 		return Config{}, fmt.Errorf("open native config: %w", err)
@@ -54,6 +56,14 @@ func Load(override string) (Config, error) {
 	defer f.Close()
 	return Decode(io.LimitReader(f, (64<<10)+1))
 }
+func defaultConfig() (Config, error) {
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh"
+	}
+	return Config{Version: 1, Programs: map[string]Program{"agent": {Role: "agent", FreshArgv: []string{"codex", "--no-daemon"}, Cwd: "."}, "editor": {Role: "editor", FreshArgv: []string{"nvim"}, Cwd: "."}, "shell": {Role: "shell", FreshArgv: []string{shell, "-l"}, Cwd: "."}}}, nil
+}
+
 func Decode(r io.Reader) (Config, error) {
 	data, err := io.ReadAll(io.LimitReader(r, (64<<10)+1))
 	if err != nil {
@@ -67,8 +77,20 @@ func Decode(r io.Reader) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("invalid native TOML configuration")
 	}
-	if len(meta.Undecoded()) != 0 || c.Version != 1 || len(c.Programs) == 0 || len(c.Programs) > 32 {
-		return Config{}, fmt.Errorf("native config requires version 1, 1–32 programs and known fields")
+	if len(meta.Undecoded()) != 0 || c.Version != 1 || len(c.Programs) > 32 || len(c.Bindings) > 128 || len(c.Keyboard.Prefix) > 64 {
+		return Config{}, fmt.Errorf("native config requires version 1, at most 32 programs/128 bindings and known fields")
+	}
+	if len(c.Programs) == 0 {
+		defaults, err := defaultConfig()
+		if err != nil {
+			return Config{}, err
+		}
+		c.Programs = defaults.Programs
+	}
+	for action, key := range c.Bindings {
+		if action == "" || len(action) > 64 || len(key) > 64 {
+			return Config{}, fmt.Errorf("native binding exceeds supported bounds")
+		}
 	}
 	for name, p := range c.Programs {
 		if name == "" || len(name) > 64 || len(p.FreshArgv) == 0 || len(p.FreshArgv) > 256 || p.FreshArgv[0] == "" || (p.Role != "agent" && p.Role != "editor" && p.Role != "shell" && p.Role != "custom") || p.Cwd == "" || filepath.IsAbs(p.Cwd) {
