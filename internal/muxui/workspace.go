@@ -692,6 +692,11 @@ func (u *workspaceUI) key(k uv.Key) {
 		return
 	}
 	if k.Mod&uv.ModAlt != 0 && k.Mod&^(uv.ModAlt|uv.ModShift) == 0 {
+		// Legacy Escape-prefixed uppercase Meta keys are decoded as a lowercase
+		// code plus Shift. Treat them like the equivalent enhanced-protocol key.
+		if k.Mod&uv.ModShift != 0 && unicode.IsLower(k.Code) {
+			k.Code = unicode.ToUpper(k.Code)
+		}
 		if k.Code >= '1' && k.Code <= '9' {
 			if b := u.saved(); b != nil {
 				index := int(k.Code - '1')

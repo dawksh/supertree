@@ -57,6 +57,19 @@ class InputGuardTest(unittest.TestCase):
                 check.guard_quota(text)
 
 
+class ApprovalDeclineTest(unittest.TestCase):
+    def test_decline_waits_without_sending_a_second_interrupt(self):
+        check = harness.HarnessCheck.__new__(harness.HarnessCheck)
+        check.send = Mock()
+        check.wait = Mock()
+        check.decline_fixture_approval()
+        check.send.assert_called_once_with(b"\x1b")
+        predicate = check.wait.call_args.args[0]
+        self.assertFalse(predicate("Yes, proceed"))
+        self.assertFalse(predicate("Thinking... esc to interrupt"))
+        self.assertTrue(predicate("Request declined. context left"))
+
+
 class OuterReaderTest(unittest.TestCase):
     def test_pty_output_drains_while_inspection_is_idle(self):
         child, fd = harness.pty.fork()
@@ -117,6 +130,38 @@ class FolderAccessTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check.trust_fixture("Trust this folder? /some/other/repo Trust and continue")
         check.send.assert_not_called()
+
+
+class NativeWorkspaceDraftTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("native_verifier", Path(__file__).resolve().parents[2] / "scripts/verify-native-harness.py")
+        cls.native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.native)
+
+    def fixture(self, screens):
+        check = self.native.NativeCheck.__new__(self.native.NativeCheck)
+        check.send = Mock()
+        check.wait_terminal = Mock(side_effect=screens)
+        check.trust_fixture = Mock()
+        return check
+
+    def test_only_submits_after_observing_the_exact_fixture_draft(self):
+        check = self.fixture(["Remember the token abc"])
+        check.submit_fixture_draft("codex", "Remember the token abc", "Remember the token")
+        self.assertEqual([c.args[0] for c in check.send.call_args_list], ["Remember the token abc", b"\r"])
+
+    def test_restored_folder_access_draft_is_not_pasted_twice(self):
+        check = self.fixture(["Trust this folder?", "Remember the token abc"])
+        check.submit_fixture_draft("codex", "Remember the token abc", "Remember the token")
+        check.trust_fixture.assert_called_once()
+        self.assertEqual([c.args[0] for c in check.send.call_args_list], ["Remember the token abc", b"\r"])
+
+    def test_unobserved_draft_is_never_submitted_or_replayed(self):
+        check = self.fixture([RuntimeError("draft not visible")])
+        with self.assertRaises(RuntimeError):
+            check.submit_fixture_draft("codex", "Remember the token abc", "Remember the token")
+        check.send.assert_called_once_with("Remember the token abc", paste=True)
 
 
 if __name__ == "__main__":
