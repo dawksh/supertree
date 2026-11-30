@@ -164,5 +164,16 @@ class NativeWorkspaceDraftTest(unittest.TestCase):
         check.send.assert_called_once_with("Remember the token abc", paste=True)
 
 
+class NativeRemoteIsolationTest(unittest.TestCase):
+    def test_native_remote_commands_scope_registry_as_well_as_sockets(self):
+        source = Path(__file__).resolve().parents[2] / "scripts/verify-native-harness.py"
+        spec = importlib.util.spec_from_file_location("native_harness_check", source)
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        check = native.NativeCheck.__new__(native.NativeCheck)
+        check.base = "/tmp/st-fixture-owned"
+        self.assertEqual(check.remote_env(), ["env", "SUPERTREE_TEST_SANDBOX=/tmp/st-fixture-owned", "ST_STATE=/tmp/st-fixture-owned/legacy-state"])
+
+
 if __name__ == "__main__":
     unittest.main()

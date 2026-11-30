@@ -20,6 +20,7 @@ import (
 	"github.com/dawksh/supertree/internal/command"
 	"github.com/dawksh/supertree/internal/muxui"
 	"github.com/dawksh/supertree/internal/nativeconfig"
+	"github.com/dawksh/supertree/internal/store"
 	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/workspace"
 )
@@ -93,8 +94,10 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	if err != nil {
 		return err
 	}
-	if action == "open" || action == "new" || action == "start" {
-		rememberNativeRoot(legacyState, options.StateDir)
+	if action == "open" || action == "new" || action == "start" || action == "serve" || action == "workspace" || action == "invoke" {
+		if err := rememberNativeRoot(legacyState, options.StateDir); err != nil {
+			return err
+		}
 	}
 	options.Directory, err = filepath.Abs(options.Directory)
 	if err != nil {
@@ -109,7 +112,11 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	case "config":
 		return nativeConfigCommand(ctx, branch, *config, *write, out)
 	case "guard":
-		roots := append([]string{options.StateDir}, nativeRoots(legacyState)...)
+		registered, err := readNativeRoots(legacyState)
+		if err != nil {
+			return fmt.Errorf("native guard: cannot read registered hosts: %w", err)
+		}
+		roots := append([]string{options.StateDir}, registered...)
 		for _, r := range roots {
 			if err := nativeGuard(ctx, r, options.Directory, out); err != nil {
 				return err
@@ -373,18 +380,26 @@ func nativeGuard(ctx context.Context, root, directory string, out io.Writer) err
 	}
 	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	response, err := terminal.Call(wait, hostDir, terminal.Request{Op: "hello"})
+	active, err := terminal.Active(wait, hostDir)
 	var coded *command.Error
 	if errors.As(err, &coded) && coded.Code == "host_unavailable" {
-		return nil
+		running, lockErr := terminal.Running(hostDir)
+		if lockErr == nil && !running {
+			return nil
+		}
+		return fmt.Errorf("native guard: cannot check a host that still owns its namespace; inspect it without replacing its programs")
 	}
-	if err != nil || response.Status == nil {
+	if err != nil {
 		return &command.Error{Code: "programs_unknown", Message: fmt.Sprintf("native guard: cannot check native programs in %s (%v); inspect it with st native, then retry", root, err)}
 	}
-	id := workspace.IDForPath(directory)
+	ids, err := store.WorkspaceIDsAt(wait, root, directory)
+	if err != nil {
+		return fmt.Errorf("native guard: cannot resolve worktree ownership: %w", err)
+	}
+	ids = append(ids, workspace.IDForPath(directory))
 	count := 0
-	for _, info := range response.Status.Terminals {
-		if info.WorkspaceID == id && (info.State == "running" || info.State == "starting") {
+	for _, info := range active {
+		if slices.Contains(ids, info.WorkspaceID) {
 			count++
 		}
 	}
@@ -401,36 +416,100 @@ func nativeRootsFile(legacyState string) string {
 }
 
 func nativeRoots(legacyState string) []string {
-	data, err := os.ReadFile(nativeRootsFile(legacyState))
+	roots, _ := readNativeRoots(legacyState)
+	return roots
+}
+
+func readNativeRoots(legacyState string) ([]string, error) {
+	if err := nativeRegistryScope(legacyState); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(nativeRootsFile(legacyState))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > 1<<20 {
+		return nil, fmt.Errorf("native host registry exceeds 1 MiB; preserve it and inspect registered hosts")
 	}
 	roots := []string{}
 	for _, line := range strings.Split(string(data), "\n") {
+		if line != "" && !filepath.IsAbs(line) {
+			return nil, fmt.Errorf("native host registry contains an invalid root")
+		}
 		if filepath.IsAbs(line) && !slices.Contains(roots, line) {
 			roots = append(roots, line)
 		}
 	}
-	return roots
+	return roots, nil
 }
 
-func rememberNativeRoot(legacyState, root string) {
+func rememberNativeRoot(legacyState, root string) error {
+	if err := nativeRegistryScope(legacyState); err != nil {
+		return err
+	}
+	if !filepath.IsAbs(root) || strings.ContainsAny(root, "\n\r") {
+		return fmt.Errorf("native state root must be absolute and contain no line breaks")
+	}
 	if root == nativeStateRoot(legacyState) && os.Getenv("ST_NATIVE_STATE") == "" {
-		return
-	}
-	roots := nativeRoots(legacyState)
-	if slices.Contains(roots, root) {
-		return
-	}
-	roots = append(roots, root)
-	if len(roots) > 16 {
-		roots = roots[len(roots)-16:]
+		return nil
 	}
 	path := nativeRootsFile(legacyState)
-	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
-		return
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
 	}
-	if err := os.WriteFile(path+".tmp", []byte(strings.Join(roots, "\n")+"\n"), 0o600); err == nil {
-		_ = os.Rename(path+".tmp", path)
+	fd, err := unix.Open(path+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return err
 	}
+	defer unix.Close(fd)
+	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
+		return err
+	}
+	roots, err := readNativeRoots(legacyState)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(roots, root) {
+		return nil
+	}
+	roots = append(roots, root)
+	data := []byte(strings.Join(roots, "\n") + "\n")
+	if len(data) > 1<<20 {
+		return fmt.Errorf("native host registry is full; inspect registered hosts before opening another root")
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".native-roots-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func nativeRegistryScope(state string) error {
+	if sandbox := os.Getenv("SUPERTREE_TEST_SANDBOX"); sandbox != "" {
+		root := workspace.CanonicalPath(sandbox)
+		rel, err := filepath.Rel(root, workspace.CanonicalPath(state))
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("native test registry must stay inside its isolated runner")
+		}
+	}
+	return nil
 }

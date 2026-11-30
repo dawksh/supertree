@@ -166,6 +166,7 @@ type Ack struct {
 }
 
 type Response struct {
+	Active   []Info         `json:"active,omitempty"`
 	Writers  []string       `json:"writers,omitempty"`
 	Bindings []Binding      `json:"bindings,omitempty"`
 	View     *ViewClaim     `json:"view,omitempty"`

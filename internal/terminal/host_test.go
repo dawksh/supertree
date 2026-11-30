@@ -467,13 +467,60 @@ func TestRetireFreesStoppedTerminalSlotsOnly(t *testing.T) {
 		t.Fatal("retired terminal is still listed")
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "receipts.json"))
-	if err != nil || strings.Contains(string(data), `"req_done_1"`) {
-		t.Fatalf("retired receipt kept in journal: %v", err)
+	var saved journal
+	if err != nil || json.Unmarshal(data, &saved) != nil || !saved.Receipts["req_done_1"].Retired {
+		t.Fatalf("retirement lost its durable replay guard: %v", err)
 	}
+	old := testLaunch(dir, "done_1", "exit 0")
+	_, err = Call(context.Background(), dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &old})
+	assertCode(t, err, "terminal_retired")
+	old.RequestID = "another-request-for-retired-terminal"
+	_, err = Call(context.Background(), dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &old})
+	assertCode(t, err, "terminal_retired")
 	mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &extra})
 	if state("running") != "running" || state("extra") != "running" {
 		t.Fatal("retire disturbed live terminals")
 	}
 	mustCall(t, dir, Request{Op: "stop", Epoch: status.Epoch, Target: &Target{TerminalID: "running", Generation: 1}, Force: true})
 	mustCall(t, dir, Request{Op: "stop", Epoch: status.Epoch, Target: &Target{TerminalID: "extra", Generation: 1}, Force: true})
+}
+
+func TestRetiredReceiptSurvivesHostReload(t *testing.T) {
+	dir := privateTestDir(t)
+	h, err := loadHost(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := testLaunch(dir, "retired-reload", "exit 0")
+	h.mu.Lock()
+	_, err = h.ensure(context.Background(), l, false)
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.info(h.journal.Receipts[l.RequestID]).State == "exited"
+	})
+	h.mu.Lock()
+	err = h.retire(&Target{TerminalID: l.TerminalID, Generation: 1})
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.close()
+	next, err := loadHost(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.close()
+	if len(next.current) != 0 {
+		t.Fatal("retired terminal returned to inventory after reload")
+	}
+	_, err = next.ensure(context.Background(), l, false)
+	assertCode(t, err, "terminal_retired")
+	l.RequestID = "new-request-for-retired-ID"
+	_, err = next.ensure(context.Background(), l, false)
+	assertCode(t, err, "terminal_retired")
 }

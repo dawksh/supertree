@@ -2,6 +2,7 @@ package muxui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -95,7 +96,7 @@ func parseBinding(text string) (uv.Key, error) {
 	named := map[string]rune{"space": ' ', "tab": uv.KeyTab, "enter": uv.KeyEnter, "escape": uv.KeyEscape, "left": uv.KeyLeft, "right": uv.KeyRight, "up": uv.KeyUp, "down": uv.KeyDown, "home": uv.KeyHome, "end": uv.KeyEnd, "pageup": uv.KeyPgUp, "pagedown": uv.KeyPgDown, "backspace": uv.KeyBackspace, "delete": uv.KeyDelete}
 	if code, ok := named[last]; ok {
 		k.Code = code
-	} else if strings.HasPrefix(last, "f") && len(last) <= 3 {
+	} else if strings.HasPrefix(last, "f") && len(last) >= 2 && len(last) <= 3 {
 		n, err := strconv.Atoi(last[1:])
 		if err != nil || n < 1 || n > 12 {
 			return k, fmt.Errorf("unsupported function key")
@@ -264,6 +265,7 @@ func (u *workspaceUI) dispatch(id actionID) {
 		u.reconcile()
 	case "pane.resize":
 		t := u.currentTab()
+		t.Nodes = slices.Clone(t.Nodes)
 		u.draft = &t
 		u.resizeChange = buffer.Change{}
 		u.message = "Resize: arrows adjust nearest split; Enter saves; Esc cancels"

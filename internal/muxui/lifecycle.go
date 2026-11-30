@@ -361,7 +361,7 @@ func (u *workspaceUI) restartMenu() {
 	items := []menuItem{}
 	if name := u.recipeFor(terminalID); name != "" {
 		if len(u.config.Programs[name].ResumeArgv) > 0 {
-			items = append(items, menuItem{label: "Restart " + name + " and resume its conversation", run: restart(true, true, name)})
+			items = append(items, menuItem{label: "Restart " + name + " using its resume command", run: restart(true, true, name)})
 		}
 		items = append(items, menuItem{label: "Restart " + name + " fresh (current recipe)", run: restart(false, true, name)})
 	}
@@ -596,16 +596,7 @@ func (u *workspaceUI) startRemove() {
 		u.message = "Return borrowed or lent terminals (M-u) before removing this worktree"
 		return
 	}
-	running := []string{}
-	for _, info := range u.data.Host.Terminals {
-		if info.WorkspaceID == w.ID && (info.State == "running" || info.State == "starting") {
-			label := u.programLabel(info.TerminalID)
-			if label == "" {
-				label = info.TerminalID
-			}
-			running = append(running, label)
-		}
-	}
+	var confirmed []terminal.Target
 	ctx, socket := u.ctx, u.socket
 	check, err := newShellLog()
 	if err != nil {
@@ -613,10 +604,21 @@ func (u *workspaceUI) startRemove() {
 		return
 	}
 	u.background("Checking "+w.Branch+" for unsaved work…", func() (core.NativeSession, error) {
-		if err := RemoveWorktree(ctx, w, false, true, check.file); err != nil {
+		checkErr := RemoveWorktree(ctx, w, false, true, check.file)
+		var exit *exec.ExitError
+		if checkErr != nil && (!errors.As(checkErr, &exit) || exit.ExitCode() != 3) {
+			return core.NativeSession{}, checkErr
+		}
+		var err error
+		confirmed, err = activeTargets(ctx, socket, w.ID)
+		if err != nil {
 			return core.NativeSession{}, err
 		}
-		return readNativeSession(ctx, socket)
+		session, err := readNativeSession(ctx, socket)
+		if err == nil {
+			err = checkErr
+		}
+		return session, err
 	}, func(err error) {
 		dirty := false
 		var exit *exec.ExitError
@@ -629,6 +631,14 @@ func (u *workspaceUI) startRemove() {
 		reason := check.last()
 		check.discard()
 		programs := "no running programs"
+		running := []string{}
+		for _, target := range confirmed {
+			label := u.programLabel(target.TerminalID)
+			if label == "" {
+				label = target.TerminalID
+			}
+			running = append(running, label)
+		}
 		if len(running) > 0 {
 			programs = "stops " + strings.Join(running, ", ")
 		}
@@ -640,7 +650,7 @@ func (u *workspaceUI) startRemove() {
 					return
 				}
 				u.shellTask("Removing "+w.Branch+"…", func() (core.NativeSession, error) {
-					return removeNative(ctx, socket, w, force, log.file)
+					return removeNative(ctx, socket, w, force, log.file, confirmed)
 				}, func(err error) {
 					if err != nil {
 						u.message = log.fail("Not removed")
@@ -716,7 +726,7 @@ func (u *workspaceUI) forgetLayout(w workspace.Workspace, revision int64) {
 // re-reads programs immediately before stopping anything, so work written while
 // the confirmation was open cannot cost a conversation; then it stops, waits,
 // runs the guarded shell removal, and forgets the buffer at its current revision.
-func removeNative(ctx context.Context, socket string, w workspace.Workspace, force bool, output *os.File) (core.NativeSession, error) {
+func removeNative(ctx context.Context, socket string, w workspace.Workspace, force bool, output *os.File, confirmed []terminal.Target) (core.NativeSession, error) {
 	if err := RemoveWorktree(ctx, w, force, true, output); err != nil {
 		fmt.Fprintln(output, "removal guards refused before any program was stopped")
 		return core.NativeSession{}, err
@@ -729,11 +739,16 @@ func removeNative(ctx context.Context, socket string, w workspace.Workspace, for
 		fmt.Fprintln(output, "a terminal was borrowed or lent meanwhile; return it first")
 		return session, errors.New("loan active")
 	}
-	for _, info := range session.Host.Terminals {
-		if info.WorkspaceID != w.ID || (info.State != "running" && info.State != "starting") {
-			continue
-		}
-		raw, _ := json.Marshal(core.TerminalActionArgs{WorkspaceID: w.ID, RequestID: requestID(), Target: terminal.Target{TerminalID: info.TerminalID, Generation: info.Generation}})
+	current, err := activeTargets(ctx, socket, w.ID)
+	if err != nil {
+		return session, err
+	}
+	if !slices.Equal(current, confirmed) {
+		fmt.Fprintln(output, "running programs changed; reopen removal to confirm the current programs")
+		return session, errors.New("running programs changed; nothing was stopped")
+	}
+	for _, target := range confirmed {
+		raw, _ := json.Marshal(core.TerminalActionArgs{WorkspaceID: w.ID, RequestID: requestID(), Target: target})
 		if _, err := rpc.Call(ctx, socket, "terminal.stop", raw, rpc.Meta{}); err != nil {
 			fmt.Fprintf(output, "could not stop a program: %v\n", err)
 			return core.NativeSession{}, err
@@ -745,10 +760,14 @@ func removeNative(ctx context.Context, socket string, w workspace.Workspace, for
 		if err != nil {
 			return session, err
 		}
-		alive := slices.ContainsFunc(session.Host.Terminals, func(i terminal.Info) bool {
-			return i.WorkspaceID == w.ID && (i.State == "running" || i.State == "starting")
-		})
-		if !alive {
+		remaining, err := activeTargets(ctx, socket, w.ID)
+		if err != nil {
+			return session, err
+		}
+		if slices.ContainsFunc(remaining, func(t terminal.Target) bool { return !slices.Contains(confirmed, t) }) {
+			return session, errors.New("a new program started; nothing was removed, confirm removal again")
+		}
+		if len(remaining) == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -772,4 +791,23 @@ func removeNative(ctx context.Context, socket string, w workspace.Workspace, for
 		return core.NativeSession{}, err
 	}
 	return readNativeSession(ctx, socket)
+}
+
+func activeTargets(ctx context.Context, socket, workspaceID string) ([]terminal.Target, error) {
+	raw, err := rpc.Call(ctx, socket, "terminal.active", json.RawMessage(`{}`), rpc.Meta{})
+	if err != nil {
+		return nil, err
+	}
+	var active core.ActiveTerminals
+	if err := json.Unmarshal(raw, &active); err != nil {
+		return nil, err
+	}
+	targets := []terminal.Target{}
+	for _, info := range active.Terminals {
+		if info.WorkspaceID == workspaceID {
+			targets = append(targets, terminal.Target{TerminalID: info.TerminalID, Generation: info.Generation})
+		}
+	}
+	slices.SortFunc(targets, func(a, b terminal.Target) int { return strings.Compare(a.TerminalID, b.TerminalID) })
+	return targets, nil
 }

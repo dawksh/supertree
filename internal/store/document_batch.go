@@ -75,8 +75,8 @@ func (s *Store) PutDocuments(ctx context.Context, updates []DocumentUpdate) ([]D
 // DeleteDocuments removes documents together or not at all. A positive expected
 // revision must match; zero deletes the document if it exists.
 func (s *Store) DeleteDocuments(ctx context.Context, deletes []DocumentUpdate) error {
-	if len(deletes) == 0 || len(deletes) > 64 {
-		return &command.Error{Code: "invalid_arguments", Message: "document delete must contain 1 through 64 entries"}
+	if len(deletes) == 0 || len(deletes) > 512 {
+		return &command.Error{Code: "invalid_arguments", Message: "document delete must contain 1 through 512 entries"}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

@@ -282,3 +282,73 @@ func TestPickerListsRecentFirstAndRemembersItAcrossOpens(t *testing.T) {
 		t.Fatalf("recent order lost across opens; first = %s", first)
 	}
 }
+
+func TestResizeCancellationPreservesCachedLayout(t *testing.T) {
+	u := navigationFixture()
+	u.view = &terminal.View{Claim: terminal.ViewClaim{Token: "review-view"}}
+	u.dispatch("pane.resize")
+	u.resizeKey(uv.Key{Code: uv.KeyRight})
+	u.resizeKey(uv.Key{Code: uv.KeyEscape})
+	for _, n := range u.currentTab().Nodes {
+		if n.ID == "split" && n.Ratio != 50 {
+			t.Fatalf("cancelled resize changed cached ratio from 50 to %d", n.Ratio)
+		}
+	}
+}
+func TestLetterFBindingsAreValid(t *testing.T) {
+	for _, key := range []string{"alt+f", "ctrl+f", "f"} {
+		_, err := buildKeymap(nativeconfig.Config{Bindings: map[string]string{"buffer.pick": key}})
+		if err != nil {
+			t.Errorf("valid letter binding %s rejected: %v", key, err)
+		}
+	}
+}
+
+func TestFocusedNarrowSidebarOverlaysChildCells(t *testing.T) {
+	u := navigationFixture()
+	u.width, u.height = 60, 12
+	u.sidebarVisible, u.sidebarFocused = true, true
+	u.sidebarSelection = "b"
+	u.reconcile()
+	for _, place := range u.geometry.Panes {
+		cells := make([]terminal.Cell, place.Rect.Width*place.Rect.Height)
+		for i := range cells {
+			cells[i] = terminal.Cell{Text: "X", Width: 1}
+		}
+		u.panes[place.PaneID] = &livePane{snapshot: &terminal.Snapshot{Screen: terminal.Screen{Columns: place.Rect.Width, Height: place.Rect.Height, Cells: cells}}}
+	}
+	var output bytes.Buffer
+	screen := uv.NewTerminalScreen(&output, uv.Environ{"TERM=xterm-256color"})
+	if err := screen.Resize(u.width, u.height); err != nil {
+		t.Fatal(err)
+	}
+	u.outer = &outer{screen: screen}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	row := ""
+	for x := 0; x < 27; x++ {
+		row += screen.CellAt(x, 1).Content
+	}
+	if !strings.Contains(row, "repo") {
+		t.Fatalf("focused narrow sidebar is overwritten by child cells: %q", row)
+	}
+}
+
+func TestSidebarOwnsUnknownPrefixInput(t *testing.T) {
+	u := navigationFixture()
+	keys, err := buildKeymap(nativeconfig.Config{Keyboard: nativeconfig.Keyboard{Prefix: "ctrl+x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.keys = keys
+	u.sidebarVisible = true
+	u.sidebarFocused = true
+	p := &livePane{queue: make(chan paneInput, 8)}
+	u.panes[u.focus] = p
+	u.key(uv.Key{Code: 'x', Mod: uv.ModCtrl})
+	u.key(uv.Key{Code: 'f', Mod: uv.ModCtrl})
+	if len(p.queue) != 0 {
+		t.Fatalf("sidebar leaked %d keys into the hidden child", len(p.queue))
+	}
+}

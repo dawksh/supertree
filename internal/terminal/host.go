@@ -17,6 +17,7 @@ import (
 )
 
 type receipt struct {
+	Retired     bool     `json:"retired,omitempty"`
 	Launch      Launch   `json:"launch"`
 	Fingerprint [32]byte `json:"fingerprint"`
 	Info        Info     `json:"info"`
@@ -78,6 +79,9 @@ func loadHost(dir string) (*host, error) {
 			}
 			r.Info.PID = 0 // never adopt/signal a historical PID.
 			h.journal.Receipts[id] = r
+			if r.Retired {
+				continue
+			}
 			previous, ok := h.current[r.Info.TerminalID]
 			if !ok || h.journal.Receipts[previous].Info.Generation < r.Info.Generation {
 				h.current[r.Info.TerminalID] = id
@@ -145,7 +149,7 @@ func (h *host) info(r receipt) Info {
 func (h *host) inventory() Status {
 	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.processes)) * ReservationBytes}
 	result.Directory = h.dir
-	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1", "terminal-retire-v1")
+	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1", "terminal-retire-v1", "session-activity-v1")
 	for _, id := range h.current {
 		result.Terminals = append(result.Terminals, h.info(h.journal.Receipts[id]))
 	}
@@ -172,7 +176,15 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 		if old.Fingerprint != fingerprint(l) {
 			return Info{}, failure("conflict", "request ID was already used with another launch")
 		}
+		if old.Retired {
+			return Info{}, failure("terminal_retired", "this launch was explicitly retired; it cannot run again")
+		}
 		return h.info(old), nil
+	}
+	for _, old := range h.journal.Receipts {
+		if old.Retired && old.Info.TerminalID == l.TerminalID {
+			return Info{}, failure("terminal_retired", "retired terminal identities cannot be reused")
+		}
 	}
 	if len(h.journal.Receipts) >= MaxReceipts {
 		return Info{}, failure("resource_limit", "terminal receipt limit reached; use an explicitly new namespace")
@@ -288,6 +300,23 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 		return responseError(failure("stale_epoch", "host epoch changed; reconcile inventory without replaying input or launches")), false
 	}
 	switch req.Op {
+	case "activity":
+		active := []Info{}
+		for id, request := range h.current {
+			p := h.processes[id]
+			if p == nil {
+				continue
+			}
+			members, err := p.members()
+			if err != nil {
+				return responseError(failure("programs_unknown", "cannot verify terminal session activity")), false
+			}
+			if len(members) > 0 {
+				active = append(active, h.info(h.journal.Receipts[request]))
+			}
+		}
+		sort.Slice(active, func(i, j int) bool { return active[i].TerminalID < active[j].TerminalID })
+		return Response{Active: active}, false
 	case "view.check":
 		if req.Claim == nil || h.viewClaims[req.Claim.Token].WorkspaceID != req.Claim.WorkspaceID || req.Claim.Token == "" {
 			return responseError(failure("stale_view", "writable view claim is required")), false
@@ -349,9 +378,8 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 	}
 }
 
-// retire forgets a stopped terminal, its screen and every receipt for it, so a
-// removed worktree frees its inventory slot. It never stops a program; the
-// controller must first delete anything that could replay its requests.
+// retire releases a stopped terminal's screen and inventory slot. Its bounded
+// receipts remain replay guards: a delayed old request must never launch again.
 func (h *host) retire(t *Target) error {
 	r, p, err := h.target(t)
 	if err != nil {
@@ -371,9 +399,11 @@ func (h *host) retire(t *Target) error {
 	// on restart; its lease entries are cleared when that connection closes.
 	next := journal{Version: h.journal.Version, Epoch: h.journal.Epoch, Receipts: map[string]receipt{}}
 	for request, receipt := range h.journal.Receipts {
-		if receipt.Info.TerminalID != id {
-			next.Receipts[request] = receipt
+		if receipt.Info.TerminalID == id {
+			receipt.Info = h.info(receipt)
+			receipt.Retired = true
 		}
+		next.Receipts[request] = receipt
 	}
 	if err := h.save(h.dir, next); err != nil {
 		return failure("receipt_uncertain", "could not persist terminal retirement")

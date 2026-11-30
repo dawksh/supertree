@@ -15,6 +15,14 @@ installed_fragment() {
   printf '%s/supertree.conf' "${confdir:-$HOME/.config/supertree}"
 }
 
+tmux_source_line() {
+  local path=$1
+  path=${path//\\/\\\\}
+  path=${path//\"/\\\"}
+  path=${path//\$/\\\$}
+  printf 'source-file "%s"' "$path"
+}
+
 # Compare the live root key table with tmux's own parsing of the generated
 # fragment on an isolated server. This catches later bindings, unbinds, and
 # sourced files that replace Supertree keys without guessing tmux syntax.
@@ -146,7 +154,7 @@ doctor_checks() {
     printf '  fix   bash -n %s  shows the line\n' "$ST_CONFIG"; ok=1
   fi
   if { [ "$ST_VERSION" = dev ] && grep -qF 'supertree.conf' "$tmux_conf" 2>/dev/null; } ||
-     grep -qxF "source-file $fragment" "$tmux_conf" 2>/dev/null; then
+     { grep -qxF "source-file $fragment" "$tmux_conf" 2>/dev/null || grep -qxF "$(tmux_source_line "$fragment")" "$tmux_conf" 2>/dev/null; }; then
     printf '  ok    %s sources supertree.conf\n' "$tmux_conf"
   else printf '  MISS  %s does not source supertree.conf\n' "$tmux_conf"; printf '  fix   st repair\n'; ok=1; fi
   if [ "$ST_VERSION" != dev ]; then
@@ -442,12 +450,13 @@ cmd_uninstall() {
 $sessions
 EOF
 
-  if [ -f "$tmux_conf" ] && grep -qxF "source-file $fragment" "$tmux_conf"; then
+  if [ -f "$tmux_conf" ] && { grep -qxF "source-file $fragment" "$tmux_conf" || grep -qxF "$(tmux_source_line "$fragment")" "$tmux_conf"; }; then
     staged=$(mktemp "${tmux_conf}.st.XXXXXX")
     cp -p "$tmux_conf" "$staged"
     # Remove only the line installed for this fragment and its marker.
-    awk -v target="source-file $fragment" '
-      { if ($0 == target) { if (prev != "# supertree" && have) print prev; have=0; next }
+    ST_SOURCE_LINE=$(tmux_source_line "$fragment") ST_SOURCE_LEGACY="source-file $fragment" awk '
+      BEGIN { target=ENVIRON["ST_SOURCE_LEGACY"]; quoted=ENVIRON["ST_SOURCE_LINE"] }
+      { if ($0 == target || $0 == quoted) { if (prev != "# supertree" && have) print prev; have=0; next }
         if (have) print prev; prev=$0; have=1 }
       END { if (have) print prev }
     ' "$tmux_conf" > "$staged"

@@ -140,8 +140,12 @@ func (c *Core) closeBuffer(ctx context.Context, args BufferClose) (Buffers, erro
 	if err != nil {
 		return Buffers{}, err
 	}
-	for _, info := range response.Status.Terminals {
-		if info.WorkspaceID == args.WorkspaceID && (info.State == "running" || info.State == "starting") {
+	active, err := terminal.Active(ctx, c.terminalDir())
+	if err != nil {
+		return Buffers{}, err
+	}
+	for _, info := range active {
+		if info.WorkspaceID == args.WorkspaceID {
 			return Buffers{}, &command.Error{Code: "programs_running", Message: "stop this worktree's programs before closing its buffer"}
 		}
 	}
@@ -178,17 +182,20 @@ func (c *Core) closeBuffer(ctx context.Context, args BufferClose) (Buffers, erro
 			deletes = append(deletes, store.DocumentUpdate{Kind: terminalIntentKind, ID: id})
 		}
 	}
+	recipeIDs := map[string]bool{}
+	for _, owned := range target.Buffer.Terminals {
+		recipeIDs[owned.ID] = true
+	}
 	for id := range retired {
+		recipeIDs[id] = true
+	}
+	for id := range recipeIDs {
 		deletes = append(deletes, store.DocumentUpdate{Kind: terminalRecipeKind, ID: id})
 	}
-	// The buffer delete goes first so its revision check guards the batch;
-	// intents beyond one batch are removed after it commits.
-	for len(deletes) > 0 {
-		n := min(len(deletes), 64)
-		if err := c.store.DeleteDocuments(ctx, deletes[:n]); err != nil {
-			return Buffers{}, err
-		}
-		deletes = deletes[n:]
+	// One transaction covers the buffer, bounded launch intents and recipe IDs.
+	// A failed/cancelled cleanup leaves its revision available for a retry.
+	if err := c.store.DeleteDocuments(ctx, deletes); err != nil {
+		return Buffers{}, err
 	}
 	return c.inspectBuffers(ctx, "")
 }

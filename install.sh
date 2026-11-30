@@ -359,6 +359,14 @@ tmux_shell_word() {
   printf '%s' "${word//#/##}"
 }
 
+tmux_source_line() {
+  local path=$1
+  path=${path//\\/\\\\}
+  path=${path//\"/\\\"}
+  path=${path//\$/\\\$}
+  printf 'source-file "%s"' "$path"
+}
+
 render_bindings() {
   local keys key pair st_word script split_vertical_key
   case $PREFIX in *$'\n'*) die "ST_PREFIX must not contain a newline";; esac
@@ -735,11 +743,12 @@ row "harness" "${GRN}✔${R}" "$(harness_label "$HARNESS") · $CONFIG"
 row "windows" "${GRN}✔${R}" "${WINDOWS// / · }"
 
 if [ "${ST_NO_TMUX_CONF:-0}" != 1 ]; then
-  if [ -f "$TMUX_CONF" ] && grep -qxF "source-file $CONFDIR/supertree.conf" "$TMUX_CONF"; then
+  source_line=$(tmux_source_line "$CONFDIR/supertree.conf")
+  if [ -f "$TMUX_CONF" ] && { grep -qxF "$source_line" "$TMUX_CONF" || grep -qxF "source-file $CONFDIR/supertree.conf" "$TMUX_CONF"; }; then
     ok "tmux config  already wired up"
   else
     [ -f "$TMUX_CONF" ] && cp "$TMUX_CONF" "$TMUX_CONF.pre-supertree"
-    printf '\n# supertree\nsource-file %s/supertree.conf\n' "$CONFDIR" >> "$TMUX_CONF"
+    printf '\n# supertree\n%s\n' "$source_line" >> "$TMUX_CONF"
     ok "tmux config  $TMUX_CONF (backup: .pre-supertree)"
   fi
   if command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1; then

@@ -188,6 +188,26 @@ if [ -n "$real_tmux" ]; then
     fail 'tmux could not run the binding rendered for an unusual prefix'
 fi
 
+# Generated source lines must parse literally, and doctor/uninstall must
+# recognize them, even when the config path contains tmux metacharacters.
+wired_prefix="$TEST_ROOT/wired-bin"
+wired_conf="$TEST_ROOT/config space 'quote \"double\" \$literal #hash"
+wired_tmux="$TEST_ROOT/wired-tmux.conf"
+ST_NO_TMUX_CONF=0 TMUX_CONF="$wired_tmux" install_into "$wired_prefix" "$wired_conf" > "$TEST_ROOT/wired.out" 2>&1 ||
+  fail "install with unusual config path: $(cat "$TEST_ROOT/wired.out")"
+if [ -n "$real_tmux" ]; then
+  "$real_tmux" -L wired-config -f /dev/null new-session -d -s probe 'sleep 30'
+  "$real_tmux" -L wired-config source-file "$wired_tmux" > "$TEST_ROOT/wired-parse.out" 2>&1 ||
+    fail "tmux could not load quoted config path: $(cat "$TEST_ROOT/wired-parse.out")"
+  "$real_tmux" -L wired-config list-keys -T root M-w | grep -q 'go --popup' || fail 'quoted config did not load picker binding'
+  "$real_tmux" -L wired-config kill-server >/dev/null 2>&1 || true
+fi
+wired_doctor=$(ST_CONFDIR="$wired_conf" TMUX_CONF="$wired_tmux" "$wired_prefix/st" doctor 2>&1 || true)
+printf '%s\n' "$wired_doctor" | grep -qF "ok    $wired_tmux sources supertree.conf" || fail 'doctor missed quoted source line'
+printf 'y\n' | ST_CONFDIR="$wired_conf" TMUX_CONF="$wired_tmux" "$wired_prefix/st" uninstall > "$TEST_ROOT/wired-uninstall.out" 2>&1 ||
+  fail "uninstall with unusual config path: $(cat "$TEST_ROOT/wired-uninstall.out")"
+if grep -q 'source-file' "$wired_tmux"; then fail 'uninstall retained quoted source line'; fi
+
 # ST_KEY_* overrides rebind keys; swapped keys are rewritten only once.
 keys_prefix="$TEST_ROOT/keys-bin"
 keys_conf="$TEST_ROOT/keys-config"

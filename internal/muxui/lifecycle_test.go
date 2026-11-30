@@ -3,9 +3,11 @@ package muxui
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/nativeconfig"
+	"github.com/dawksh/supertree/internal/rpc"
 	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/workspace"
 )
@@ -194,7 +197,7 @@ func TestRestartMenuOffersResumeOnlyForStoppedRecipeTabs(t *testing.T) {
 	for _, item := range u.menu.items {
 		labels = append(labels, item.label)
 	}
-	if got := strings.Join(labels, "|"); !strings.Contains(got, "agent and resume") || !strings.Contains(got, "agent fresh") || !strings.Contains(got, "previous command") {
+	if got := strings.Join(labels, "|"); !strings.Contains(got, "agent using its resume command") || !strings.Contains(got, "agent fresh") || !strings.Contains(got, "previous command") {
 		t.Fatalf("restart choices = %s", got)
 	}
 	u.workspaces["a"] = workspace.Workspace{ID: "a", Path: t.TempDir(), State: "available"}
@@ -322,7 +325,7 @@ func TestRemovalRechecksGuardsBeforeStoppingAnything(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No daemon socket: had it tried to stop programs first, the error would differ.
-	_, err = removeNative(context.Background(), filepath.Join(base, "none.sock"), workspace.Workspace{ID: "w", Branch: "feat", RepositoryPath: base}, false, out)
+	_, err = removeNative(context.Background(), filepath.Join(base, "none.sock"), workspace.Workspace{ID: "w", Branch: "feat", RepositoryPath: base}, false, out, nil)
 	data, _ := os.ReadFile(out.Name())
 	calls, _ := os.ReadFile(log)
 	if err == nil || !strings.Contains(string(data), "refused before any program was stopped") || strings.TrimSpace(string(calls)) != "rm feat --repo "+base+" --yes --native --check" {
@@ -348,11 +351,141 @@ func TestRestartUsesRecordedRecipeAndOwningWorktree(t *testing.T) {
 	u.workspaces = map[string]workspace.Workspace{"b": {ID: "b", Path: owner, State: "available"}}
 	u.workspace, u.tab, u.focus = "a", "t", "p"
 	u.dispatch("pane.restart")
-	if u.menu == nil || !strings.Contains(u.menu.items[0].label, "agent and resume") {
+	if u.menu == nil || !strings.Contains(u.menu.items[0].label, "agent using its resume command") {
 		t.Fatalf("recorded recipe not offered for a moved pane: %+v", u.menu)
 	}
 	press(u, uv.KeyEnter, 0)
 	if !u.pending || len(u.requests) != 1 {
 		t.Fatalf("restart in the owning worktree was not queued: %q", u.message)
 	}
+}
+
+func TestRemovalConfirmationRejectsNewPrograms(t *testing.T) {
+	base := workspace.CanonicalPath(t.TempDir())
+	repo := filepath.Join(base, "repo")
+	tree := filepath.Join(base, "feature")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git: %s: %v", out, err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	git("-c", "user.name=Review", "-c", "user.email=review@example.invalid", "commit", "--allow-empty", "-qm", "initial")
+	git("worktree", "add", "-qb", "feature", tree)
+	state := filepath.Join(base, "native")
+	options := workspace.Options{StateDir: state, WorktreeRoot: base, Directory: repo}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	hostReady := make(chan struct{})
+	hostDone := make(chan error, 1)
+	go func() {
+		hostDone <- terminal.ServeReady(ctx, filepath.Join(state, "native-host"), func() { close(hostReady) })
+	}()
+	select {
+	case <-hostReady:
+	case err := <-hostDone:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer func() { cancel(); <-hostDone }()
+	socket := rpc.SocketPath(state)
+	coreReady := make(chan struct{})
+	coreDone := make(chan error, 1)
+	go func() {
+		coreDone <- rpc.ServeNativeReady(ctx, options, socket, io.Discard, func() { close(coreReady) })
+	}()
+	select {
+	case <-coreReady:
+	case err := <-coreDone:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer func() { cancel(); <-coreDone }()
+	call := func(method string, args any) json.RawMessage {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		out, err := rpc.Call(ctx, socket, method, raw, rpc.Meta{})
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		return out
+	}
+	var snap workspace.Snapshot
+	if err := json.Unmarshal(call("workspace.inspect", struct{}{}), &snap); err != nil {
+		t.Fatal(err)
+	}
+	var w workspace.Workspace
+	for _, candidate := range snap.Workspaces {
+		if candidate.Path == tree {
+			w = candidate
+		}
+	}
+	if w.ID == "" {
+		t.Fatal("feature not discovered")
+	}
+	def := terminal.Definition{WorkspaceID: w.ID, Executable: "/bin/sh", Args: []string{"-c", "exec /bin/sleep 120"}, Directory: tree, Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Columns: 80, Rows: 24}
+	call("buffer.open", core.BufferOpen{WorkspaceID: w.ID, Tabs: []core.OpenTab{{Name: "original", Definition: def}}})
+	data, err := readNativeSession(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := lifecycleFixture(t)
+	u.ctx, u.socket, u.data = ctx, socket, data
+	u.workspace = w.ID
+	u.workspaces = map[string]workspace.Workspace{w.ID: w}
+	u.chooseTab("")
+	// A successful guard is enough: checkout deletion is irrelevant to proving
+	// which terminals were stopped, and buffer.close may subsequently refuse.
+	entry := filepath.Join(base, "st-guard")
+	if err = os.WriteFile(entry, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	u.startRemove()
+	if len(u.requests) != 1 {
+		t.Fatal("no guard queued")
+	}
+	checked := (<-u.requests)()
+	if checked.err != nil {
+		t.Fatal(checked.err)
+	}
+	u.pending = false
+	u.data = checked.data
+	checked.then(nil)
+	if u.menu == nil || !strings.Contains(u.menu.title, "stops sh") {
+		t.Fatalf("confirmation: %+v", u.menu)
+	}
+	confirmed := u.menu.title
+	// Launch a real additional process through the existing RPC while the
+	// human's confirmation remains open. It was not in the displayed inventory.
+	def.Executable, def.Args = "/bin/sleep", []string{"120"}
+	var added terminal.Info
+	if err = json.Unmarshal(call("terminal.launch", core.TerminalLaunchArgs{RequestID: "after-confirmation", Definition: def}), &added); err != nil {
+		t.Fatal(err)
+	}
+	u.menu.items[1].run()
+	if len(u.requests) != 1 {
+		t.Fatal("no removal queued")
+	}
+	result := (<-u.requests)()
+	host, err := terminal.Call(ctx, filepath.Join(state, "native-host"), terminal.Request{Op: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range host.Status.Terminals {
+		if info.TerminalID == added.TerminalID {
+			if info.State != "running" {
+				t.Fatalf("program launched after confirmation was stopped: confirmation=%q added=%s state=%s removal_result=%v", confirmed, added.TerminalID, info.State, result.err)
+			}
+			return
+		}
+	}
+	t.Fatal("added terminal disappeared")
 }

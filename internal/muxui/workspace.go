@@ -832,7 +832,7 @@ func (u *workspaceUI) key(k uv.Key) {
 }
 func (u *workspaceUI) sendPrefixInput(k uv.Key) {
 	p := u.prefixPane
-	if p == nil || p != u.panes[u.focus] || u.pending || u.readOnly {
+	if p == nil || p != u.panes[u.focus] || u.pending || u.readOnly || u.sidebarFocused || u.menu != nil || u.draft != nil {
 		u.message = "Prefix input cancelled after focus changed"
 		return
 	}
@@ -1279,6 +1279,10 @@ func (u *workspaceUI) paint() error {
 	u.chrome(screen, 0, u.height-1, u.width, footer, "muted")
 	if u.sidebarFocused {
 		_ = screen.HideCursor()
+	}
+	// At narrow widths the focused sidebar overlays the child content.
+	if u.width < 72 && u.sidebarFocused {
+		u.paintSidebar(screen)
 	}
 	u.paintPicker(screen)
 

@@ -687,7 +687,224 @@ func TestNativeConfigShowImportAndGuardWithoutHost(t *testing.T) {
 	}
 	rememberNativeRoot(legacy, filepath.Join(base, "root-19"))
 	roots := nativeRoots(legacy)
-	if len(roots) != 16 || roots[15] != filepath.Join(base, "root-19") || slices.Contains(roots, nativeStateRoot(legacy)) {
+	if len(roots) != 20 || roots[19] != filepath.Join(base, "root-19") || slices.Contains(roots, nativeStateRoot(legacy)) {
 		t.Fatalf("remembered roots = %v", roots)
+	}
+}
+
+func TestNativeRemovalGuardFollowsMovedWorktreeIdentity(t *testing.T) {
+	base := workspace.CanonicalPath(t.TempDir())
+	repo := filepath.Join(base, "repo")
+	old := filepath.Join(base, "old")
+	moved := filepath.Join(base, "moved")
+	git := func(args ...string) {
+		t.Helper()
+		if b, e := exec.Command("git", args...).CombinedOutput(); e != nil {
+			t.Fatalf("git %v: %v %s", args, e, b)
+		}
+	}
+	git("init", "-q", "-b", "main", repo)
+	git("-C", repo, "-c", "user.name=Review", "-c", "user.email=review@example.test", "commit", "--allow-empty", "-qm", "initial")
+	git("-C", repo, "worktree", "add", "-qb", "feature", old)
+	root := filepath.Join(base, "native")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c, e := core.OpenNative(ctx, workspace.Options{StateDir: root, Directory: repo, WorktreeRoot: base})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer c.Close()
+	s, _ := c.Snapshot("")
+	wid := ""
+	for _, w := range s.Workspaces {
+		if w.Path == old {
+			wid = w.ID
+		}
+	}
+	if wid == "" {
+		t.Fatal("no original workspace")
+	}
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- terminal.ServeReady(ctx, filepath.Join(root, "native-host"), func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		if e := <-done; e != nil {
+			t.Error(e)
+		}
+	}()
+	r, e := c.Registry(func(context.Context, core.InspectArgs) (workspace.Snapshot, error) { return c.Snapshot("") })
+	if e != nil {
+		t.Fatal(e)
+	}
+	args, _ := json.Marshal(core.TerminalLaunchArgs{RequestID: "guard-test", Definition: terminal.Definition{WorkspaceID: wid, Executable: "/bin/sleep", Args: []string{"120"}, Directory: old, Environment: map[string]string{"PATH": os.Getenv("PATH")}, Columns: 80, Rows: 24}})
+	if _, e = r.Invoke(ctx, "terminal.launch", args); e != nil {
+		t.Fatal(e)
+	}
+	if e = nativeGuard(ctx, root, old, &bytes.Buffer{}); e == nil {
+		t.Fatal("baseline guard failed")
+	}
+	git("-C", repo, "worktree", "move", old, moved)
+	if e = c.Refresh(ctx, repo, core.Origin{}); e != nil {
+		t.Fatal(e)
+	}
+	s, _ = c.Snapshot("")
+	found := false
+	for _, w := range s.Workspaces {
+		found = found || w.ID == wid && w.Path == moved
+	}
+	if !found {
+		t.Fatal("move did not preserve durable workspace identity")
+	}
+	if e = nativeGuard(ctx, root, moved, &bytes.Buffer{}); e == nil {
+		t.Fatalf("removal guard missed running native program after Git moved worktree: durableID=%s pathHash=%s", wid, workspace.IDForPath(moved))
+	}
+}
+
+func TestNativeRemovalGuardProtectsBackgroundJobs(t *testing.T) {
+	base := workspace.CanonicalPath(t.TempDir())
+	root := filepath.Join(base, "native")
+	dir := filepath.Join(root, "native-host")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- terminal.ServeReady(ctx, dir, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case e := <-done:
+		t.Fatal(e)
+	}
+	defer func() {
+		cancel()
+		if e := <-done; e != nil {
+			t.Error(e)
+		}
+	}()
+	h, e := terminal.Call(ctx, dir, terminal.Request{Op: "hello"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	l := terminal.Launch{RequestID: "background", TerminalID: "background", Generation: 1, Definition: terminal.Definition{WorkspaceID: workspace.IDForPath(base), Executable: "/bin/sh", Args: []string{"-c", "set -m; (trap '' HUP TERM; exec /bin/sleep 120) & sleep .1; exit 9"}, Directory: base, Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Columns: 80, Rows: 24}}
+	if _, e = terminal.Call(ctx, dir, terminal.Request{Op: "ensure", Epoch: h.Status.Epoch, Launch: &l}); e != nil {
+		t.Fatal(e)
+	}
+	target := terminal.Target{TerminalID: l.TerminalID, Generation: 1}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r, e := terminal.Call(ctx, dir, terminal.Request{Op: "inspect", Epoch: h.Status.Epoch, Target: &target})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if r.Info.State == "exited" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("leader did not exit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, e = terminal.Call(ctx, dir, terminal.Request{Op: "retire", Epoch: h.Status.Epoch, Target: &target}); e == nil {
+		t.Fatal("no live session members remain")
+	}
+	if e = nativeGuard(ctx, root, base, &bytes.Buffer{}); e == nil {
+		t.Fatal("removal guard allowed deletion while exited terminal still owns a live background job")
+	}
+}
+
+func TestNativeRootsRegistrationPreservesConcurrentHosts(t *testing.T) {
+	legacy := filepath.Join(t.TempDir(), "legacy")
+	t.Setenv("ST_NATIVE_STATE", "")
+	var wg sync.WaitGroup
+	errs := make(chan error, 32)
+	for i := 0; i < 32; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- rememberNativeRoot(legacy, filepath.Join(legacy, fmt.Sprintf("host-%02d", i)))
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots, err := readNativeRoots(legacy)
+	if err != nil || len(roots) != 32 {
+		t.Fatalf("lost hosts: %d, %v", len(roots), err)
+	}
+	if err := os.WriteFile(nativeRootsFile(legacy), []byte("not-an-absolute-root\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readNativeRoots(legacy); err == nil {
+		t.Fatal("corrupt registry was ignored")
+	}
+	if err := rememberNativeRoot(legacy, filepath.Join(legacy, "new")); err == nil {
+		t.Fatal("corrupt registry was overwritten")
+	}
+}
+
+func TestNativeRemovalGuardProtectsLiveHostWithMissingEndpoint(t *testing.T) {
+	base := workspace.CanonicalPath(t.TempDir())
+	root := filepath.Join(base, "native")
+	dir := filepath.Join(root, "native-host")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- terminal.ServeReady(ctx, dir, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case e := <-done:
+		t.Fatal(e)
+	case <-time.After(5 * time.Second):
+		t.Fatal("host startup timed out")
+	}
+	defer func() {
+		cancel()
+		if e := <-done; e != nil {
+			t.Error(e)
+		}
+	}()
+	h, e := terminal.Call(ctx, dir, terminal.Request{Op: "hello"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	l := terminal.Launch{RequestID: "test", TerminalID: "test", Generation: 1, Definition: terminal.Definition{WorkspaceID: workspace.IDForPath(base), Executable: "/bin/sleep", Args: []string{"120"}, Directory: base, Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Columns: 80, Rows: 24}}
+	if _, e = terminal.Call(ctx, dir, terminal.Request{Op: "ensure", Epoch: h.Status.Epoch, Launch: &l}); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Remove(filepath.Join(os.Getenv("SUPERTREE_TEST_SANDBOX"), "native-sockets", h.Status.Namespace+".sock")); e != nil {
+		t.Fatal(e)
+	}
+	running, e := terminal.Running(dir)
+	if e != nil || !running {
+		t.Fatalf("host stopped unexpectedly: %v %v", running, e)
+	}
+	if e = nativeGuard(ctx, root, base, &bytes.Buffer{}); e == nil {
+		t.Fatal("guard allowed removal while a live host and program survive a missing socket endpoint")
+	}
+}
+
+func TestNativeRegistryRejectsStateOutsideTestScope(t *testing.T) {
+	sandbox := t.TempDir()
+	outside := t.TempDir()
+	t.Setenv("SUPERTREE_TEST_SANDBOX", sandbox)
+	t.Setenv("ST_NATIVE_STATE", "")
+	if err := rememberNativeRoot(outside, filepath.Join(sandbox, "native")); err == nil {
+		t.Fatal("registry escaped test namespace")
+	}
+	if _, err := os.Stat(nativeRootsFile(outside)); !os.IsNotExist(err) {
+		t.Fatal("unsafe test wrote registry metadata")
+	}
+	if _, err := readNativeRoots(outside); err == nil {
+		t.Fatal("unsafe test read registry metadata")
 	}
 }

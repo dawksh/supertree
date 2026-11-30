@@ -40,7 +40,21 @@ type terminalIntent struct {
 }
 
 func (c *Core) terminalDir() string { return filepath.Join(c.options.StateDir, "native-host") }
+
+type ActiveTerminals struct {
+	Terminals []terminal.Info `json:"terminals"`
+}
+
 func (c *Core) registerTerminals(r *command.Registry) error {
+	if err := command.Register(r, command.Definition{Name: "terminal.active", Version: 1, Description: "Inspect live terminal sessions, including background jobs after their shell exits.", Effects: []string{"read"}, Repeatable: true}, func(ctx context.Context, _ struct{}) (ActiveTerminals, error) {
+		active, err := terminal.Active(ctx, c.terminalDir())
+		if active == nil {
+			active = []terminal.Info{}
+		}
+		return ActiveTerminals{Terminals: active}, err
+	}); err != nil {
+		return err
+	}
 	if err := command.Register(r, command.Definition{Name: "terminal.launch", Version: 1, Description: "Launch one native terminal through a durable intent; requires an explicitly started host.", Effects: []string{"terminal.launch"}, SensitiveArguments: []string{"definition.args", "definition.environment"}}, c.launchTerminal); err != nil {
 		return err
 	}

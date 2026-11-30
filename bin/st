@@ -37,6 +37,9 @@ if [ -n "${SUPERTREE_TEST_SANDBOX:-}" ] && [ -x "$SUPERTREE_TEST_SANDBOX/bin/tmu
 fi
 # The local launcher supplies wrappers for this checkout and its isolated tmux.
 if [ -n "${ST_DEV_ROOT:-}" ]; then PATH="$ST_DEV_ROOT/.dev/bin:$PATH"; fi
+if [ "${ST_DEV_NATIVE:-0}" = 1 ] && [ -n "${ST_DEV_ROOT:-}" ]; then
+  PATH="$ST_DEV_ROOT/.dev/native-bin:$PATH"
+fi
 
 # Repair must be available before config and modules are loaded: either may be
 # damaged on an installed machine. Reuse the verified release installer so the

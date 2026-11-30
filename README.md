@@ -94,8 +94,8 @@ select Git-only discovery and versioned `buffer.inspect`/`buffer.save` commands.
 `buffer.edit` applies revision-checked placement, hide, move, split-ratio and
 split-order changes to one saved tab. Hidden terminals retain their identity;
 placing an existing terminal twice or hiding an active loan is rejected. These
-commands change saved arrangements only; live multi-pane composition, merge and
-borrow controls are still being implemented.
+commands change saved arrangements only; the native workspace client below
+provides live multi-pane composition, merge and borrow controls.
 They preserve per-worktree tab order, split arrangements, terminal ownership and
 loan placeholders across core restarts. Compound saves require every affected
 revision and commit atomically; they never launch, stop or resize programs.
@@ -188,7 +188,7 @@ and re-reads the running programs before stopping anything. If the worktree stil
 session, it refuses and asks you to close it with `st down` first, rather than
 closing tmux programs it did not list. It stops the native programs, waits for
 them to exit, runs `st rm --native`, then forgets the buffer and frees the
-host's slots for its terminals. Ordinary `st rm` refuses while native programs
+host's slots for its terminals; historical launch receipts remain replay guards. Ordinary `st rm` refuses while native programs
 still run in that worktree, and also refuses when it cannot check a native host
 that exists but does not answer. It checks the default native state and any
 root that `st native` was run with. For a worktree that no longer exists, the
@@ -281,8 +281,14 @@ recipe's `resume_argv` (continue its conversation), the current `fresh_argv`,
 or the previous command unchanged; the restart keeps the terminal's identity,
 worktree and directory as the next generation. The recipe is remembered for
 each program started by an open or by Option-v, even after its pane moves; a
-borrowed pane restarts in the worktree that owns it. Native never resumes a
-conversation that the tmux workflow started. Missing configuration uses the recipes above (with
+borrowed pane restarts in the worktree that owns it. Resuming runs the trusted
+recipe's command: the built-in Codex `resume --last` and imported harness
+continue commands select their most recent conversation for that directory.
+They can select a conversation started through tmux or another terminal there;
+they do not identify a particular previous native conversation. Configure an
+explicit session ID in `resume_argv` when the harness supports it. Reattaching
+to a program that is still running preserves its exact conversation.
+Missing configuration uses the recipes above (with
 `$SHELL`, falling back to `/bin/sh`). Without `tabs`, a new buffer opens agent,
 editor and shell (those that are configured), then other programs by name.
 `tabs` must name distinct configured programs; it affects only a worktree's
@@ -334,8 +340,10 @@ daemon is offline and never runs Git or saves a layout.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation uses
 instant changes, without animation timers. The host retains at most 24
-terminal IDs, including stopped programs, and 128 launch receipts; removing a
-worktree from native mode frees its terminals' slots and receipts. Placement
+terminal IDs, including stopped programs, and 128 historical launch receipts.
+Removing a worktree frees its terminals' live slots and screens; receipts remain
+to reject delayed duplicate launches. Exhausting the receipt bound fails closed
+for new starts while existing programs remain usable. Placement
 history retains 128 request outcomes; hiding a pane does not free a terminal or
 history slot.
 

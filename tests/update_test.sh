@@ -130,7 +130,7 @@ grep -q '^bind -n M-v .* split"$' "$TMP/config/supertree.conf" || fail 'repair d
   fail 'repair did not back up the damaged config'
 grep -qx 'ST_WINDOWS="unterminated' "$TMP/config"/config.broken.* ||
   fail 'repair backup did not preserve damaged config'
-grep -qxF "source-file $TMP/config/supertree.conf" "$TMP/home/.tmux.conf" ||
+grep -qxF "source-file \"$TMP/config/supertree.conf\"" "$TMP/home/.tmux.conf" ||
   fail 'repair did not reconnect tmux config'
 
 printf '%s\n' 'ST_HARNESS=codex' 'ST_WINDOWS="agent agent"' > "$TMP/config/config"

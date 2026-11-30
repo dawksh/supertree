@@ -46,6 +46,7 @@ type placementOperation struct {
 	Edits       []BufferEdit       `json:"edits"`
 	Placement   terminal.Placement `json:"placement"`
 	Launch      *terminal.Launch   `json:"launch,omitempty"`
+	Recipe      string             `json:"recipe,omitempty"`
 }
 type NativeProgram struct {
 	TerminalID string `json:"terminal_id"`
@@ -75,11 +76,7 @@ func (c *Core) registerNativePanes(r *command.Registry) error {
 		if err := command.Register(r, command.Definition{Name: name, Version: 1, Description: "Revision-checked native placement operation; preserves existing terminal identity and fences input before transfer.", Effects: []string{"buffer.save", "terminal.placement"}, SensitiveArguments: []string{"view", "definition.args", "definition.environment"}}, func(ctx context.Context, args PaneArgs) (Buffers, error) {
 			c.refresh.Lock()
 			defer c.refresh.Unlock()
-			result, err := c.paneOperation(ctx, name, args)
-			if err == nil && name == "pane.split" {
-				c.rememberRecipe(ctx, "term_"+fmt.Sprintf("%x", sha256.Sum256([]byte(args.RequestID)))[:32], args.Recipe)
-			}
-			return result, err
+			return c.paneOperation(ctx, name, args)
 		}); err != nil {
 			return err
 		}
@@ -257,7 +254,7 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 	invalid := func(msg string) (Buffers, error) {
 		return Buffers{}, &command.Error{Code: "invalid_arguments", Message: msg}
 	}
-	if args.RequestID == "" || len(args.RequestID) > 128 || args.WorkspaceID == "" || len(args.ExpectedRevisions) < 1 || len(args.ExpectedRevisions) > 2 {
+	if args.RequestID == "" || len(args.RequestID) > 128 || args.WorkspaceID == "" || len(args.ExpectedRevisions) < 1 || len(args.ExpectedRevisions) > 2 || len(args.Recipe) > 64 {
 		return invalid("operation requires a bounded request ID, workspace and one or two expected revisions")
 	}
 	fingerprintArgs := args
@@ -384,6 +381,9 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 		return invalid(err.Error())
 	}
 	op := placementOperation{Kind: kind, Fingerprint: fingerprint, Epoch: host.Status.Epoch, Phase: "intent", Placement: terminal.Placement{OperationID: id, View: args.View}, Launch: launch}
+	if launch != nil {
+		op.Recipe = args.Recipe
+	}
 	for i, d := range docs {
 		if !reflect.DeepEqual(d, original[i]) {
 			rev, ok := args.ExpectedRevisions[d.WorkspaceID]
@@ -449,6 +449,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		}
 		op.Phase = "complete"
 		op.Launch = nil
+		op.Recipe = ""
 		op.Edits = nil
 		op.Placement = terminal.Placement{OperationID: id}
 		if _, err := c.store.PutDocument(ctx, placementOperationKind, id, op, revision); err != nil {
@@ -502,7 +503,11 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 			}
 		}
 		op.Phase = "committed"
-		_, err := c.saveBuffersWith(ctx, BufferSave{Edits: op.Edits}, []store.DocumentUpdate{{Kind: placementOperationKind, ID: id, ExpectedRevision: revision, Value: op}})
+		updates := []store.DocumentUpdate{{Kind: placementOperationKind, ID: id, ExpectedRevision: revision, Value: op}}
+		if op.Launch != nil && op.Recipe != "" {
+			updates = append(updates, store.DocumentUpdate{Kind: terminalRecipeKind, ID: op.Launch.TerminalID, Value: terminalRecipe{Recipe: op.Recipe}})
+		}
+		_, err := c.saveBuffersWith(ctx, BufferSave{Edits: op.Edits}, updates)
 		if err != nil {
 			// Inspect the journal before aborting: a lost commit acknowledgement must
 			// never roll back a compound edit that reached SQLite.
@@ -545,15 +550,6 @@ const terminalRecipeKind = "native-terminal-recipe-v1"
 
 type terminalRecipe struct {
 	Recipe string `json:"recipe"`
-}
-
-// rememberRecipe is best effort: without it, restart still offers the
-// unchanged previous command. A conflict means it was already recorded.
-func (c *Core) rememberRecipe(ctx context.Context, terminalID, recipe string) {
-	if recipe == "" || len(recipe) > 64 {
-		return
-	}
-	_, _ = c.store.PutDocument(ctx, terminalRecipeKind, terminalID, terminalRecipe{Recipe: recipe}, 0)
 }
 
 func (c *Core) recipes(ctx context.Context, saved []SavedBuffer) map[string]string {

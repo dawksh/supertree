@@ -5,6 +5,7 @@ set -euo pipefail
 dev_root=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 dev_dir="$dev_root/.dev"
 dev_bin="$dev_dir/bin"
+dev_native_bin="$dev_dir/native-bin"
 
 dev_fail() { printf 'dev: %s\n' "$*" >&2; exit 1; }
 die() { dev_fail "$@"; }
@@ -64,7 +65,9 @@ dev_clean_path=''
 IFS=: read -r -a dev_path_parts <<< "$PATH"
 for dev_path_part in "${dev_path_parts[@]}"; do
   [ "$dev_path_part" != "$dev_bin" ] || continue
+  [ "$dev_path_part" != "$dev_native_bin" ] || continue
   [ -z "${ST_DEV_ROOT:-}" ] || [ "$dev_path_part" != "$ST_DEV_ROOT/.dev/bin" ] || continue
+  [ -z "${ST_DEV_ROOT:-}" ] || [ "$dev_path_part" != "$ST_DEV_ROOT/.dev/native-bin" ] || continue
   if [ -z "$dev_clean_path" ]; then dev_clean_path=$dev_path_part
   else dev_clean_path="$dev_clean_path:$dev_path_part"; fi
 done
@@ -115,7 +118,15 @@ HELP
     mkdir -p "$dev_dir/state" "$dev_dir/worktrees"
     dev_default_config
     dev_shell_wrapper
+    mkdir -p "$dev_native_bin"
+    {
+      printf '#!/usr/bin/env bash\n'
+      printf 'case ${1:-} in --version|version|help|-h|--help) exec %q "$@";; esac\n' "$dev_root/bin/st"
+      printf '[ "${1:-}" != native ] || shift\nexec %q native "$@"\n' "$dev_root/dev"
+    } | dev_write "$dev_native_bin/st" 755
+    export PATH="$dev_native_bin:$PATH"
     export ST_DEV_ROOT=$dev_root
+    export ST_DEV_NATIVE=1
     export ST_STATE="$dev_dir/state" ST_CONFIG="$dev_dir/config" ST_CONFDIR="$dev_dir"
     export ST_WORKTREE_ROOT="$dev_dir/worktrees" ST_NATIVE_STATE="$dev_dir/native"
     [ -n "${ST_NATIVE_CONFIG:-}" ] || export ST_NATIVE_CONFIG="$dev_dir/native.toml"
@@ -190,6 +201,7 @@ else
 fi
 
 export ST_DEV_ROOT=$dev_root
+unset ST_DEV_NATIVE
 export ST_STATE="$dev_dir/state" ST_CONFIG="$dev_dir/config" ST_CONFDIR="$dev_dir"
 export ST_WORKTREE_ROOT="$dev_dir/worktrees" ST_NEXT_TMUX_SOCKET=$dev_socket
 unset ST_NEXT_SOCKET
