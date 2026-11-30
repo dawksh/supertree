@@ -173,37 +173,86 @@ doctor_checks() {
   return $ok
 }
 
+installed_confdir() {
+  local confdir=${ST_CONFDIR:-} manifest
+  manifest="$(st_executable).install"
+  [ -n "$confdir" ] || [ ! -f "$manifest" ] || confdir=$(sed -n '1p' "$manifest")
+  printf '%s' "${confdir:-$HOME/.config/supertree}"
+}
+
+# Installs without a saved channel predate channels, so they follow stable.
+saved_channel() {
+  local channel=''
+  [ ! -f "$1/channel" ] || channel=$(sed -n '1p' "$1/channel")
+  case $channel in canary) printf canary;; *) printf stable;; esac
+}
+
+# Reads release tags on stdin and prints the newest vX.Y.Z one.
+newest_release() {
+  sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\)$/\1 \2 \3 &/p' |
+    sort -n -k1,1 -k2,2 -k3,3 | tail -1 | awk '{ print $4 }'
+}
+
 cmd_update() {
-  [ $# -eq 0 ] || die "usage: st update"
+  local channel='' current_channel
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --channel) [ $# -ge 2 ] || die "usage: st update [--channel stable|canary]"; channel=$2; shift 2;;
+      --channel=*) channel=${1#--channel=}; shift;;
+      *) die "usage: st update [--channel stable|canary]";;
+    esac
+  done
+  case $channel in
+    ''|stable|canary) ;;
+    *) die "unknown release channel: $channel (use stable or canary)";;
+  esac
   command -v curl >/dev/null 2>&1 || die "curl is required to update st"
   command -v tar >/dev/null 2>&1 || die "tar is required to update st"
   command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
     die "sha256sum or shasum is required to update st"
 
-  local release_root latest_url latest self prefix confdir manifest tmp cleanup expected_sum actual_sum
+  local release_root release_api latest_url latest releases self prefix confdir tmp cleanup expected_sum actual_sum
   release_root=${ST_RELEASE_ROOT:-https://github.com/dawksh/supertree}
+  release_api=${ST_RELEASE_API:-https://api.github.com/repos/dawksh/supertree}
+  confdir=$(installed_confdir)
+  current_channel=$(saved_channel "$confdir")
+  channel=${channel:-$current_channel}
   printf 'st: checking for updates...\n'
-  latest_url=$(curl -fsS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{redirect_url}' "$release_root/releases/latest") ||
-    die "could not check for updates"
-  latest=${latest_url##*/}
+  if [ "$channel" = canary ]; then
+    # Canary follows the newest release of either kind; GitHub hides drafts from this list.
+    # https://docs.github.com/en/rest/releases/releases#list-releases
+    releases=$(curl -fsS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
+      "$release_api/releases?per_page=30") || die "could not check for updates"
+    latest=$(printf '%s\n' "$releases" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' | newest_release)
+  else
+    latest_url=$(curl -fsS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{redirect_url}' "$release_root/releases/latest") ||
+      die "could not check for updates"
+    latest=${latest_url##*/}
+  fi
   case $latest in
-    ''|*[!A-Za-z0-9._-]*) die "could not determine the latest release";;
+    ''|*[!A-Za-z0-9._-]*) die "could not determine the latest $channel release";;
   esac
 
   [ "$ST_VERSION" != dev ] || die "development install detected — update it with git"
   if [ "$ST_VERSION" = "$latest" ]; then
-    printf 'st: %s is already the latest version\n' "$ST_VERSION"
+    if [ "$channel" != "$current_channel" ]; then
+      mkdir -p "$confdir" && printf '%s\n' "$channel" > "$confdir/channel" ||
+        die "could not save the release channel in $confdir"
+      printf 'st: switched to the %s channel; %s is already its latest version\n' "$channel" "$ST_VERSION"
+      return 0
+    fi
+    if [ "$channel" = canary ]; then printf 'st: %s is already the latest canary version\n' "$ST_VERSION"
+    else printf 'st: %s is already the latest version\n' "$ST_VERSION"; fi
     return 0
+  fi
+  if [ "$(printf '%s\n' "$ST_VERSION" "$latest" | newest_release)" = "$ST_VERSION" ]; then
+    printf 'st: %s on the %s channel is older than the installed %s; installing it anyway\n' "$latest" "$channel" "$ST_VERSION"
   fi
 
   self=$(st_executable)
   [ ! -L "$self" ] || die "source install detected — update it with git"
   prefix=$(dirname "$self")
   [ -w "$prefix" ] || die "cannot update $self (directory is not writable)"
-  manifest="$self.install"
-  confdir=${ST_CONFDIR:-}
-  [ -n "$confdir" ] || [ ! -f "$manifest" ] || confdir=$(sed -n '1p' "$manifest")
-  confdir=${confdir:-$HOME/.config/supertree}
   tmp=$(mktemp -d)
   printf -v cleanup 'rm -rf %q' "$tmp"
   trap "$cleanup" EXIT
@@ -220,14 +269,20 @@ cmd_update() {
   bash -n "$tmp/install.sh" || die "downloaded installer is not valid bash"
   (
     unset ST_HARNESS ST_WINDOWS ST_CONFIG
-    ST_VERSION=$latest ST_PREFIX=$prefix ST_CONFDIR=$confdir \
+    ST_VERSION=$latest ST_CHANNEL=$channel ST_PREFIX=$prefix ST_CONFDIR=$confdir \
       TMUX_CONF="$(installed_tmux_conf)" ST_YES=1 ST_UPDATE=1 \
       bash "$tmp/install.sh"
   ) || die "could not install st $latest"
+  # Installers released before channels do not save it themselves.
+  printf '%s\n' "$channel" > "$confdir/channel" ||
+    printf 'st: could not save the release channel in %s\n' "$confdir" >&2
   printf 'st: updated %s -> %s\n' "$ST_VERSION" "$latest"
 }
 
-cmd_version() { printf "st %s\n" "$ST_VERSION"; }
+cmd_version() {
+  if [ "$ST_VERSION" = dev ]; then printf "st %s\n" "$ST_VERSION"; return; fi
+  printf "st %s (%s)\n" "$ST_VERSION" "$(saved_channel "$(installed_confdir)")"
+}
 
 # Replaces KEY=… in the config, or appends it; an empty value removes the line.
 config_set() { # key value
@@ -389,7 +444,7 @@ EOF
     ' "$tmux_conf" > "$staged"
     mv "$staged" "$tmux_conf"
   fi
-  rm -f -- "$fragment" "$config"
+  rm -f -- "$fragment" "$config" "$confdir/channel"
   [ ! -d "$confdir" ] || rmdir "$confdir" 2>/dev/null || true
   if command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1; then
     for key in M-w M-e M-Tab M-r M-1 M-2 M-3 M-4 M-5 M-6 M-7 M-8 M-9 M-q M-s M-B M-j M-k M-v M-V M-/ $fragment_keys; do
@@ -431,7 +486,7 @@ EOF
 }
 
 
-st_register_command 'update' cmd_update 'install the latest release'
+st_register_command 'update' cmd_update 'install the latest release ([--channel stable|canary])'
 st_register_command 'uninstall' cmd_uninstall 'remove the command, config, bindings, and state'
 st_register_command 'doctor' cmd_doctor 'check the installation'
 st_register_command 'config' cmd_config 'change agent, windows, status line and sidebar'

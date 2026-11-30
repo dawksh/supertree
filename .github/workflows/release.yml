@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      promote:
+        description: Canary tag to mark as the stable release, such as v0.5.0. Leave empty to publish pending releases.
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -20,6 +25,13 @@ jobs:
         with:
           fetch-depth: 0
       - name: Publish pending releases
+        if: ${{ !inputs.promote }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release.sh
+      - name: Promote a canary release to stable
+        if: ${{ inputs.promote }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE: ${{ inputs.promote }}
+        run: bash scripts/release.sh promote "$PROMOTE"

@@ -7,6 +7,9 @@ set -euo pipefail
 # unreleased commits are included in that first release instead of backfilled.
 # A commit that fails its checks is folded into the next release, unless it is
 # the newest: otherwise one broken merge would block every release after it.
+# A release:canary commit is published as a GitHub pre-release. While the newest
+# release is a canary, every later commit is a canary too, until `promote` marks
+# one of them stable without rebuilding it.
 
 next_version() {
   local tag=$1 bump=$2 major minor patch
@@ -23,6 +26,38 @@ next_version() {
     patch) printf 'v%d.%d.%d\n' "$major" "$minor" "$((patch + 1))";;
     *) printf 'invalid release bump: %s\n' "$bump" >&2; return 1;;
   esac
+}
+
+# Prints 0 when $1 is newer than $2, 1 when equal, 2 when older.
+compare_versions() {
+  local a b i
+  [[ $1 =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 3
+  a=("${BASH_REMATCH[@]:1}")
+  [[ $2 =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 3
+  b=("${BASH_REMATCH[@]:1}")
+  for i in 0 1 2; do
+    ((10#${a[i]} == 10#${b[i]})) || { ((10#${a[i]} > 10#${b[i]})) && printf '0\n' || printf '2\n'; return 0; }
+  done
+  printf '1\n'
+}
+
+# Reads release tags on stdin and prints the newest valid one.
+newest_version() {
+  local tag newest=''
+  while IFS= read -r tag; do
+    [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+    if [[ -z $newest || $(compare_versions "$tag" "$newest") == 0 ]]; then newest=$tag; fi
+  done
+  [[ -n $newest ]] && printf '%s\n' "$newest"
+}
+
+choose_channel() {
+  local labels=$1 base=$2 stable=$3
+  if [[ $base != "$stable" ]] || grep -qxF 'release:canary' <<<"$labels"; then
+    printf 'canary\n'
+  else
+    printf 'stable\n'
+  fi
 }
 
 choose_bump() {
@@ -57,21 +92,49 @@ installer_colours_match() {
     END { exit bad }' "$1/bin/st-lib/05-ui.sh" "$1/install.sh"
 }
 
+# Marks a published canary as the stable "latest" release, keeping its assets.
+promote() {
+  local repo=$1 tag=$2 stable info
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { printf 'invalid release tag: %s\n' "$tag" >&2; return 1; }
+  git fetch --quiet origin main --tags
+  info=$(gh release view "$tag" --json isDraft,isPrerelease --jq '"\(.isDraft) \(.isPrerelease)"' 2>/dev/null) || {
+    printf 'release %s does not exist\n' "$tag" >&2
+    return 1
+  }
+  [[ $info == 'false true' ]] || { printf '%s is not a published canary release\n' "$tag" >&2; return 1; }
+  git merge-base --is-ancestor "$tag" origin/main || { printf '%s is not on main\n' "$tag" >&2; return 1; }
+  stable=$(gh api "repos/$repo/releases/latest" --jq '.tag_name')
+  [[ $(compare_versions "$tag" "$stable") == 0 ]] || {
+    printf '%s is not newer than the stable release %s\n' "$tag" "$stable" >&2
+    return 1
+  }
+  gh release edit "$tag" --prerelease=false --latest
+  printf 'Promoted %s to stable (was %s).\n' "$tag" "$stable"
+}
+
 main() {
   local repo=${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}
-  local base sha labels bump next tmp src assets state tagged_sha pending newest carried=''
+  local base stable channel sha labels bump next tmp src assets state tagged_sha pending newest carried=''
   local active=0 released=0
 
   cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
   command -v gh >/dev/null || { printf 'gh is required\n' >&2; return 1; }
+  if [[ ${1:-} == promote ]]; then
+    [[ $# == 2 ]] || { printf 'usage: release.sh promote vX.Y.Z\n' >&2; return 1; }
+    promote "$repo" "$2"
+    return
+  fi
   command -v sha256sum >/dev/null || { printf 'sha256sum is required\n' >&2; return 1; }
   git fetch --quiet origin main --tags
-  base=$(gh api "repos/$repo/releases/latest" --jq '.tag_name')
-  [[ $base =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-    printf 'latest published release has an invalid tag: %s\n' "$base" >&2
+  stable=$(gh api "repos/$repo/releases/latest" --jq '.tag_name')
+  [[ $stable =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    printf 'latest published release has an invalid tag: %s\n' "$stable" >&2
     return 1
   }
+  # Canaries count too, so a stable release never reuses a canary's version.
+  base=$( { printf '%s\n' "$stable"
+    gh api --paginate "repos/$repo/releases" --jq '.[] | select(.draft | not) | .tag_name'; } | newest_version)
   git merge-base --is-ancestor "$base" origin/main || {
     printf 'latest release %s is not on main\n' "$base" >&2
     return 1
@@ -91,13 +154,14 @@ main() {
     # Skip only this commit; retain bump requests for the next release.
     if grep -qxF 'release:skip' <<<"$labels"; then
       printf 'Skipping %s: release:skip; its changes ship with the next release.\n' "$sha"
-      carried+="$(printf '%s\n' "$labels" | grep -xE 'release:(major|minor)' || true)"$'\n'
+      carried+="$(printf '%s\n' "$labels" | grep -xE 'release:(major|minor|canary)' || true)"$'\n'
       continue
     fi
     labels=$carried$labels
     bump=$(choose_bump "$labels")
     next=$(next_version "$base" "$bump")
-    printf 'Releasing %s as %s (%s)\n' "$sha" "$next" "$bump"
+    channel=$(choose_channel "$labels" "$base" "$stable")
+    printf 'Releasing %s as %s (%s, %s)\n' "$sha" "$next" "$bump" "$channel"
 
     tmp=$(mktemp -d)
     src="$tmp/src"
@@ -141,8 +205,13 @@ main() {
       fi
       gh release upload "$next" "$assets/st" "$assets/st.tar.gz" "$assets/install.sh" \
         "$assets/supertree.conf" "$assets/SHA256SUMS" --clobber
-      gh release edit "$next" --draft=false --latest
+      if [[ $channel == canary ]]; then
+        gh release edit "$next" --draft=false --prerelease --latest=false
+      else
+        gh release edit "$next" --draft=false --prerelease=false --latest
+      fi
     fi
+    [[ $channel == canary ]] || stable=$next
     base=$next
     released=$((released + 1))
     rm -rf "$tmp"

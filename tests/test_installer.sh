@@ -46,6 +46,7 @@ printf '%s\n' \
   'done' \
   'case $url in' \
   '  */releases/latest) printf "%s/releases/tag/%s" "$ST_RELEASE_ROOT" "$ST_TEST_LATEST";;' \
+  '  */releases?per_page=*) printf "%s" "$ST_TEST_RELEASES";;' \
   '  */SHA256SUMS) cp "${ST_TEST_SUMS:-$ST_TEST_ASSETS/SHA256SUMS}" "$output";;' \
   '  */st.tar.gz|*/supertree.conf) cp "$ST_TEST_ASSETS/${url##*/}" "$output";;' \
   '  *) exit 1;;' \
@@ -67,6 +68,7 @@ grep -F "supertree $ST_TEST_LATEST" <<<"$output" >/dev/null || {
   printf 'FAIL: installer did not stamp the resolved version\n' >&2
   exit 1
 }
+[ "$(cat "$ST_CONFDIR/channel")" = stable ] || fail 'installer did not save the stable channel'
 grep -qx 'ST_HARNESS=codex' "$ST_CONFDIR/config" || {
   printf 'FAIL: installer did not persist the harness choice\n' >&2
   exit 1
@@ -266,4 +268,22 @@ for asset in st.tar.gz supertree.conf; do
   [ -z "$(find "$doctor_prefix" -name '.st*')" ] || fail "$asset checksum mismatch left staged files"
 done
 
-printf 'ok: installer harness selection, window config, dependencies, and uninstall\n'
+# The first install follows stable; ST_CHANNEL=canary picks the newest release
+# of either kind and is remembered for later installs.
+canary_prefix="$TEST_ROOT/canary-bin"
+canary_conf="$TEST_ROOT/canary-config"
+export ST_RELEASE_API=https://example.invalid/api
+export ST_TEST_RELEASES='[{"tag_name": "v9.8.7", "prerelease": false}, {"tag_name": "v9.10.0", "prerelease": true}, {"tag_name":"v9.9.1"}]'
+ST_CHANNEL=canary install_into "$canary_prefix" "$canary_conf" > "$TEST_ROOT/canary.out" 2>&1 ||
+  fail "canary install failed: $(cat "$TEST_ROOT/canary.out")"
+[ "$("$canary_prefix/st" --version)" = 'st v9.10.0' ] || fail 'canary install did not pick the newest release'
+[ "$(cat "$canary_conf/channel")" = canary ] || fail 'installer did not save the canary channel'
+install_into "$canary_prefix" "$canary_conf" > "$TEST_ROOT/canary-again.out" 2>&1 ||
+  fail "repeat canary install failed: $(cat "$TEST_ROOT/canary-again.out")"
+grep -q 'latest canary release' "$TEST_ROOT/canary-again.out" || fail 'installer forgot the saved canary channel'
+if ST_CHANNEL=nightly install_into "$canary_prefix" "$canary_conf" > "$TEST_ROOT/bad-channel.out" 2>&1; then
+  fail 'installer accepted an unknown channel'
+fi
+grep -q 'unknown release channel: nightly' "$TEST_ROOT/bad-channel.out" || fail 'unknown channel was not explained'
+
+printf 'ok: installer harness selection, release channels, window config, dependencies, and uninstall\n'

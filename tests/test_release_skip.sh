@@ -24,20 +24,32 @@ with tempfile.TemporaryDirectory() as d:
     (repo/'.github/workflows/release.yml').write_text('workflow\n')
     git('add', '.'); git('commit', '-qm', 'base'); git('tag', 'v1.0.0')
     git('remote', 'add', 'origin', str(repo))
-    state = p/'state.json'; state.write_text(json.dumps({'latest':'v1.0.0', 'labels':{}, 'published':[]}))
+    state = p/'state.json'; state.write_text(json.dumps({'latest':'v1.0.0', 'labels':{}, 'published':[], 'canary':[]}))
     gh = tools/'gh'
     gh.write_text('''#!/usr/bin/env python3
 import json, os, subprocess, sys
-p=os.environ['STATE']; s=json.load(open(p)); a=sys.argv[1:]
+p=os.environ['STATE']; s=json.load(open(p)); a=[x for x in sys.argv[1:] if x!='--paginate']
+def save(): json.dump(s,open(p,'w'))
 if a[0]=='api':
  if a[1].endswith('/releases/latest'): print(s['latest'])
+ elif a[1].endswith('/releases'): print('\\n'.join(['v1.0.0']+[t for t,_ in s['published']]))
  else:
   sha=a[1].split('/')[-2]; print('\\n'.join(s['labels'].get(sha,[])))
-elif a[:2]==['release','view']: sys.exit(1)
+elif a[:2]==['release','view']:
+ tag=a[2]
+ if tag not in [t for t,_ in s['published']]: sys.exit(1)
+ print('false', 'true' if tag in s['canary'] else 'false')
 elif a[:2]==['release','create']:
  subprocess.check_call(['git','tag',a[2],a[a.index('--target')+1]])
 elif a[:2]==['release','edit']:
- s['latest']=a[2]; s['published'].append([a[2],subprocess.check_output(['git','rev-parse',a[2]],text=True).strip()]); json.dump(s,open(p,'w'))
+ tag=a[2]
+ if '--draft=false' in a:
+  s['published'].append([tag,subprocess.check_output(['git','rev-parse',tag],text=True).strip()])
+ if '--prerelease' in a:
+  s['canary'].append(tag)
+ if '--prerelease=false' in a and tag in s['canary']: s['canary'].remove(tag)
+ if '--latest' in a: s['latest']=tag
+ save()
 '''); gh.chmod(0o755)
     env = dict(os.environ, PATH=str(tools)+os.pathsep+os.environ['PATH'], STATE=str(state), GITHUB_REPOSITORY='test/repo')
     def commit(labels, fail=False):
@@ -46,9 +58,14 @@ elif a[:2]==['release','edit']:
         elif marker.exists(): marker.unlink()
         git('add', '-A'); git('commit','-q','--allow-empty','-m','merge'); sha=git('rev-parse','HEAD')
         data=json.loads(state.read_text()); data['labels'][sha]=labels; state.write_text(json.dumps(data)); return sha
-    def release():
-        run('bash','-c', 'source scripts/release.sh; check_source() { [[ ! -f $1/fail-check ]]; }; package_release() { : > "$2/asset"; }; main', env=env)
+    def release(*args):
+        return run('bash','-c', 'source scripts/release.sh; check_source() { [[ ! -f $1/fail-check ]]; }; main "$@"', 'release', *args, env=env)
+    def promote_fails(tag):
+        r = subprocess.run(['bash','scripts/release.sh','promote',tag], cwd=repo, env=env, text=True, capture_output=True)
+        return r.returncode != 0
     def published(): return json.loads(state.read_text())['published']
+    def channels():
+        s = json.loads(state.read_text()); return s['latest'], s['canary']
     skipped=commit(['release:skip','release:major']); release()
     assert published()==[], ('skipped tip was released', published())
     release(); assert published()==[], ('retry released skipped tip', published())
@@ -67,5 +84,25 @@ elif a[:2]==['release','edit']:
     assert published()[-1]==['v3.1.0',final], ('trailing minor lost', published())
     extra=commit([]); release()
     assert published()[-1]==['v3.1.1',extra], ('skip or bump leaked', published())
-    print('ok: skip tip, retries, repeated skips, backlog, failed checks, and deferred bumps')
+    assert channels()==('v3.1.1', []), ('stable releases marked canary', channels())
+
+    canary=commit(['release:canary','release:minor']); release()
+    assert published()[-1]==['v3.2.0',canary] and channels()==('v3.1.1',['v3.2.0']), ('canary label', channels())
+    unlabeled=commit([]); release()
+    assert published()[-1]==['v3.2.1',unlabeled] and channels()==('v3.1.1',['v3.2.0','v3.2.1']), ('canary period ended early', channels())
+    assert promote_fails('v3.1.1'), 'promoted a stable release'
+    assert promote_fails('v9.9.9'), 'promoted a missing release'
+    release('promote','v3.2.0')
+    assert channels()==('v3.2.0',['v3.2.1']), ('promotion', channels())
+    assert published()[-1]==['v3.2.1',unlabeled], ('promotion rebuilt a release', published())
+    still=commit([]); release()
+    assert published()[-1]==['v3.2.2',still] and channels()==('v3.2.0',['v3.2.1','v3.2.2']), ('newer canary ignored', channels())
+    release('promote','v3.2.2')
+    assert promote_fails('v3.2.1'), 'promoted a canary older than stable'
+    back=commit([]); release()
+    assert published()[-1]==['v3.2.3',back] and channels()==('v3.2.3',['v3.2.1']), ('stable after promotion', channels())
+    commit(['release:skip','release:canary'])
+    carried=commit([]); release()
+    assert published()[-1]==['v3.2.4',carried] and 'v3.2.4' in channels()[1], ('skipped canary label lost', channels())
+    print('ok: skip tip, retries, repeated skips, backlog, failed checks, deferred bumps, canaries, and promotion')
 PY

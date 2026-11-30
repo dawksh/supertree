@@ -25,6 +25,14 @@ assert_equal "$(choose_bump $'docs\nrelease:minor')" minor
 assert_equal "$(choose_bump $'release:major\nfix')" major
 assert_equal "$(choose_bump $'release:minor\nrelease:major')" major
 
+assert_equal "$(compare_versions v0.10.0 v0.9.9)" 0
+assert_equal "$(compare_versions v1.2.3 v1.2.3)" 1
+assert_equal "$(compare_versions v1.2.3 v1.10.0)" 2
+assert_equal "$(printf '%s\n' v0.4.37 v0.5.0 v0.4.100 draft v0.5 | newest_version)" v0.5.0
+assert_equal "$(choose_channel '' v0.4.37 v0.4.37)" stable
+assert_equal "$(choose_channel $'fix\nrelease:canary' v0.4.37 v0.4.37)" canary
+assert_equal "$(choose_channel '' v0.5.0 v0.4.37)" canary
+
 # Run the release palette gate on the real checkout in PR CI as well.
 installer_colours_match "$ROOT" || exit 1
 
@@ -55,4 +63,4 @@ if installer_colours_match "$src" 2>/dev/null; then
   exit 1
 fi
 
-printf 'ok: release version, label selection, and source checks\n'
+printf 'ok: release version, version order, channel and label selection, and source checks\n'
