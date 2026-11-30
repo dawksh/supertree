@@ -191,11 +191,17 @@ type picker struct {
 	title    string
 	items    []menuItem
 	selected int
+	// back runs on Escape (wizard steps return with answers kept); Ctrl-G
+	// always cancels. free accepts typed text that matches no item.
+	back func()
+	free func(string)
 }
 type workspaceReply struct {
 	data           core.NativeSession
 	err            error
 	mutation       bool
+	quiet          bool
+	then           func(error)
 	focus          string
 	workspace, tab string
 }
@@ -220,6 +226,7 @@ type workspaceUI struct {
 	outer                          *outer
 	socket, hostDir                string
 	config                         nativeconfig.Config
+	configPath                     string
 	data                           core.NativeSession
 	workspaces                     map[string]workspace.Workspace
 	workspace, tab, focus          string
@@ -239,6 +246,7 @@ type workspaceUI struct {
 	pending                        bool
 	draft                          *buffer.Tab
 	resizeChange                   buffer.Change
+	create                         *createAnswers
 }
 
 // Workspace composes saved native panes inside the existing terminal. It never
@@ -274,12 +282,14 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 	defer cleanup()
 	life, cancel := context.WithCancel(o.ctx)
 	defer cancel()
-	u := &workspaceUI{ctx: life, outer: o, socket: socket, hostDir: hostDir, config: config, data: data, workspaces: map[string]workspace.Workspace{}, workspace: id, tab: tab, readOnly: readOnly, panes: map[string]*livePane{}, notify: make(chan struct{}, 1), requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2), viewReplies: make(chan viewReply, 8)}
+	u := &workspaceUI{ctx: life, outer: o, socket: socket, hostDir: hostDir, config: config, configPath: configPath, data: data, workspaces: map[string]workspace.Workspace{}, workspace: id, tab: tab, readOnly: readOnly, panes: map[string]*livePane{}, notify: make(chan struct{}, 1), requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2), viewReplies: make(chan viewReply, 8)}
 	for _, w := range snapshot.Workspaces {
 		u.workspaces[w.ID] = w
 	}
 	u.keys = keys
-	u.sidebarVisible = true
+	theme := uitheme.Named(config.ThemeName())
+	u.theme = &theme
+	u.sidebarVisible = config.SidebarVisible()
 	u.sidebarSelection = id
 	u.chooseTab(tab)
 	u.claimView()
@@ -390,6 +400,12 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 					}
 				}
 				u.reconcile()
+			}
+			if r.quiet && r.err == nil {
+				u.message = ""
+			}
+			if r.then != nil {
+				r.then(r.err)
 			}
 			dirty()
 		case <-poll.C:
@@ -1065,6 +1081,16 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 }
 func (u *workspaceUI) paneMenu() {
 	items := []menuItem{{label: "Hide focused pane (keeps program running)", action: "pane.hide"}, {label: "Return borrowed / merged pane", action: "pane.return"}, {label: "Merge an existing local tab here", action: "pane.merge"}, {label: "Move pane left", action: "pane.move-left"}, {label: "Move pane right", action: "pane.move-right"}, {label: "Stop focused program...", action: "pane.stop"}, {label: "Force stop focused program...", action: "pane.force-stop"}}
+	for _, n := range u.currentTab().Nodes {
+		if n.ID != u.focus || n.Kind != "pane" {
+			continue
+		}
+		for _, info := range u.data.Host.Terminals {
+			if info.TerminalID == n.TerminalID && info.State != "running" && info.State != "starting" {
+				items = append([]menuItem{{label: "Restart this " + info.State + " program...", action: "pane.restart"}}, items...)
+			}
+		}
+	}
 
 	if b := u.saved(); b != nil {
 		for _, t := range b.Buffer.Terminals {
@@ -1169,7 +1195,7 @@ func (u *workspaceUI) paint() error {
 		}
 		for _, info := range u.data.Host.Terminals {
 			if info.TerminalID == place.TerminalID && info.State != "running" && info.State != "exited" {
-				label = info.State + " | explicit restart required"
+				label = info.State + " | " + u.keyHint("pane.actions") + " then Restart"
 			}
 		}
 		if place.Placeholder {
@@ -1203,7 +1229,7 @@ func (u *workspaceUI) paint() error {
 					_ = screen.ShowCursor()
 				}
 				if frame.Info.State == "exited" {
-					putText(screen, rect.X, rect.Y+max(0, rect.Height-1), rect.Width, fmt.Sprintf("Exited (%v) | output retained", exitLabel(frame.Info)))
+					putText(screen, rect.X, rect.Y+max(0, rect.Height-1), rect.Width, fmt.Sprintf("Exited (%v) | output retained | %s then Restart", exitLabel(frame.Info), u.keyHint("pane.actions")))
 				}
 				continue
 			} else {

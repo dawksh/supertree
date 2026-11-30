@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -141,7 +142,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && !strings.Contains(outer.text(), "workspace>")
 	})
 	send("\x1bz")
-	send("\x1br\x1b[D\r")
+	send("\x1bR\x1b[D\r")
 	time.Sleep(150 * time.Millisecond)
 	await("resize saved", func() bool { return strings.Contains(outer.text(), "Saved") })
 	send("\x1bu")
@@ -502,5 +503,162 @@ func TestNativeStateRootAndOpenTarget(t *testing.T) {
 	}
 	if got, ok := openTarget(trees, "feat", "/other"); !ok || got.ID != "feat" {
 		t.Fatal("explicit workspace ignored")
+	}
+}
+
+// The daily lifecycle through the real shell: keyboard creation runs the same
+// trusted `_create`, legacy removal refuses while native programs run, and the
+// guarded native removal stops them, removes the checkout and forgets the buffer.
+func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
+	base := workspace.CanonicalPath(t.TempDir())
+	binary := nativeWorkspaceBinary(t, base)
+	checkout := filepath.Join(base, "checkout", "bin")
+	if err := os.MkdirAll(checkout, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cp", "-R", "../../bin/st", "../../bin/st-lib", checkout).CombinedOutput(); err != nil {
+		t.Fatalf("copy shell: %v %s", err, out)
+	}
+	if out, err := exec.Command("cp", binary, filepath.Join(checkout, "st-next")).CombinedOutput(); err != nil {
+		t.Fatalf("copy core: %v %s", err, out)
+	}
+	tools := filepath.Join(base, "rejecting-tools")
+	if err := os.Mkdir(tools, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tmux", "fzf", "codex", "claude", "opencode"} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/sh\nexit 93\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := filepath.Join(base, "repo")
+	trees := filepath.Join(base, "trees")
+	for _, args := range [][]string{{"init", "-q", "-b", "main", repo}, {"-C", repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "init"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git: %v %s", err, out)
+		}
+	}
+	legacyConfig := filepath.Join(base, "legacy-config")
+	config := filepath.Join(base, "config.toml")
+	if err := os.WriteFile(legacyConfig, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, []byte("version=1\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh','-c','printf \"TREE_%s\\\\n\" \"$(basename \"$PWD\")\"; exec sleep 600']\ncwd='.'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "native")
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", base)
+	t.Setenv("ST_STATE", filepath.Join(base, "state"))
+	t.Setenv("ST_NATIVE_STATE", root)
+	t.Setenv("ST_WORKTREE_ROOT", trees)
+	t.Setenv("ST_CONFIG", legacyConfig)
+	t.Setenv("ST_NATIVE_CONFIG", config)
+	t.Setenv("ST_AGENT_TOOLS", "0")
+	entry := filepath.Join(checkout, "st")
+	t.Setenv("ST_ENTRYPOINT", entry)
+	ctx := context.Background()
+	defer func() {
+		_, _ = exec.Command(binary, "native", "daemon", "stop").CombinedOutput()
+		dir := filepath.Join(root, "native-host")
+		if status, err := terminal.Call(ctx, dir, terminal.Request{Op: "hello"}); err == nil {
+			_, _ = terminal.Call(ctx, dir, terminal.Request{Op: "shutdown", Epoch: status.Status.Epoch, Force: true})
+		}
+	}()
+	outer := startNativeClientPTY(t, binary, []string{"native", "--directory", repo, "--worktree-root", trees}, 110, 30)
+	send := func(keys string) {
+		t.Helper()
+		if err := outer.write([]byte(keys)); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_repo") })
+	send("\x1br")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "1/5") })
+	send("\r")
+	send("feat")
+	send("\r")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "3/5") })
+	send("\r")
+	send("\r")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "5/5") })
+	send("\r")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_feat") })
+	tree := ""
+	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").CombinedOutput()
+	for _, block := range strings.Split(string(out), "\n\n") {
+		if strings.Contains(block, "branch refs/heads/feat") {
+			tree, _ = strings.CutPrefix(strings.SplitN(block, "\n", 2)[0], "worktree ")
+		}
+	}
+	if err != nil || tree == "" {
+		t.Fatalf("feat worktree not created: %v %s", err, out)
+	}
+	rm := exec.Command(entry, "rm", "feat", "--repo", repo, "--yes")
+	rm.Dir = repo
+	if out, err := rm.CombinedOutput(); err == nil || !strings.Contains(string(out), "still run in this worktree") {
+		t.Fatalf("legacy rm ignored the running native program: %v %s", err, out)
+	}
+	if _, err := os.Stat(tree); err != nil {
+		t.Fatalf("refused removal changed the tree: %v", err)
+	}
+	send("\x1b/")
+	send("buffer.remove")
+	send("\r")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Confirm removal") })
+	send("\x1b[B")
+	send("\r")
+	nativeAwait(t, func() bool { _, err := os.Stat(tree); return os.IsNotExist(err) })
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_repo") })
+	status, err := terminal.Call(ctx, filepath.Join(root, "native-host"), terminal.Request{Op: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	featID := workspace.IDForPath(tree)
+	for _, info := range status.Status.Terminals {
+		if info.WorkspaceID == featID && info.State == "running" {
+			t.Fatal("removed worktree left a running program")
+		}
+	}
+	send("\x1bq")
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+}
+
+func TestNativeConfigShowImportAndGuardWithoutHost(t *testing.T) {
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\n[ \"$1\" = _native-settings ] || exit 2\nprintf 'ST_WINDOWS=agent shell\\000ST_HARNESS=claude\\000ST_SHELL=/bin/zsh\\000'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	path := filepath.Join(base, "cfg", "config.toml")
+	var out bytes.Buffer
+	ctx := context.Background()
+	if err := nativeConfigCommand(ctx, "import", path, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `resume_argv = ["claude", "--continue"]`) || !strings.Contains(out.String(), `tabs = ["agent", "shell"]`) {
+		t.Fatalf("import:\n%s", out.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("import without --write created a file")
+	}
+	out.Reset()
+	if err := nativeConfigCommand(ctx, "import", path, true, &out); err != nil {
+		t.Fatal(err)
+	}
+	if err := nativeConfigCommand(ctx, "import", path, true, &out); err == nil {
+		t.Fatal("import overwrote an existing config")
+	}
+	out.Reset()
+	if err := nativeConfigCommand(ctx, "show", path, false, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "# source: "+path) || !strings.Contains(out.String(), `fresh_argv = ["/bin/zsh", "-l"]`) {
+		t.Fatalf("show:\n%s", out.String())
+	}
+	if err := nativeGuard(ctx, filepath.Join(base, "no-native"), base, &out); err != nil {
+		t.Fatalf("guard without a host: %v", err)
 	}
 }

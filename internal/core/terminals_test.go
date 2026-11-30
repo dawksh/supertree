@@ -314,3 +314,122 @@ func TestNativeBufferOpenStartsConfiguredTabsOnce(t *testing.T) {
 		t.Fatalf("host has %d terminals; want 2", n)
 	}
 }
+
+func TestNativeRestartResumeAndCloseRemovedBuffer(t *testing.T) {
+	options, repo := fixture(t)
+	rejectLegacyTools(t)
+	linked := filepath.Join(options.WorktreeRoot, "feature")
+	git(t, repo, "worktree", "add", "-q", "-b", "feature", linked)
+	linked = workspace.CanonicalPath(linked)
+	ctx := context.Background()
+	c, err := core.OpenNative(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.Close() }()
+	r := nativeRegistry(t, c)
+	if _, err = callNative(ctx, r, "workspace.inspect", core.InspectArgs{}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, _ := c.Snapshot("")
+	workspaceID := ""
+	for _, w := range snapshot.Workspaces {
+		if w.Path == linked {
+			workspaceID = w.ID
+		}
+	}
+	if workspaceID == "" || workspaceID != workspace.IDForPath(linked) {
+		t.Fatalf("linked worktree not discovered or IDForPath disagrees: %q", workspaceID)
+	}
+	dir := filepath.Join(options.StateDir, "native-host")
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- terminal.ServeReady(hostCtx, dir, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("host startup")
+	}
+	defer func() {
+		cancelHost()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	program := func(script string) terminal.Definition {
+		return terminal.Definition{WorkspaceID: workspaceID, Executable: "/bin/sh", Args: []string{"-c", script}, Directory: linked, Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Columns: 80, Rows: 24}
+	}
+	value, err := callNative(ctx, r, "buffer.open", core.BufferOpen{WorkspaceID: workspaceID, Tabs: []core.OpenTab{{Name: "agent", Definition: program("printf fresh >> runs; exit 0")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := value.(core.Buffers).Buffers[0]
+	id := saved.Buffer.Terminals[0].ID
+	waitState := func(generation int64, want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			status, err := callNative(ctx, r, "terminal.inspect", core.InspectArgs{WorkspaceID: workspaceID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, info := range status.(terminal.Status).Terminals {
+				if info.TerminalID == id && info.Generation == generation && info.State == want {
+					return
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("terminal generation %d did not reach %s", generation, want)
+	}
+	waitState(1, "exited")
+	other := program("exit 0")
+	other.WorkspaceID = "ws_other"
+	restart := core.TerminalActionArgs{WorkspaceID: workspaceID, RequestID: "resume-1", Target: terminal.Target{TerminalID: id, Generation: 1}, Definition: &other}
+	if _, err = callNative(ctx, r, "terminal.restart", restart); err == nil {
+		t.Fatal("restart accepted a definition for another workspace")
+	}
+	resume := program("printf resume >> runs; exec sleep 60")
+	restart.RequestID, restart.Definition = "resume-2", &resume
+	info, err := callNative(ctx, r, "terminal.restart", restart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.(terminal.Info); got.TerminalID != id || got.Generation != 2 {
+		t.Fatalf("restart identity = %+v", got)
+	}
+	waitState(2, "running")
+	deadline := time.Now().Add(5 * time.Second)
+	for data, _ := os.ReadFile(filepath.Join(linked, "runs")); string(data) != "freshresume"; data, _ = os.ReadFile(filepath.Join(linked, "runs")) {
+		if time.Now().After(deadline) {
+			t.Fatalf("runs = %q; want the fresh then resume definitions", data)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	closeArgs := core.BufferClose{WorkspaceID: workspaceID, ExpectedRevision: saved.Revision}
+	if _, err = callNative(ctx, r, "buffer.close", closeArgs); err == nil || !strings.Contains(err.Error(), "still exists") {
+		t.Fatalf("closed the buffer of an existing worktree: %v", err)
+	}
+	if err = os.RemoveAll(linked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = callNative(ctx, r, "buffer.close", closeArgs); err == nil || !strings.Contains(err.Error(), "stop this worktree's programs") {
+		t.Fatalf("closed the buffer while its program runs: %v", err)
+	}
+	if _, err = callNative(ctx, r, "terminal.stop", core.TerminalActionArgs{WorkspaceID: workspaceID, Target: terminal.Target{TerminalID: id, Generation: 2}, Force: true}); err != nil {
+		t.Fatal(err)
+	}
+	waitState(2, "exited")
+	value, err = callNative(ctx, r, "buffer.close", closeArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range value.(core.Buffers).Buffers {
+		if b.Buffer.WorkspaceID == workspaceID {
+			t.Fatal("closed buffer is still listed")
+		}
+	}
+}

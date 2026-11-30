@@ -143,6 +143,9 @@ func (u *workspaceUI) sidebarKey(k uv.Key) {
 		u.moveSidebar(1)
 	case uv.KeyEnter:
 		u.selectBuffer(u.sidebarSelection)
+	case '+':
+		u.sidebarFocused = false
+		u.dispatch("buffer.new")
 	default:
 		if k.Mod == uv.ModCtrl && (k.Code == 'g' || k.Code == 'c') {
 			u.sidebarFocused = false
@@ -168,6 +171,9 @@ func (u *workspaceUI) sidebarWidth() int {
 		}
 		return 0
 	}
+	if u.config.Sidebar.Width > 0 {
+		return min(u.config.Sidebar.Width, u.width/2)
+	}
 	return 27
 }
 func (u *workspaceUI) contentArea() buffer.Rect {
@@ -176,9 +182,6 @@ func (u *workspaceUI) contentArea() buffer.Rect {
 		x = u.sidebarWidth() + 1
 	}
 	return buffer.Rect{X: x, Y: 1, Width: max(0, u.width-x), Height: max(0, u.height-2)}
-}
-func (u *workspaceUI) newTreeHelp() {
-	u.menu = &picker{title: "New worktree", items: []menuItem{{label: "Creation and launch setup are not available in this native preview yet.", run: func() {}}, {label: "Return to existing buffers", run: u.bufferPicker}}}
 }
 
 // Picker rows are cached when opened. Filtering never discovers worktrees,
@@ -238,12 +241,20 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 	switch k.Code {
 	case uv.KeyEscape:
 		u.menu = nil
+		if p.back != nil {
+			p.back()
+		}
 	case uv.KeyUp:
 		p.selected = max(0, p.selected-1)
 	case uv.KeyDown:
 		p.selected = min(max(0, len(p.visible())-1), p.selected+1)
 	case uv.KeyEnter:
 		visible := p.visible()
+		if p.free != nil && len(visible) == 0 {
+			u.menu = nil
+			p.free(p.query)
+			return
+		}
 		if len(visible) > 0 && p.selected >= 0 && p.selected < len(visible) {
 			item := p.items[visible[p.selected]]
 			if item.disabled != "" {

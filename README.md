@@ -154,7 +154,34 @@ nonempty roots are rejected. Native mode ignores the legacy socket override and
 never invokes tmux or fzf. Ordinary `st`, `st open`, `st go` and `st new` are
 unchanged. Lower-level commands remain available: send JSON arguments on stdin
 to `st native invoke --method <command>`; `command.list` supplies the schemas.
-Worktree creation from the native client comes later.
+
+`st native new <branch> [--from <base>] [--repo <path>]` creates a worktree
+through the same steps as `st new` (trust check, pre-create hook, dependency
+setup and post-create hook) without tmux, then opens it natively. It never
+prompts: an untrusted or changed `.supertree` creates nothing until `st trust`.
+If a setup step fails, the worktree is kept and its path is reported; run
+`st native` there to open it.
+
+Inside the workspace, Option-r (or `+` in the sidebar, or "New worktree..." in
+the buffer picker) walks through repository → branch name → base → starting
+tabs → review. Arrows, typing and Enter work at every step; Escape goes back
+with earlier answers kept; Ctrl-G cancels. Nothing touches Git until Create,
+which runs the same `_create` as `st native new` and opens the new buffer. If
+setup fails, choose to open the kept worktree anyway or leave it closed.
+
+"Remove this worktree" in the action palette (Option-/) is guarded across both
+runtimes. It refuses the main checkout and any buffer with a borrowed or lent
+terminal, then runs `st rm --check` (uncommitted, unpushed and mid-rebase
+guards). It lists the programs it will stop and asks to confirm; unsaved work
+requires typing the branch name. It stops those programs, waits for them to
+exit, runs `st rm`, and forgets the buffer. Ordinary `st rm` refuses while
+native programs still run in that worktree.
+
+To make bare `st` open native mode, set `ST_RUNTIME=native` in the shell config
+(`~/.config/supertree/config`). Without it, `st` and every other command keep
+their tmux behavior. From a source checkout, `./dev native` runs this checkout
+natively in its own namespace (`.dev/native`, `.dev/native.toml`), separate
+from the tmux sandbox and any installed release.
 
 | Workspace key | Action |
 |---|---|
@@ -166,8 +193,9 @@ Worktree creation from the native client comes later.
 | Option-h/l or Option-arrows | Focus a pane |
 | Option-Shift-h/j/k/l | Move the focused pane |
 | Option-z | Zoom the focused pane |
-| Option-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
-| Option-o | Hide, restore, move, tab reorder, and separately confirmed stop/force stop |
+| Option-r | New worktree (repository → name → base → tabs → review) |
+| Option-Shift-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
+| Option-o | Restart a stopped program, hide, restore, move, tab reorder, and separately confirmed stop/force stop |
 | Option-v | Fresh recipe or existing terminal beside the current pane |
 | Option-m | Merge another local tab into this tab |
 | Option-Shift-v | Borrow a terminal from another buffer |
@@ -193,9 +221,11 @@ Control restarts reconcile pending phases; host loss never automatically
 relaunches an old operation. Direct writable single-terminal attachment remains
 available for unmanaged terminals; use workspace attachment for managed panes.
 
-Fresh programs use trusted user recipes, read once when the client starts, from
+Fresh programs use trusted user recipes, read when the client starts, from
 `$XDG_CONFIG_HOME/supertree/config.toml` (default `~/.config/supertree/config.toml`).
-Override with `--native-config` or `ST_NATIVE_CONFIG`. The minimal format is:
+`--native-config` wins over `ST_NATIVE_CONFIG`, which wins over that file; only
+one file is read, and a missing default file means built-in defaults. Project
+files never supply native config. The minimal format is:
 
 ```toml
 version = 1
@@ -203,7 +233,9 @@ tabs = ["agent", "editor", "shell"]  # Optional: programs a new buffer opens, in
 [programs.agent]
 role = "agent"
 fresh_argv = ["codex", "--no-daemon"]
+resume_argv = ["codex", "--no-daemon", "resume", "--last"]  # Optional
 cwd = "."
+env = { CODEX_HOME = "/path/to/codex-home" }  # Optional overrides
 [programs.editor]
 role = "editor"
 fresh_argv = ["nvim"]
@@ -214,9 +246,14 @@ fresh_argv = ["/bin/zsh", "-l"]
 cwd = "."
 ```
 
-Arguments are literal argv; cwd must resolve inside the owning worktree. A fresh
-recipe starts a new process; application-defined resume arguments can still
-resume application state. Missing configuration uses the recipes above (with
+Arguments are literal argv; cwd must resolve inside the owning worktree. A
+worktree's first native open always runs `fresh_argv`. When a program has
+exited or was lost (for example after a reboot), Option-o → Restart offers the
+recipe's `resume_argv` (continue its conversation), the current `fresh_argv`,
+or the previous command unchanged; the restart keeps the terminal's identity,
+worktree and directory as the next generation. Native never resumes a
+conversation that the tmux workflow started. Panes started later with Option-v
+offer only the unchanged restart. Missing configuration uses the recipes above (with
 `$SHELL`, falling back to `/bin/sh`). Without `tabs`, a new buffer opens agent,
 editor and shell (those that are configured), then other programs by name.
 `tabs` must name distinct configured programs; it affects only a worktree's
@@ -229,22 +266,39 @@ the same versioned file:
 # An empty string unbinds an action. Help lists every stable action name.
 [keyboard]
 prefix = "ctrl+x"  # Optional; no prefix is enabled by default.
+[theme]
+name = "dark"      # dark, light, ansi or plain; unset follows ST_THEME
+[sidebar]
+visible = true
+width = 27         # 16-60 columns
 ```
+
+`st native config` (or `show`) prints the effective config with its source file
+and the keys that came from built-in defaults. `st native config path` prints
+the file in use. `st native config import` converts the resolved legacy shell
+settings (`ST_WINDOWS`, `ST_HARNESS`, `ST_HARNESS_COMMAND`,
+`ST_HARNESS_RESUME_COMMAND`, `ST_SHELL`, `ST_TAB_<name>`) into native TOML and
+prints it; `--write` saves it only when no file exists. Custom command strings
+stay shell strings under `/bin/sh -c`, as the shell config ran them; the legacy
+Neovim theme bridge is not imported.
 
 After an explicitly configured prefix, press the usual Meta shortcut without
 Meta (for example Ctrl-x then n for the next tab). Repeat the prefix to send it
 once to the program; Escape cancels it. Unknown sequences pass
 through to the same pane. Conflicting keys and unknown actions fail before raw
 mode starts. Ctrl-a and Ctrl-c remain child input unless explicitly rebound.
-Configuration is read once when opening the client; live reload comes later.
+"Reload config" in the action palette re-reads the file and validates all of it
+before applying bindings, prefix, theme and sidebar together. Errors name the
+file and the field or line, and the last good config stays active, so help and
+detach stay reachable. Recipe changes affect only future starts and restarts;
+running programs, their PIDs and conversations are untouched.
 
 The sidebar groups saved buffers by repository in a stable order. Its arrows
 change the highlighted row; Enter switches, and Escape returns to the same
 program. The buffer picker searches cached labels, branches and paths; ordinary
 keys and pasted text filter it, while Escape/Ctrl-g cancel. Tab and pane focus
 are remembered per buffer for this client. Navigation works while the control
-daemon is offline and never runs Git or saves a layout. New-tree setup remains
-unavailable in this native preview; its picker entry states that limit.
+daemon is offline and never runs Git or saves a layout.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation uses
 instant changes, without animation timers. The host currently retains at most
@@ -274,8 +328,10 @@ the complete `environment` map, `columns` and `rows`. Launch payloads travel ove
 stdin/the socket and private state; inventory and host command lines omit argv
 and environment values.
 Repeat the same request ID/definition to reconcile a lost launch reply. A changed
-request conflicts; restart explicitly uses a fresh request ID, the same known
-definition and the next generation, after its old session has stopped.
+request conflicts; restart explicitly uses a fresh request ID and the next
+generation, after its old session has stopped. It keeps the terminal's worktree
+and directory; `terminal.restart` may pass a replacement `definition` (for
+example a resume command) for that same worktree and directory.
 
 `core.OpenNative` exposes `terminal.launch`, `terminal.inspect`, `terminal.stop`
 and `terminal.restart`, using `StateDir/native-host`. Launch/restart first persist

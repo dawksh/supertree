@@ -54,6 +54,7 @@ Usage: ./dev [st arguments]
   ./dev open                     open this checkout with agent, Vim and shell
   ./dev new <branch>             create a worktree using the usual flow
   ./dev control                  optional workspace controls (popup inside tmux)
+  ./dev native [args]            open this checkout in the native workspace (no tmux)
   ./dev next inspect --json       build and inspect the sandbox
   ./dev next commands --json      build and discover commands
   ./dev next daemon start         start the isolated persistent core
@@ -82,6 +83,23 @@ HELP
   test)
     [ "$#" -eq 1 ] || dev_fail 'usage: ./dev test'
     exec bash "$dev_root/scripts/test-local.sh";;
+  native)
+    # A separate namespace: native state, config and host never share the tmux
+    # sandbox's socket or the installed release's state.
+    dev_build
+    mkdir -p "$dev_dir/state" "$dev_dir/worktrees"
+    [ -e "$dev_dir/config" ] || printf '# Local development config; sourced as shell by st.\nST_HARNESS=codex\n' > "$dev_dir/config"
+    export ST_DEV_ROOT=$dev_root
+    export ST_STATE="$dev_dir/state" ST_CONFIG="$dev_dir/config" ST_CONFDIR="$dev_dir"
+    export ST_WORKTREE_ROOT="$dev_dir/worktrees" ST_NATIVE_STATE="$dev_dir/native"
+    [ -n "${ST_NATIVE_CONFIG:-}" ] || export ST_NATIVE_CONFIG="$dev_dir/native.toml"
+    if [ ! -e "$ST_NATIVE_CONFIG" ]; then
+      printf 'version = 1\n[programs.shell]\nrole = "shell"\nfresh_argv = ["/bin/bash", "--noprofile", "--norc"]\ncwd = "."\n' > "$ST_NATIVE_CONFIG"
+      printf 'dev: wrote %s (edit it; to import .dev/config instead, delete it and run ./dev native config import --write)\n' "$ST_NATIVE_CONFIG" >&2
+    fi
+    unset ST_NEXT_SOCKET ST_NEXT_TMUX_SOCKET TMUX TMUX_PANE ST_WINDOWS ST_HARNESS ST_HARNESS_COMMAND ST_HARNESS_RESUME_COMMAND ST_SHELL ST_RUNTIME
+    shift
+    exec "$dev_root/bin/st" native "$@";;
 esac
 
 # The path hash separates checkouts; /tmp keeps Unix socket paths short on macOS.

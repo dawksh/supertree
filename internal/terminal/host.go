@@ -183,12 +183,11 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 		if !restart || r.Info.Generation == math.MaxInt64 || l.Generation != r.Info.Generation+1 {
 			return Info{}, failure("conflict", "terminal already exists; restart requires its next generation")
 		}
-		// Restart must reuse a known definition. It is not an implicit stop or
-		// an opportunity to change ownership, cwd, argv, or private environment.
-		a, _ := json.Marshal(r.Launch.Definition)
-		b, _ := json.Marshal(l.Definition)
-		if !bytes.Equal(a, b) {
-			return Info{}, failure("conflict", "restart must preserve the known launch definition")
+		// Restart is not an implicit stop or an opportunity to change ownership
+		// or cwd. The controller may replace argv/environment, for example with
+		// a recipe's resume command, after validating it for the same worktree.
+		if r.Launch.Definition.WorkspaceID != l.Definition.WorkspaceID || r.Launch.Definition.Directory != l.Definition.Directory {
+			return Info{}, failure("conflict", "restart must preserve the terminal's worktree and directory")
 		}
 		if p := h.processes[l.TerminalID]; p != nil {
 			members, err := p.members()

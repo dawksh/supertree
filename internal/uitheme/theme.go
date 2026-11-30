@@ -19,13 +19,17 @@ type Theme struct {
 	border                                                       lipgloss.Color
 }
 
-func New() Theme {
-	t := Theme{Pointer: "▌", Main: "⌂", Ellipsis: "…", Prompt: "›", ASCII: os.Getenv("ST_ASCII") != "", Plain: os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"}
+func New() Theme { return Named(os.Getenv("ST_THEME")) }
+
+// Named builds a theme by name (dark, light, ansi or plain); NO_COLOR, TERM=dumb
+// and ST_ASCII still apply on top of it.
+func Named(name string) Theme {
+	t := Theme{Pointer: "▌", Main: "⌂", Ellipsis: "…", Prompt: "›", ASCII: os.Getenv("ST_ASCII") != "", Plain: name == "plain" || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"}
 	dark := []string{"#5ccfe6", "#ffb454", "#73b8ff", "#9fdc7c", "#949494", "#ff7a7a", "#ffb454", "#d2a6ff", "#444444"}
-	if os.Getenv("ST_THEME") == "light" {
+	if name == "light" {
 		dark = []string{"#0b6680", "#9a4a08", "#1d4ed8", "#126c34", "#566170", "#b91c1c", "#9a4a08", "#7e22ce", "#9aa4b2"}
 	}
-	if os.Getenv("ST_THEME") == "ansi" {
+	if name == "ansi" {
 		dark = []string{"6", "3", "4", "2", "8", "1", "3", "5", "8"}
 	}
 	styles := []*lipgloss.Style{&t.Accent, &t.Input, &t.Running, &t.Success, &t.Muted, &t.Error, &t.Warning, &t.Repo}

@@ -71,3 +71,35 @@ func (s *Store) PutDocuments(ctx context.Context, updates []DocumentUpdate) ([]D
 	}
 	return documents, nil
 }
+
+// DeleteDocuments removes documents together or not at all. A positive expected
+// revision must match; zero deletes the document if it exists.
+func (s *Store) DeleteDocuments(ctx context.Context, deletes []DocumentUpdate) error {
+	if len(deletes) == 0 || len(deletes) > 64 {
+		return &command.Error{Code: "invalid_arguments", Message: "document delete must contain 1 through 64 entries"}
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, d := range deletes {
+		if d.Kind == "" || d.ID == "" || d.ExpectedRevision < 0 {
+			return &command.Error{Code: "invalid_arguments", Message: "invalid document delete"}
+		}
+		if d.ExpectedRevision == 0 {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM documents WHERE kind=? AND id=?", d.Kind, d.ID); err != nil {
+				return err
+			}
+			continue
+		}
+		result, err := tx.ExecContext(ctx, "DELETE FROM documents WHERE kind=? AND id=? AND revision=?", d.Kind, d.ID, d.ExpectedRevision)
+		if err != nil {
+			return err
+		}
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return &command.Error{Code: "conflict", Message: fmt.Sprintf("%s %s changed; inspect it before retrying", d.Kind, d.ID)}
+		}
+	}
+	return tx.Commit()
+}

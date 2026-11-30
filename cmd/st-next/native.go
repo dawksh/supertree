@@ -1,21 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"github.com/dawksh/supertree/internal/rpc"
 	"golang.org/x/sys/unix"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/dawksh/supertree/internal/command"
-	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/muxui"
 	"github.com/dawksh/supertree/internal/nativeconfig"
 	"github.com/dawksh/supertree/internal/terminal"
@@ -54,6 +56,11 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		action = args[1]
 		offset = 2
 	}
+	branch := ""
+	if (action == "new" || action == "config") && len(args) > offset && !strings.HasPrefix(args[offset], "-") {
+		branch = args[offset]
+		offset++
+	}
 	flags := flag.NewFlagSet("native", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	root := flags.String("native-state", "", "separate private native control root")
@@ -69,6 +76,9 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	readOnly := flags.Bool("read-only", false, "view without claiming input")
 	config := flags.String("native-config", "", "trusted user TOML recipes")
 	method := flags.String("method", "", "typed native command; arguments are read from stdin")
+	from := flags.String("from", "", "base for a new branch")
+	repository := flags.String("repo", "", "repository for a new worktree")
+	write := flags.Bool("write", false, "write the imported config if none exists")
 	if err = flags.Parse(args[offset:]); err != nil {
 		return err
 	}
@@ -91,6 +101,12 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		return err
 	}
 	options.TmuxSocket = ""
+	switch action {
+	case "config":
+		return nativeConfigCommand(ctx, branch, *config, *write, out)
+	case "guard":
+		return nativeGuard(ctx, options.StateDir, options.Directory, out)
+	}
 	socket := rpc.SocketPath(options.StateDir)
 	if action == "serve" {
 		if err = rpc.CheckAssembly(options.StateDir, true, true); err != nil {
@@ -106,7 +122,10 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		}
 		return rpc.ServeNativeReady(ctx, options, socket, os.Stderr, ready)
 	}
-	starts := action == "start" || action == "open"
+	if action == "new" && branch == "" {
+		return fmt.Errorf("usage: st native new <branch> [--from <base>] [--repo <path>]")
+	}
+	starts := action == "start" || action == "open" || action == "new"
 	if err = rpc.CheckAssembly(options.StateDir, true, starts); err != nil {
 		return err
 	}
@@ -152,6 +171,16 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		return json.NewEncoder(out).Encode(map[string]bool{"stopped": true})
 	case "open":
 		return nativeOpen(ctx, options, socket, *wid, *tab, *readOnly, *config)
+	case "new":
+		directory, err := muxui.CreateWorktree(ctx, options.Directory, branch, *from, *repository, os.Stderr)
+		if errors.Is(err, muxui.ErrSetupFailed) {
+			return &command.Error{Code: "setup_failed", Message: "setup failed; the worktree is kept at " + directory + "; run st native there to open it"}
+		}
+		if err != nil {
+			return err
+		}
+		options.Directory = directory
+		return nativeOpen(ctx, options, socket, "", *tab, false, *config)
 	case "workspace":
 		if *wid == "" {
 			return fmt.Errorf("native workspace requires --workspace")
@@ -247,35 +276,100 @@ func openTarget(workspaces []workspace.Workspace, id, directory string) (workspa
 	return best, best.ID != ""
 }
 
-// Recipes resolve only for a worktree without a saved buffer, so an
-// uninstalled program cannot block reattaching to running ones. buffer.inspect
-// returns an unsaved workspace as an empty revision-0 placeholder.
 func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, configPath string) error {
-	raw, _ := json.Marshal(core.InspectArgs{WorkspaceID: target.ID})
-	out, err := rpc.Call(ctx, socket, "buffer.inspect", raw, clientMeta(options))
-	if err != nil {
-		return err
-	}
-	var saved core.Buffers
-	if err = json.Unmarshal(out, &saved); err != nil {
-		return err
-	}
-	if slices.ContainsFunc(saved.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == target.ID && b.Revision > 0 }) {
-		return nil
-	}
 	config, err := nativeconfig.Load(configPath)
 	if err != nil {
 		return err
 	}
-	open := core.BufferOpen{WorkspaceID: target.ID}
-	for _, name := range config.TabOrder() {
-		definition, err := config.Resolve(name, target.ID, target.Path)
+	return muxui.EnsureBuffer(ctx, socket, clientMeta(options), target, config, config.TabOrder())
+}
+
+// nativeConfigCommand shows the effective config or imports the legacy one.
+// Import prints by default; --write creates the file only when none exists.
+func nativeConfigCommand(ctx context.Context, sub, configPath string, write bool, out io.Writer) error {
+	switch sub {
+	case "path":
+		_, err := fmt.Fprintln(out, nativeconfig.Path(configPath))
+		return err
+	case "", "show":
+		config, err := nativeconfig.Load(configPath)
 		if err != nil {
-			return fmt.Errorf("native program %q: %w", name, err)
+			return err
 		}
-		open.Tabs = append(open.Tabs, core.OpenTab{Name: name, Definition: definition})
+		text, err := config.Effective()
+		if err != nil {
+			return err
+		}
+		_, err = io.WriteString(out, text)
+		return err
+	case "import":
+		entry := os.Getenv("ST_ENTRYPOINT")
+		if !filepath.IsAbs(entry) {
+			return &command.Error{Code: "invalid_arguments", Message: "st native config import must be run through st"}
+		}
+		var stdout bytes.Buffer
+		cmd := exec.CommandContext(ctx, entry, "_native-settings")
+		cmd.Stdout, cmd.Stderr = &stdout, os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("read legacy settings: %w", err)
+		}
+		settings := map[string]string{}
+		for _, pair := range strings.Split(stdout.String(), "\x00") {
+			if key, value, ok := strings.Cut(pair, "="); ok {
+				settings[key] = value
+			}
+		}
+		text, err := nativeconfig.FromLegacy(settings)
+		if err != nil {
+			return err
+		}
+		if !write {
+			_, err = io.WriteString(out, text)
+			return err
+		}
+		path := nativeconfig.Path(configPath)
+		if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return fmt.Errorf("native config not written: %w", err)
+		}
+		if _, err = io.WriteString(f, text); err != nil {
+			f.Close()
+			return err
+		}
+		if err = f.Close(); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "wrote %s\n", path)
+		return err
 	}
-	raw, _ = json.Marshal(open)
-	_, err = rpc.Call(ctx, socket, "buffer.open", raw, clientMeta(options))
-	return err
+	return fmt.Errorf("usage: st native config [show|path|import [--write]]")
+}
+
+// nativeGuard lets legacy removal refuse while native programs still run in a
+// worktree. It never starts a host; an absent host has nothing running.
+func nativeGuard(ctx context.Context, root, directory string, out io.Writer) error {
+	hostDir := filepath.Join(root, "native-host")
+	if _, err := os.Stat(hostDir); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	response, err := terminal.Call(wait, hostDir, terminal.Request{Op: "hello"})
+	if err != nil || response.Status == nil {
+		return nil
+	}
+	id := workspace.IDForPath(directory)
+	count := 0
+	for _, info := range response.Status.Terminals {
+		if info.WorkspaceID == id && (info.State == "running" || info.State == "starting") {
+			count++
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	return &command.Error{Code: "programs_running", Message: fmt.Sprintf("%d native program(s) still run in this worktree; remove it from st native, or stop them there first", count)}
 }
