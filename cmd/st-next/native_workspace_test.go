@@ -617,8 +617,8 @@ func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
 	}
 	featID := workspace.IDForPath(tree)
 	for _, info := range status.Status.Terminals {
-		if info.WorkspaceID == featID && info.State == "running" {
-			t.Fatal("removed worktree left a running program")
+		if info.WorkspaceID == featID {
+			t.Fatalf("removed worktree still holds host slot %s (%s)", info.TerminalID, info.State)
 		}
 	}
 	send("\x1bq")

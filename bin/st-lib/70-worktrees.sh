@@ -96,6 +96,9 @@ cmd_create() {
   [ -n "$branch" ] || die "usage: st _create <branch> [--from <base>] [--repo <path>]"
   create_tree "$branch" "$base" "$repo_arg" 0
   printf '%s\n' "$created_dir" >&3
+  # Setup and hooks must not inherit the path channel; a background job that
+  # kept it open would make the caller wait forever.
+  exec 3>&-
   bootstrap "$created_main" "$created_dir" "$created_repo" "$branch" "$created_idx"
 }
 
@@ -206,13 +209,16 @@ cmd_status() {
 }
 
 cmd_rm() {
-  local branch="" force=0 yes=0 repo_arg="" check=0
+  local branch="" force=0 yes=0 repo_arg="" check=0 native=0
   while [ $# -gt 0 ]; do
     case $1 in
       --force|-f) force=1; shift;;
       --yes|-y) yes=1; shift;;
       # --check runs the guards and stops before anything is removed.
       --check) check=1; shift;;
+      # --native (used by st native) refuses instead of closing a tmux session,
+      # because its confirmation only listed native programs.
+      --native) native=1; shift;;
       --repo) repo_arg=$2; shift 2;;
       *) branch=$1; shift;;
     esac
@@ -233,6 +239,9 @@ cmd_rm() {
      [ "$dir" -ef "$(tree_dir "$(basename "$main")" "$(slugify "$branch")")" ] &&
      tmux has-session -t "=$old_sess" 2>/dev/null; then
     die "an older session for $branch is still open; close it before removing the tree"
+  fi
+  if [ "$native" = 1 ] && [ -n "$sess" ] && tmux has-session -t "=$sess" 2>/dev/null; then
+    die "$branch has an open tmux session; close it with 'st down $branch' first"
   fi
 
   ! git_op_in_progress "$dir" || die "$branch is mid rebase or bisect; finish or abort it first"
@@ -275,10 +284,10 @@ cmd_rm() {
   current=$(branch_worktree "$main" "$branch" || true)
   [ "$current" = "$dir" ] || die "worktree for $branch changed; refusing to remove $dir"
 
-  [ -z "${TMUX:-}" ] || current_sess=$(current_session)
+  [ "$native" = 1 ] || [ -z "${TMUX:-}" ] || current_sess=$(current_session)
   if [ "$force" = 1 ]; then git -C "$main" worktree remove --force "$dir"
   else git -C "$main" worktree remove "$dir"; fi
-  if [ -n "$sess" ]; then
+  if [ -n "$sess" ] && [ "$native" = 0 ]; then
     evacuate_clients "$sess"
     # Killing our own session kills this process, so close it only after cleanup.
     if [ "$sess" != "$current_sess" ]; then tmux kill-session -t "=$sess" 2>/dev/null || true; fi
@@ -286,7 +295,7 @@ cmd_rm() {
   git -C "$main" branch -d "$branch" >/dev/null 2>&1 || ui_warn branch "$branch kept (not merged)"
   clear_tree_state "$repo" "$slug" "$sess"
   ui_ok removed "$(basename "$main")/$branch"
-  if [ -n "$sess" ] && [ "$sess" = "$current_sess" ]; then tmux kill-session -t "=$sess" 2>/dev/null || true; fi
+  if [ -n "$sess" ] && [ "$native" = 0 ] && [ "$sess" = "$current_sess" ]; then tmux kill-session -t "=$sess" 2>/dev/null || true; fi
 }
 
 # Programs started by `st native` live outside tmux; removing their checkout

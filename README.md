@@ -145,13 +145,17 @@ open of a worktree starts one tab per configured program, in the configured tab
 order, and saves them as its buffer. Later opens reattach to the same programs
 and never start a second set, even after detaching, closing the terminal or
 restarting the control daemon. An interrupted first open resumes with the
-programs it originally recorded. `--read-only` attaches without starting anything.
+programs it originally recorded. If some tabs start and others fail (for
+example at the host's terminal limit), the started tabs are saved and opened,
+and the reason is printed after you detach; start the missing ones with
+Option-v. `--read-only` attaches without starting anything.
 
 Native state lives in `$ST_STATE-native` (default
 `~/.local/state/supertree-native`), beside rather than inside the legacy state;
 override it with `--native-state` or `ST_NATIVE_STATE`. Legacy and unmarked
 nonempty roots are rejected. Native mode ignores the legacy socket override and
-never invokes tmux or fzf. Ordinary `st`, `st open`, `st go` and `st new` are
+never starts, closes or attaches tmux sessions or runs fzf; removal only checks,
+read-only, whether the worktree still has a tmux session. Ordinary `st`, `st open`, `st go` and `st new` are
 unchanged. Lower-level commands remain available: send JSON arguments on stdin
 to `st native invoke --method <command>`; `command.list` supplies the schemas.
 
@@ -173,9 +177,14 @@ setup fails, choose to open the kept worktree anyway or leave it closed.
 runtimes. It refuses the main checkout and any buffer with a borrowed or lent
 terminal, then runs `st rm --check` (uncommitted, unpushed and mid-rebase
 guards). It lists the programs it will stop and asks to confirm; unsaved work
-requires typing the branch name. It stops those programs, waits for them to
-exit, runs `st rm`, and forgets the buffer. Ordinary `st rm` refuses while
-native programs still run in that worktree.
+requires typing the branch name. If the worktree still has an open tmux
+session, it refuses and asks you to close it with `st down` first, rather than
+closing tmux programs it did not list. It stops the native programs, waits for
+them to exit, runs `st rm --native`, then forgets the buffer and frees the
+host's slots for its terminals. Ordinary `st rm` refuses while native programs
+still run in that worktree. Creation and removal stop waiting for setup output
+two seconds after the shell exits, so a hook that leaves a background job
+(such as a dev server) does not block them.
 
 To make bare `st` open native mode, set `ST_RUNTIME=native` in the shell config
 (`~/.config/supertree/config`). Without it, `st` and every other command keep
@@ -301,10 +310,11 @@ are remembered per buffer for this client. Navigation works while the control
 daemon is offline and never runs Git or saves a layout.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation uses
-instant changes, without animation timers. The host currently retains at most
-eight terminal IDs,
-including stopped programs, and 128 launch receipts. Placement history retains
-128 request outcomes; hiding a pane does not free a terminal or history slot.
+instant changes, without animation timers. The host retains at most 24
+terminal IDs, including stopped programs, and 128 launch receipts; removing a
+worktree from native mode frees its terminals' slots and receipts. Placement
+history retains 128 request outcomes; hiding a pane does not free a terminal or
+history slot.
 
 The provisional binary still imports the legacy UI's startup color probe;
 terminals that ignore that query can add about five seconds before attachment.
@@ -345,9 +355,9 @@ crash/reboot does not preserve PTYs. Stop inventories the owned job-control
 session, including background groups; jobs that deliberately create another
 session are outside that scope. Stubborn jobs require explicit force.
 
-Initial host limits are eight retained terminal identities, 128 launch/restart
-receipts, 2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per
-grapheme. Admission reserves 64 MiB per retained emulator (512 MiB per namespace);
+Host limits are 24 retained terminal identities, 128 launch/restart receipts,
+2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per
+grapheme. Admission reserves 64 MiB per retained emulator (1.5 GiB per namespace);
 this is a conservative reservation, not a hard process-RSS or child-memory cap.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified

@@ -44,7 +44,11 @@ func CreateWorktree(ctx context.Context, directory, branch, from, repository str
 	var stdout bytes.Buffer
 	cmd := exec.CommandContext(ctx, entry, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = directory, &stdout, stderr
+	cmd.WaitDelay = shellWaitDelay
 	runErr := cmd.Run()
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		runErr = nil
+	}
 	path := strings.TrimSuffix(stdout.String(), "\n")
 	if path == "" {
 		return "", &command.Error{Code: "create_failed", Message: "no worktree was created"}
@@ -58,14 +62,16 @@ func CreateWorktree(ctx context.Context, directory, branch, from, repository str
 	return path, nil
 }
 
-// RemoveWorktree runs the shell's `st rm`, which owns the dirty, unpushed,
-// rebase, main-checkout and native-program guards. check only runs the guards.
+// RemoveWorktree runs the shell's `st rm --native`, which owns the dirty,
+// unpushed, rebase, main-checkout and native-program guards, and refuses while
+// the tree has an open tmux session instead of closing it. check only runs the
+// guards.
 func RemoveWorktree(ctx context.Context, w workspace.Workspace, force, check bool, stderr io.Writer) error {
 	entry, err := entrypoint()
 	if err != nil {
 		return err
 	}
-	args := []string{"rm", w.Branch, "--repo", w.RepositoryPath, "--yes"}
+	args := []string{"rm", w.Branch, "--repo", w.RepositoryPath, "--yes", "--native"}
 	if force {
 		args = append(args, "--force")
 	}
@@ -74,8 +80,16 @@ func RemoveWorktree(ctx context.Context, w workspace.Workspace, force, check boo
 	}
 	cmd := exec.CommandContext(ctx, entry, args...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = w.RepositoryPath, stderr, stderr
-	return cmd.Run()
+	cmd.WaitDelay = shellWaitDelay
+	if err := cmd.Run(); !errors.Is(err, exec.ErrWaitDelay) {
+		return err
+	}
+	return nil
 }
+
+// Hooks may leave background jobs (dev servers, watchers) holding our output
+// pipes. Stop waiting for their output shortly after the shell itself exits.
+const shellWaitDelay = 2 * time.Second
 
 func entrypoint() (string, error) {
 	entry := os.Getenv("ST_ENTRYPOINT")
@@ -113,6 +127,12 @@ func EnsureBuffer(ctx context.Context, socket string, meta rpc.Meta, target work
 	raw, _ = json.Marshal(open)
 	_, err = rpc.Call(ctx, socket, "buffer.open", raw, meta)
 	return err
+}
+
+// IsPartialOpen reports a first open that saved only the tabs that started.
+func IsPartialOpen(err error) bool {
+	var coded *command.Error
+	return errors.As(err, &coded) && coded.Code == core.PartialOpen
 }
 
 // inspectAt refreshes discovery from a directory and returns its worktree.
@@ -398,14 +418,16 @@ func (u *workspaceUI) runCreate() {
 	ctx, socket, config := u.ctx, u.socket, u.config
 	var output bytes.Buffer
 	var created workspace.Workspace
-	var path string
+	var path, partial string
 	open := func() (core.NativeSession, error) {
 		w, err := inspectAt(ctx, socket, path)
 		if err != nil {
 			return core.NativeSession{}, err
 		}
 		created = w
-		if err = EnsureBuffer(ctx, socket, rpc.Meta{Directory: path}, w, config, answers.tabs); err != nil {
+		if err = EnsureBuffer(ctx, socket, rpc.Meta{Directory: path}, w, config, answers.tabs); IsPartialOpen(err) {
+			partial = err.Error()
+		} else if err != nil {
 			return core.NativeSession{}, err
 		}
 		return readNativeSession(ctx, socket)
@@ -418,6 +440,9 @@ func (u *workspaceUI) runCreate() {
 		u.workspaces[created.ID] = created
 		u.selectBuffer(created.ID)
 		u.message = "Opened " + created.Label
+		if partial != "" {
+			u.message = partial
+		}
 	}
 	u.background("Creating "+answers.branch+" and running setup…", func() (core.NativeSession, error) {
 		var err error

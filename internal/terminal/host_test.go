@@ -439,3 +439,41 @@ func TestFailedRestartIntentPreservesExitedScreen(t *testing.T) {
 		t.Fatal("failed restart discarded exited screen")
 	}
 }
+
+func TestRetireFreesStoppedTerminalSlotsOnly(t *testing.T) {
+	dir, status := testHost(t)
+	state := func(id string) string {
+		for _, info := range mustCall(t, dir, Request{Op: "hello"}).Status.Terminals {
+			if info.TerminalID == id {
+				return info.State
+			}
+		}
+		return "absent"
+	}
+	running := testLaunch(dir, "running", "exec sleep 60")
+	mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &running})
+	_, err := Call(context.Background(), dir, Request{Op: "retire", Epoch: status.Epoch, Target: &Target{TerminalID: "running", Generation: 1}})
+	assertCode(t, err, "conflict")
+	for i := 1; i < MaxTerminals; i++ {
+		l := testLaunch(dir, fmt.Sprintf("done_%d", i), "exit 0")
+		mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &l})
+	}
+	extra := testLaunch(dir, "extra", "exec sleep 60")
+	_, err = Call(context.Background(), dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &extra})
+	assertCode(t, err, "resource_limit")
+	await(t, func() bool { return state("done_1") == "exited" })
+	mustCall(t, dir, Request{Op: "retire", Epoch: status.Epoch, Target: &Target{TerminalID: "done_1", Generation: 1}})
+	if state("done_1") != "absent" {
+		t.Fatal("retired terminal is still listed")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "receipts.json"))
+	if err != nil || strings.Contains(string(data), `"req_done_1"`) {
+		t.Fatalf("retired receipt kept in journal: %v", err)
+	}
+	mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &extra})
+	if state("running") != "running" || state("extra") != "running" {
+		t.Fatal("retire disturbed live terminals")
+	}
+	mustCall(t, dir, Request{Op: "stop", Epoch: status.Epoch, Target: &Target{TerminalID: "running", Generation: 1}, Force: true})
+	mustCall(t, dir, Request{Op: "stop", Epoch: status.Epoch, Target: &Target{TerminalID: "extra", Generation: 1}, Force: true})
+}

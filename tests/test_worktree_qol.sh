@@ -300,6 +300,17 @@ fi
 if git -C "$TEST_ROOT/demo" show-ref --verify --quiet refs/heads/untrusted-native; then fail '_create made a branch without trust'; fi
 rm "$TEST_ROOT/demo/.supertree"
 
+# A hook's background job must not hold the path channel open: the caller
+# reads _create's stdout to EOF.
+printf 'ST_POST_CREATE='\''sleep 8 > /dev/null 2>&1 &'\''\n' > "$TEST_ROOT/demo/.supertree"
+(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" trust > /dev/null 2>&1) || fail 'could not trust background-hook config'
+started=$SECONDS
+created=$(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" _create bg-hook 2> "$TEST_ROOT/create.err") ||
+  fail "_create with a background hook failed: $(cat "$TEST_ROOT/create.err")"
+[ $((SECONDS - started)) -lt 6 ] || fail '_create waited for a hook background job'
+[ -d "$created" ] || fail '_create with a background hook lost its path'
+rm "$TEST_ROOT/demo/.supertree"
+
 # Native removal runs the same guards first: --check refuses dirty work with
 # exit 3 and never removes anything, even when the tree is clean.
 gamma_dir=$created_gamma
@@ -312,6 +323,24 @@ status=0
 [ "$status" = 3 ] || fail "rm --check did not refuse dirty work with exit 3 (got $status)"
 [ -d "$gamma_dir" ] || fail 'rm --check removed a dirty tree'
 rm "$gamma_dir/untracked.txt"
+
+# Native removal refuses an open tmux session rather than closing it, and
+# never closes one when none is open.
+gamma_native_session=$("$ROOT/bin/st" _sessions | grep '/gamma$')
+status=0
+(cd "$TEST_ROOT/demo" && ST_TEST_SESSIONS=$gamma_native_session "$ROOT/bin/st" rm gamma --native --check > "$TEST_ROOT/native-rm.out" 2>&1) || status=$?
+[ "$status" != 0 ] && grep -q 'open tmux session' "$TEST_ROOT/native-rm.out" ||
+  fail "native rm --check ignored an open tmux session: $(cat "$TEST_ROOT/native-rm.out")"
+: > "$ST_TEST_LOG"
+if (cd "$TEST_ROOT/demo" && ST_TEST_SESSIONS=$gamma_native_session "$ROOT/bin/st" rm gamma --native --yes > "$TEST_ROOT/native-rm.out" 2>&1); then
+  fail 'native rm removed a tree with an open tmux session'
+fi
+[ -d "$gamma_dir" ] || fail 'refused native rm removed the tree'
+: > "$ST_TEST_LOG"
+(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" rm gamma --native --yes > "$TEST_ROOT/native-rm.out" 2>&1) ||
+  fail "native rm failed: $(cat "$TEST_ROOT/native-rm.out")"
+[ ! -d "$gamma_dir" ] || fail 'native rm left the tree'
+if grep -Eq '^(kill-session|switch-client|detach-client)' "$ST_TEST_LOG"; then fail 'native rm closed or moved tmux clients'; fi
 
 # Import reads resolved legacy settings without Go sourcing shell config.
 settings=$(ST_WINDOWS='agent logs' ST_TAB_logs='tail -f x | cat' "$ROOT/bin/st" _native-settings | tr '\0' '\n')

@@ -249,7 +249,11 @@ func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab 
 		return &command.Error{Code: "not_found", Message: "no known worktree contains " + options.Directory + "; run st native inside a checkout or pass --workspace"}
 	}
 	if !readOnly {
-		if err = ensureNativeBuffer(ctx, options, socket, target, configPath); err != nil {
+		// A partial open saved the tabs that started; attach so they stay
+		// reachable, and leave the reason in the scrollback after detaching.
+		if err = ensureNativeBuffer(ctx, options, socket, target, configPath); muxui.IsPartialOpen(err) {
+			fmt.Fprintf(os.Stderr, "st native: %v\n", err)
+		} else if err != nil {
 			return err
 		}
 	}

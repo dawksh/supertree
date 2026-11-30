@@ -145,7 +145,7 @@ func (h *host) info(r receipt) Info {
 func (h *host) inventory() Status {
 	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.processes)) * ReservationBytes}
 	result.Directory = h.dir
-	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1")
+	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1", "terminal-retire-v1")
 	for _, id := range h.current {
 		result.Terminals = append(result.Terminals, h.info(h.journal.Receipts[id]))
 	}
@@ -328,6 +328,11 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 		}
 		info := h.info(r)
 		return Response{Info: &info}, false
+	case "retire":
+		if err := h.retire(req.Target); err != nil {
+			return responseError(err), false
+		}
+		return Response{}, false
 	case "shutdown":
 		if !req.Force {
 			for _, p := range h.processes {
@@ -342,6 +347,45 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 	default:
 		return responseError(failure("unknown_command", "unsupported terminal host operation")), false
 	}
+}
+
+// retire forgets a stopped terminal, its screen and every receipt for it, so a
+// removed worktree frees its inventory slot. It never stops a program; the
+// controller must first delete anything that could replay its requests.
+func (h *host) retire(t *Target) error {
+	r, p, err := h.target(t)
+	if err != nil {
+		return err
+	}
+	id := r.Info.TerminalID
+	if p != nil {
+		members, err := p.members()
+		if err != nil {
+			return failure("stop_failed", "cannot verify terminal session")
+		}
+		if len(members) > 0 {
+			return failure("conflict", "stop the terminal before retiring it")
+		}
+	}
+	// An attached viewer of the stopped program only sees its stream end, as
+	// on restart; its lease entries are cleared when that connection closes.
+	next := journal{Version: h.journal.Version, Epoch: h.journal.Epoch, Receipts: map[string]receipt{}}
+	for request, receipt := range h.journal.Receipts {
+		if receipt.Info.TerminalID != id {
+			next.Receipts[request] = receipt
+		}
+	}
+	if err := h.save(h.dir, next); err != nil {
+		return failure("receipt_uncertain", "could not persist terminal retirement")
+	}
+	h.journal = next
+	delete(h.current, id)
+	delete(h.bindings, id)
+	if p != nil {
+		delete(h.processes, id)
+		p.dispose()
+	}
+	return nil
 }
 
 func (h *host) close() {

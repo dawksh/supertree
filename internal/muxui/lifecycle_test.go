@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dawksh/supertree/internal/buffer"
@@ -190,5 +191,28 @@ func TestRemoveRefusesMainCheckoutAndActiveLoans(t *testing.T) {
 	u.dispatch("buffer.remove")
 	if !strings.Contains(u.message, "Return borrowed") || u.pending {
 		t.Fatalf("loan: %q", u.message)
+	}
+}
+
+func TestShellCommandsDoNotWaitForLeftoverBackgroundJobs(t *testing.T) {
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	// The background job inherits stdout and stderr, as a hook's dev server would.
+	script := "#!/bin/sh\nsleep 20 &\nif [ \"$1\" = _create ]; then printf '%s\\n' \"$KEPT\"; fi\nexit 0\n"
+	if err := os.WriteFile(entry, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	t.Setenv("KEPT", filepath.Join(base, "tree"))
+	started := time.Now()
+	path, err := CreateWorktree(context.Background(), base, "feat", "", "", &bytes.Buffer{})
+	if err != nil || path != filepath.Join(base, "tree") {
+		t.Fatalf("create: %q %v", path, err)
+	}
+	if err = RemoveWorktree(context.Background(), workspace.Workspace{Branch: "feat", RepositoryPath: base}, false, true, &bytes.Buffer{}); err != nil {
+		t.Fatalf("remove check: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("waited %v for a background job", elapsed)
 	}
 }

@@ -148,13 +148,44 @@ func (c *Core) closeBuffer(ctx context.Context, args BufferClose) (Buffers, erro
 	if err := c.checkNativeReservations(ctx, []string{args.WorkspaceID}, ""); err != nil {
 		return Buffers{}, err
 	}
-	err = c.store.DeleteDocuments(ctx, []store.DocumentUpdate{
+	// Retire the host's stopped terminals first so a removed worktree frees its
+	// slots. If this fails midway, the saved buffer and intents remain and the
+	// close can be retried; deleting intents first could leave unfreeable slots.
+	retired := map[string]bool{}
+	if slices.Contains(response.Status.Capabilities, "terminal-retire-v1") {
+		for _, info := range response.Status.Terminals {
+			if info.WorkspaceID != args.WorkspaceID {
+				continue
+			}
+			target := terminal.Target{TerminalID: info.TerminalID, Generation: info.Generation}
+			if _, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "retire", Epoch: response.Status.Epoch, Target: &target}); err != nil {
+				return Buffers{}, err
+			}
+			retired[info.TerminalID] = true
+		}
+	}
+	deletes := []store.DocumentUpdate{
 		{Kind: nativeBufferKind, ID: args.WorkspaceID, ExpectedRevision: args.ExpectedRevision},
 		{Kind: managedBufferKind, ID: args.WorkspaceID},
 		{Kind: nativeOpenKind, ID: args.WorkspaceID},
-	})
+	}
+	intents, _, err := c.terminalIntents(ctx)
 	if err != nil {
 		return Buffers{}, err
+	}
+	for id, intent := range intents {
+		if intent.Launch.Definition.WorkspaceID == args.WorkspaceID && (retired[intent.Launch.TerminalID] || !slices.ContainsFunc(response.Status.Terminals, func(i terminal.Info) bool { return i.TerminalID == intent.Launch.TerminalID })) {
+			deletes = append(deletes, store.DocumentUpdate{Kind: terminalIntentKind, ID: id})
+		}
+	}
+	// The buffer delete goes first so its revision check guards the batch;
+	// intents beyond one batch are removed after it commits.
+	for len(deletes) > 0 {
+		n := min(len(deletes), 64)
+		if err := c.store.DeleteDocuments(ctx, deletes[:n]); err != nil {
+			return Buffers{}, err
+		}
+		deletes = deletes[n:]
 	}
 	return c.inspectBuffers(ctx, "")
 }
@@ -209,22 +240,40 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 		return Buffers{}, err
 	}
 	doc := buffer.Document{Version: buffer.Version, WorkspaceID: args.WorkspaceID, Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}
+	var failed []string
+	var firstErr error
 	for i, tab := range intent.Tabs {
 		id := intentID(args.WorkspaceID, intent.request(tab.Name))
 		launch := terminal.Launch{RequestID: id, TerminalID: "term_" + strings.TrimPrefix(id, "launch_"), Generation: 1, Definition: tab.Definition}
 		if _, err := c.ensureTerminal(ctx, id, launch, "ensure"); err != nil {
-			return Buffers{}, err
+			failed = append(failed, tab.Name+": "+err.Error())
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		pane := fmt.Sprintf("pane_open_%d", i)
 		doc.Terminals = append(doc.Terminals, buffer.Terminal{ID: launch.TerminalID})
 		doc.Tabs = append(doc.Tabs, buffer.Tab{ID: fmt.Sprintf("tab_open_%d", i), Name: tab.Name, Root: pane, Nodes: []buffer.Node{{ID: pane, Kind: "pane", TerminalID: launch.TerminalID}}})
 	}
+	// With nothing started, keep the intent so a retry reuses its definitions.
+	// Once anything runs, save what started: running programs must always have
+	// a buffer that can be opened, stopped and removed.
+	if len(doc.Tabs) == 0 {
+		return Buffers{}, firstErr
+	}
 	complete := store.DocumentUpdate{Kind: nativeOpenKind, ID: args.WorkspaceID, Value: openIntent{Version: 1}, ExpectedRevision: revision}
 	if _, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, []store.DocumentUpdate{complete}); err != nil {
 		return Buffers{}, err
 	}
+	if len(failed) > 0 {
+		return Buffers{}, &command.Error{Code: PartialOpen, Message: fmt.Sprintf("opened %d of %d tabs; not started: %s", len(doc.Tabs), len(intent.Tabs), strings.Join(failed, "; "))}
+	}
 	return c.inspectBuffers(ctx, args.WorkspaceID)
 }
+
+// PartialOpen reports a saved buffer that is missing tabs which failed to start.
+const PartialOpen = "partial_open"
 
 // openIntent records the tabs before any launch. A pending intent from an
 // interrupted open wins over new arguments, whose environment may differ.
