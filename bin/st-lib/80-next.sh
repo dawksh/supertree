@@ -47,7 +47,7 @@ cmd_control() {
 
 st_register_command next cmd_next 'use the experimental workspace core' 'next <inspect|commands|invoke|daemon|events> [args]'
 cmd_native() { cmd_next native "$@"; }
-st_register_command native cmd_native 'use the opt-in native terminal workspace' 'native <daemon|workspace|invoke|attach> [args]'
+st_register_command native cmd_native 'use the opt-in native terminal workspace' 'native [open|daemon|workspace|invoke|attach] [args]'
 st_register_command control cmd_control 'open optional workspace controls; q returns to work' 'control [--workspace <id>]'
 cmd_pair() { cmd_next pair "$@"; }
 st_register_command pair cmd_pair 'pair with the agent in this worktree tab' 'pair <run|status|send|interrupt> [args]'

@@ -389,3 +389,118 @@ func TestConcurrentNativeDaemonStartsAndAssemblyIsolation(t *testing.T) {
 		t.Fatal("native adopted unmarked state")
 	}
 }
+
+func TestNativeOpenStartsConfiguredTabsOnceAndReattaches(t *testing.T) {
+	base := t.TempDir()
+	binary := nativeWorkspaceBinary(t, base)
+	tools := filepath.Join(base, "rejecting-tools")
+	invoked := filepath.Join(base, "legacy-invocations")
+	if err := os.Mkdir(tools, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tmux", "fzf", "codex", "claude", "opencode"} {
+		script := "#!/bin/sh\nprintf '" + name + "\\n' >> '" + invoked + "'\nexit 93\n"
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("ST_AGENT_TOOLS", "0")
+	repo := filepath.Join(base, "repo")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "init", "-q", "-b", "main", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git: %v %s", err, out)
+	}
+	nested := filepath.Join(repo, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(base, "config.toml")
+	recipe := func(name, marker string) string {
+		return "[programs." + name + "]\nrole='custom'\nfresh_argv=['/bin/sh','-c','printf x >> .launches-" + name + "; printf \"" + marker + "\\\\n\"; exec sleep 600']\ncwd='.'\n"
+	}
+	if err := os.WriteFile(config, []byte("version=1\ntabs=['second','first']\n"+recipe("first", "OPEN_FIRST")+recipe("second", "OPEN_SECOND")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "native")
+	// Flags first, no action: the default action is open.
+	args := []string{"native", "--native-state", root, "--directory", nested, "--worktree-root", filepath.Join(base, "trees"), "--native-config", config}
+	ctx := context.Background()
+	defer func() {
+		_, _ = exec.Command(binary, "native", "daemon", "stop", "--native-state", root, "--worktree-root", filepath.Join(base, "trees")).CombinedOutput()
+		dir := filepath.Join(root, "native-host")
+		if status, err := terminal.Call(ctx, dir, terminal.Request{Op: "hello"}); err == nil {
+			_, _ = terminal.Call(ctx, dir, terminal.Request{Op: "shutdown", Epoch: status.Status.Epoch, Force: true})
+		}
+	}()
+	inventory := func() []terminal.Info {
+		status, err := terminal.Call(ctx, filepath.Join(root, "native-host"), terminal.Request{Op: "hello"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.Status.Terminals
+	}
+	outer := startNativeClientPTY(t, binary, args, 100, 28)
+	send := func(keys string) {
+		t.Helper()
+		if err := outer.write([]byte(keys)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "OPEN_SECOND") })
+	first := inventory()
+	if len(first) != 2 {
+		t.Fatalf("first open started %d terminals; want 2", len(first))
+	}
+	send("\x1bq")
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	outer.close()
+	outer = startNativeClientPTY(t, binary, args, 100, 28)
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "OPEN_SECOND") })
+	send("\x1b2")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "OPEN_FIRST") })
+	again := inventory()
+	if len(again) != 2 {
+		t.Fatalf("reopen has %d terminals; want 2", len(again))
+	}
+	for _, old := range first {
+		if !slices.ContainsFunc(again, func(now terminal.Info) bool {
+			return now.TerminalID == old.TerminalID && now.PID == old.PID && now.Generation == old.Generation
+		}) {
+			t.Fatal("reopen replaced a program")
+		}
+	}
+	for _, name := range []string{"first", "second"} {
+		if data, _ := os.ReadFile(filepath.Join(repo, ".launches-"+name)); string(data) != "x" {
+			t.Fatalf("%s launched %q times; want once in the worktree root", name, data)
+		}
+	}
+	send("\x1bq")
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	if data, err := os.ReadFile(invoked); err == nil {
+		t.Fatalf("native open invoked legacy tools: %s", data)
+	}
+}
+
+func TestNativeStateRootAndOpenTarget(t *testing.T) {
+	t.Setenv("ST_NATIVE_STATE", "")
+	if got := nativeStateRoot("/s/supertree/"); got != "/s/supertree-native" {
+		t.Fatalf("default root = %s", got)
+	}
+	t.Setenv("ST_NATIVE_STATE", "/explicit")
+	if got := nativeStateRoot("/s/supertree"); got != "/explicit" {
+		t.Fatalf("env root = %s", got)
+	}
+	trees := []workspace.Workspace{{ID: "main", Path: "/r", State: "available"}, {ID: "feat", Path: "/r/.trees/feat", State: "available"}, {ID: "gone", Path: "/r/.trees/gone", State: "missing"}, {ID: "rx", Path: "/rx", State: "available"}}
+	for dir, want := range map[string]string{"/r/src": "main", "/r/.trees/feat/x": "feat", "/r/.trees/gone": "main", "/rx": "rx", "/other": ""} {
+		got, ok := openTarget(trees, "", dir)
+		if got.ID != want || ok != (want != "") {
+			t.Fatalf("%s -> %q; want %q", dir, got.ID, want)
+		}
+	}
+	if got, ok := openTarget(trees, "feat", "/other"); !ok || got.ID != "feat" {
+		t.Fatal("explicit workspace ignored")
+	}
+}

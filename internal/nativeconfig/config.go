@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 
 	"github.com/BurntSushi/toml"
@@ -28,6 +29,7 @@ type Config struct {
 	Keyboard Keyboard           `toml:"keyboard"`
 	Version  int                `toml:"version"`
 	Programs map[string]Program `toml:"programs"`
+	Tabs     []string           `toml:"tabs"`
 }
 
 func Path(override string) string {
@@ -87,6 +89,16 @@ func Decode(r io.Reader) (Config, error) {
 		}
 		c.Programs = defaults.Programs
 	}
+	if len(c.Tabs) > 32 {
+		return Config{}, fmt.Errorf("native config allows at most 32 tabs")
+	}
+	seen := map[string]bool{}
+	for _, name := range c.Tabs {
+		if _, ok := c.Programs[name]; !ok || seen[name] {
+			return Config{}, fmt.Errorf("native tabs must name distinct configured programs")
+		}
+		seen[name] = true
+	}
 	for action, key := range c.Bindings {
 		if action == "" || len(action) > 64 || len(key) > 64 {
 			return Config{}, fmt.Errorf("native binding exceeds supported bounds")
@@ -106,6 +118,25 @@ func (c Config) Names() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// TabOrder lists the programs a new buffer starts with, in tab order.
+func (c Config) TabOrder() []string {
+	if len(c.Tabs) > 0 {
+		return slices.Clone(c.Tabs)
+	}
+	order := []string{}
+	for _, name := range []string{"agent", "editor", "shell"} {
+		if _, ok := c.Programs[name]; ok {
+			order = append(order, name)
+		}
+	}
+	for _, name := range c.Names() {
+		if !slices.Contains(order, name) && len(order) < 32 {
+			order = append(order, name)
+		}
+	}
+	return order
 }
 func (c Config) Resolve(name, workspace, root string) (terminal.Definition, error) {
 	p, ok := c.Programs[name]

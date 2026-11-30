@@ -228,3 +228,89 @@ func TestNativeLaunchValidationDoesNotStartHost(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeBufferOpenStartsConfiguredTabsOnce(t *testing.T) {
+	options, repo := fixture(t)
+	rejectLegacyTools(t)
+	ctx := context.Background()
+	c, err := core.OpenNative(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { c.Close() }()
+	snapshot, _ := c.Snapshot("")
+	workspaceID := snapshot.Workspaces[0].ID
+	tabs := func(marker string) core.BufferOpen {
+		program := func(name string) core.OpenTab {
+			return core.OpenTab{Name: name, Definition: terminal.Definition{WorkspaceID: workspaceID, Executable: "/bin/sh", Args: []string{"-c", `printf '%s\n' "$MARKER" >> launches-` + name + `; exec sleep 60`}, Directory: repo, Environment: map[string]string{"PATH": "/usr/bin:/bin", "MARKER": marker}, Columns: 80, Rows: 24}}
+		}
+		return core.BufferOpen{WorkspaceID: workspaceID, Tabs: []core.OpenTab{program("agent"), program("shell")}}
+	}
+	r := nativeRegistry(t, c)
+	// No host yet: the intent is recorded, nothing starts, and the retry below
+	// must use these definitions even though its environment differs.
+	if _, err := callNative(ctx, r, "buffer.open", tabs("first")); err == nil {
+		t.Fatal("open succeeded without a host")
+	}
+	dir := filepath.Join(options.StateDir, "native-host")
+	hostCtx, cancelHost := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- terminal.ServeReady(hostCtx, dir, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("host startup")
+	}
+	defer func() {
+		cancelHost()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	value, err := callNative(ctx, r, "buffer.open", tabs("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := value.(core.Buffers).Buffers[0].Buffer
+	if len(opened.Tabs) != 2 || opened.Tabs[0].Name != "agent" || opened.Tabs[1].Name != "shell" || len(opened.Terminals) != 2 {
+		t.Fatalf("unexpected opened buffer: %+v", opened)
+	}
+	c.Close()
+	c, err = core.OpenNative(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r = nativeRegistry(t, c)
+	value, err = callNative(ctx, r, "buffer.open", tabs("third"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened := value.(core.Buffers).Buffers[0].Buffer
+	if reopened.Terminals[0].ID != opened.Terminals[0].ID || reopened.Terminals[1].ID != opened.Terminals[1].ID {
+		t.Fatal("reopen changed terminal identity")
+	}
+	for _, name := range []string{"agent", "shell"} {
+		path := filepath.Join(repo, "launches-"+name)
+		deadline := time.Now().Add(5 * time.Second)
+		var data []byte
+		for time.Now().Before(deadline) {
+			if data, _ = os.ReadFile(path); len(data) > 0 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if string(data) != "first\n" {
+			t.Fatalf("%s launches = %q; want one launch from the first recorded intent", name, data)
+		}
+	}
+	status, err := callNative(ctx, r, "terminal.inspect", core.InspectArgs{WorkspaceID: workspaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(status.(terminal.Status).Terminals); n != 2 {
+		t.Fatalf("host has %d terminals; want 2", n)
+	}
+}

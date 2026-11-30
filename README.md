@@ -129,25 +129,32 @@ editor, at the new terminal size. Only one attachment owns input and geometry;
 their last screen and exit status until an explicit restart. The client restores
 terminal modes and the alternate screen on normal exit; after a forced client
 kill the outer terminal may need `reset`.
-The experimental workspace client composes saved native tabs and split panes:
+The experimental workspace client composes native tabs and split panes. Run it
+inside a checkout:
 
 ```sh
-native_root="$PWD/.dev/native-core"
-st native daemon start --native-state "$native_root" --directory "$PWD"
-st next terminal host start --state "$native_root/native-host"
-printf '{}\n' | st native invoke --native-state "$native_root" --method command.list
-st native workspace --native-state "$native_root" --workspace <workspace-id>
+st native
 # Stop control only; programs remain in the independent terminal host:
-st native daemon stop --native-state "$native_root"
+st native daemon stop
 ```
 
-Use a new private root for native control; legacy and unmarked nonempty roots
-are rejected. Native mode ignores the legacy socket override and never starts
-its host implicitly. This stage requires explicitly saved buffers: inspect
-`workspace.inspect`, launch programs with `terminal.launch`, then seed their
-ordered tabs and terminal IDs with `buffer.save`. Send arguments as JSON on stdin
-to `native invoke --method <command>`; `command.list` supplies the exact schemas.
-One-command setup, worktree creation and automatic tab recipes come later.
+`st native` (or `st native open`) starts the native control daemon and terminal
+host when they are not running, selects the worktree containing the current
+directory (`--workspace <id>` chooses one explicitly), and attaches. The first
+open of a worktree starts one tab per configured program, in the configured tab
+order, and saves them as its buffer. Later opens reattach to the same programs
+and never start a second set, even after detaching, closing the terminal or
+restarting the control daemon. An interrupted first open resumes with the
+programs it originally recorded. `--read-only` attaches without starting anything.
+
+Native state lives in `$ST_STATE-native` (default
+`~/.local/state/supertree-native`), beside rather than inside the legacy state;
+override it with `--native-state` or `ST_NATIVE_STATE`. Legacy and unmarked
+nonempty roots are rejected. Native mode ignores the legacy socket override and
+never invokes tmux or fzf. Ordinary `st`, `st open`, `st go` and `st new` are
+unchanged. Lower-level commands remain available: send JSON arguments on stdin
+to `st native invoke --method <command>`; `command.list` supplies the schemas.
+Worktree creation from the native client comes later.
 
 | Workspace key | Action |
 |---|---|
@@ -192,6 +199,7 @@ Override with `--native-config` or `ST_NATIVE_CONFIG`. The minimal format is:
 
 ```toml
 version = 1
+tabs = ["agent", "editor", "shell"]  # Optional: programs a new buffer opens, in order
 [programs.agent]
 role = "agent"
 fresh_argv = ["codex", "--no-daemon"]
@@ -209,8 +217,10 @@ cwd = "."
 Arguments are literal argv; cwd must resolve inside the owning worktree. A fresh
 recipe starts a new process; application-defined resume arguments can still
 resume application state. Missing configuration uses the recipes above (with
-`$SHELL`, falling back to `/bin/sh`). Unknown fields, duplicate TOML keys and
-oversized files are rejected. Native key overrides and an optional prefix use
+`$SHELL`, falling back to `/bin/sh`). Without `tabs`, a new buffer opens agent,
+editor and shell (those that are configured), then other programs by name.
+`tabs` must name distinct configured programs; it affects only a worktree's
+first open. Unknown fields, duplicate TOML keys and oversized files are rejected. Native key overrides and an optional prefix use
 the same versioned file:
 
 ```toml
