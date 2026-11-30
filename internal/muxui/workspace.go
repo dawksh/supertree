@@ -195,6 +195,8 @@ type picker struct {
 	// always cancels. free accepts typed text that matches no item.
 	back func()
 	free func(string)
+	// moved records arrow movement since the query last changed.
+	moved bool
 }
 type workspaceReply struct {
 	data           core.NativeSession
@@ -247,6 +249,8 @@ type workspaceUI struct {
 	draft                          *buffer.Tab
 	resizeChange                   buffer.Change
 	create                         *createAnswers
+	longTask                       string
+	detachAnyway                   bool
 }
 
 // Workspace composes saved native panes inside the existing terminal. It never
@@ -385,6 +389,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 			}
 			if r.mutation {
 				u.pending = false
+				u.longTask, u.detachAnyway = "", false
 			}
 			if r.err != nil {
 				u.message = r.err.Error()
@@ -1014,6 +1019,7 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 				}
 				a := u.args()
 				a.Definition = &definition
+				a.Recipe = name
 				a.Change = u.placementChange()
 				u.submit("pane.split", a, "pane_"+fmt.Sprintf("%x", shaRequest(a.RequestID)))
 			}})

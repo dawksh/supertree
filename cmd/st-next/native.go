@@ -85,12 +85,16 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	if flags.NArg() != 0 {
 		return fmt.Errorf("native takes no positional arguments")
 	}
+	legacyState := options.StateDir
 	if *root == "" {
 		*root = nativeStateRoot(options.StateDir)
 	}
 	options.StateDir, err = filepath.Abs(*root)
 	if err != nil {
 		return err
+	}
+	if action == "open" || action == "new" || action == "start" {
+		rememberNativeRoot(legacyState, options.StateDir)
 	}
 	options.Directory, err = filepath.Abs(options.Directory)
 	if err != nil {
@@ -105,7 +109,13 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	case "config":
 		return nativeConfigCommand(ctx, branch, *config, *write, out)
 	case "guard":
-		return nativeGuard(ctx, options.StateDir, options.Directory, out)
+		roots := append([]string{options.StateDir}, nativeRoots(legacyState)...)
+		for _, r := range roots {
+			if err := nativeGuard(ctx, r, options.Directory, out); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	socket := rpc.SocketPath(options.StateDir)
 	if action == "serve" {
@@ -353,7 +363,9 @@ func nativeConfigCommand(ctx context.Context, sub, configPath string, write bool
 }
 
 // nativeGuard lets legacy removal refuse while native programs still run in a
-// worktree. It never starts a host; an absent host has nothing running.
+// worktree. It never starts a host. Only a host that is not listening counts
+// as nothing running; a slow or broken one refuses, since a host that died
+// took its programs with it but a hung one may not have.
 func nativeGuard(ctx context.Context, root, directory string, out io.Writer) error {
 	hostDir := filepath.Join(root, "native-host")
 	if _, err := os.Stat(hostDir); errors.Is(err, os.ErrNotExist) {
@@ -362,8 +374,12 @@ func nativeGuard(ctx context.Context, root, directory string, out io.Writer) err
 	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	response, err := terminal.Call(wait, hostDir, terminal.Request{Op: "hello"})
-	if err != nil || response.Status == nil {
+	var coded *command.Error
+	if errors.As(err, &coded) && coded.Code == "host_unavailable" {
 		return nil
+	}
+	if err != nil || response.Status == nil {
+		return &command.Error{Code: "programs_unknown", Message: fmt.Sprintf("native guard: cannot check native programs in %s (%v); inspect it with st native, then retry", root, err)}
 	}
 	id := workspace.IDForPath(directory)
 	count := 0
@@ -375,5 +391,46 @@ func nativeGuard(ctx context.Context, root, directory string, out io.Writer) err
 	if count == 0 {
 		return nil
 	}
-	return &command.Error{Code: "programs_running", Message: fmt.Sprintf("%d native program(s) still run in this worktree; remove it from st native, or stop them there first", count)}
+	return &command.Error{Code: "programs_running", Message: fmt.Sprintf("native guard: %d native program(s) still run in this worktree; remove it from st native, or stop them there first", count)}
+}
+
+// Native roots chosen with --native-state or ST_NATIVE_STATE are remembered in
+// the legacy state, so legacy removal can check every host in use.
+func nativeRootsFile(legacyState string) string {
+	return filepath.Join(legacyState, "native-roots")
+}
+
+func nativeRoots(legacyState string) []string {
+	data, err := os.ReadFile(nativeRootsFile(legacyState))
+	if err != nil {
+		return nil
+	}
+	roots := []string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if filepath.IsAbs(line) && !slices.Contains(roots, line) {
+			roots = append(roots, line)
+		}
+	}
+	return roots
+}
+
+func rememberNativeRoot(legacyState, root string) {
+	if root == nativeStateRoot(legacyState) && os.Getenv("ST_NATIVE_STATE") == "" {
+		return
+	}
+	roots := nativeRoots(legacyState)
+	if slices.Contains(roots, root) {
+		return
+	}
+	roots = append(roots, root)
+	if len(roots) > 16 {
+		roots = roots[len(roots)-16:]
+	}
+	path := nativeRootsFile(legacyState)
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
+		return
+	}
+	if err := os.WriteFile(path+".tmp", []byte(strings.Join(roots, "\n")+"\n"), 0o600); err == nil {
+		_ = os.Rename(path+".tmp", path)
+	}
 }

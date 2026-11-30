@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -660,5 +661,31 @@ func TestNativeConfigShowImportAndGuardWithoutHost(t *testing.T) {
 	}
 	if err := nativeGuard(ctx, filepath.Join(base, "no-native"), base, &out); err != nil {
 		t.Fatalf("guard without a host: %v", err)
+	}
+	stopped := filepath.Join(base, "stopped")
+	if err := os.MkdirAll(filepath.Join(stopped, "native-host"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := nativeGuard(ctx, stopped, base, &out); err != nil {
+		t.Fatalf("guard with a host that is not listening: %v", err)
+	}
+	// A host namespace that cannot be checked refuses rather than passing.
+	broken := filepath.Join(base, "broken")
+	if err := os.MkdirAll(filepath.Join(broken, "native-host"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := nativeGuard(ctx, broken, base, &out); err == nil || !strings.Contains(err.Error(), "native guard: cannot check") {
+		t.Fatalf("guard passed an uncheckable host: %v", err)
+	}
+	legacy := filepath.Join(base, "legacy-state")
+	t.Setenv("ST_NATIVE_STATE", "")
+	rememberNativeRoot(legacy, nativeStateRoot(legacy))
+	for i := 0; i < 20; i++ {
+		rememberNativeRoot(legacy, filepath.Join(base, fmt.Sprintf("root-%d", i)))
+	}
+	rememberNativeRoot(legacy, filepath.Join(base, "root-19"))
+	roots := nativeRoots(legacy)
+	if len(roots) != 16 || roots[15] != filepath.Join(base, "root-19") || slices.Contains(roots, nativeStateRoot(legacy)) {
+		t.Fatalf("remembered roots = %v", roots)
 	}
 }

@@ -56,7 +56,8 @@ cmd_native_settings() {
   local window var
   printf '%s=%s\0' ST_WINDOWS "$ST_WINDOWS" ST_HARNESS "$ST_HARNESS" \
     ST_HARNESS_COMMAND "$ST_HARNESS_COMMAND" ST_HARNESS_RESUME_COMMAND "$ST_HARNESS_RESUME_COMMAND" \
-    ST_SHELL "${ST_SHELL:-}" SHELL "${SHELL:-}"
+    ST_SHELL "${ST_SHELL:-}" SHELL "${SHELL:-}" ST_THEME "${ST_THEME:-}" ST_PROGRAM_THEME "${ST_PROGRAM_THEME:-}"
+  [ ! -f "$st_lib_dir/program-theme.lua" ] || printf '%s=%s\0' ST_EDITOR_THEME "$st_lib_dir/program-theme.lua"
   for window in $ST_WINDOWS; do
     case $window in agent|vim|shell|*[!A-Za-z0-9_]*) continue;; esac
     var=ST_TAB_$window

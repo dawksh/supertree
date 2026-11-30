@@ -33,6 +33,9 @@ type PaneArgs struct {
 	LoanID            string               `json:"loan_id,omitempty"`
 	Position          int                  `json:"position,omitempty"`
 	Definition        *terminal.Definition `json:"definition,omitempty"`
+	// Recipe names the config program a fresh split started, so a later
+	// restart can offer that program's resume command.
+	Recipe string `json:"recipe,omitempty"`
 }
 type placementOperation struct {
 	Error       *command.Error     `json:"error,omitempty"`
@@ -50,7 +53,9 @@ type NativeProgram struct {
 }
 
 type NativeSession struct {
-	Programs   []NativeProgram       `json:"programs,omitempty"`
+	Programs []NativeProgram `json:"programs,omitempty"`
+	// Recipes maps terminal IDs to the config program that started them.
+	Recipes    map[string]string     `json:"recipes,omitempty"`
 	Workspaces []workspace.Workspace `json:"workspaces"`
 	Writers    []string              `json:"writers"`
 	Buffers    Buffers               `json:"buffers"`
@@ -70,7 +75,11 @@ func (c *Core) registerNativePanes(r *command.Registry) error {
 		if err := command.Register(r, command.Definition{Name: name, Version: 1, Description: "Revision-checked native placement operation; preserves existing terminal identity and fences input before transfer.", Effects: []string{"buffer.save", "terminal.placement"}, SensitiveArguments: []string{"view", "definition.args", "definition.environment"}}, func(ctx context.Context, args PaneArgs) (Buffers, error) {
 			c.refresh.Lock()
 			defer c.refresh.Unlock()
-			return c.paneOperation(ctx, name, args)
+			result, err := c.paneOperation(ctx, name, args)
+			if err == nil && name == "pane.split" {
+				c.rememberRecipe(ctx, "term_"+fmt.Sprintf("%x", sha256.Sum256([]byte(args.RequestID)))[:32], args.Recipe)
+			}
+			return result, err
 		}); err != nil {
 			return err
 		}
@@ -241,7 +250,7 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 			}
 		}
 	}
-	return NativeSession{Programs: programs, Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
+	return NativeSession{Programs: programs, Recipes: c.recipes(ctx, saved), Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
 }
 
 func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (Buffers, error) {
@@ -343,7 +352,7 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 		docs, err = buffer.Return(docs, args.LoanID)
 	case "pane.split":
 		if len(host.Status.Terminals) >= terminal.MaxTerminals {
-			return Buffers{}, &command.Error{Code: "resource_limit", Message: "host retains eight terminal IDs, including stopped programs; hiding does not free a slot"}
+			return Buffers{}, &command.Error{Code: "resource_limit", Message: fmt.Sprintf("host retains %d terminal IDs, including stopped programs; hiding does not free a slot, removing a worktree does", terminal.MaxTerminals)}
 		}
 		if args.Definition == nil || args.Definition.WorkspaceID != args.WorkspaceID {
 			return invalid("fresh split requires an explicit owned launch definition")
@@ -530,4 +539,40 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		}
 	}
 	return finish(nil)
+}
+
+const terminalRecipeKind = "native-terminal-recipe-v1"
+
+type terminalRecipe struct {
+	Recipe string `json:"recipe"`
+}
+
+// rememberRecipe is best effort: without it, restart still offers the
+// unchanged previous command. A conflict means it was already recorded.
+func (c *Core) rememberRecipe(ctx context.Context, terminalID, recipe string) {
+	if recipe == "" || len(recipe) > 64 {
+		return
+	}
+	_, _ = c.store.PutDocument(ctx, terminalRecipeKind, terminalID, terminalRecipe{Recipe: recipe}, 0)
+}
+
+func (c *Core) recipes(ctx context.Context, saved []SavedBuffer) map[string]string {
+	docs, err := c.store.Documents(ctx, terminalRecipeKind)
+	if err != nil {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, s := range saved {
+		for _, t := range s.Buffer.Terminals {
+			known[t.ID] = true
+		}
+	}
+	result := map[string]string{}
+	for _, d := range docs {
+		var r terminalRecipe
+		if known[d.ID] && json.Unmarshal(d.Data, &r) == nil && r.Recipe != "" {
+			result[d.ID] = r.Recipe
+		}
+	}
+	return result
 }

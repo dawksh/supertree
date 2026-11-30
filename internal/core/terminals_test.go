@@ -499,6 +499,13 @@ func TestNativePartialOpenSavesStartedTabsAndCloseFreesSlots(t *testing.T) {
 	if err != nil || again.(core.Buffers).Buffers[0].Revision != saved.Revision {
 		t.Fatalf("reopen after a partial open: %v", err)
 	}
+	session, err := callNative(ctx, r, "native.session", struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := session.(core.NativeSession).Recipes[saved.Buffer.Terminals[0].ID]; got != "agent" {
+		t.Fatalf("open did not record the tab's recipe: %q", got)
+	}
 	if err = os.RemoveAll(linked); err != nil {
 		t.Fatal(err)
 	}

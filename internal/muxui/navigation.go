@@ -246,11 +246,16 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 		}
 	case uv.KeyUp:
 		p.selected = max(0, p.selected-1)
+		p.moved = true
 	case uv.KeyDown:
 		p.selected = min(max(0, len(p.visible())-1), p.selected+1)
+		p.moved = true
 	case uv.KeyEnter:
 		visible := p.visible()
-		if p.free != nil && len(visible) == 0 {
+		// Typed text wins over a loose match unless the user arrowed to a row
+		// or typed a row's exact label.
+		exact := slices.ContainsFunc(p.items, func(i menuItem) bool { return i.label == p.query })
+		if p.free != nil && (len(visible) == 0 || p.query != "" && !p.moved && !exact) {
 			u.menu = nil
 			p.free(p.query)
 			return
@@ -273,6 +278,7 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 			_, n := utf8.DecodeLastRuneInString(p.query)
 			p.query = p.query[:len(p.query)-n]
 			p.selected = 0
+			p.moved = false
 		}
 	default:
 		if k.Mod == uv.ModCtrl {
@@ -282,10 +288,13 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 			case 'u':
 				p.query = ""
 				p.selected = 0
+				p.moved = false
 			case 'n':
 				p.selected = min(max(0, len(p.visible())-1), p.selected+1)
+				p.moved = true
 			case 'p':
 				p.selected = max(0, p.selected-1)
+				p.moved = true
 			}
 		} else if k.Mod&^(uv.ModShift) == 0 && k.Text != "" {
 			u.pickerQuery(k.Text)
@@ -308,6 +317,7 @@ func (u *workspaceUI) pickerQuery(text string) {
 	}
 	u.menu.query += text
 	u.menu.selected = 0
+	u.menu.moved = false
 }
 func (u *workspaceUI) actionHelp() {
 	items := []menuItem{}

@@ -178,6 +178,9 @@ func (c *Core) closeBuffer(ctx context.Context, args BufferClose) (Buffers, erro
 			deletes = append(deletes, store.DocumentUpdate{Kind: terminalIntentKind, ID: id})
 		}
 	}
+	for id := range retired {
+		deletes = append(deletes, store.DocumentUpdate{Kind: terminalRecipeKind, ID: id})
+	}
 	// The buffer delete goes first so its revision check guards the batch;
 	// intents beyond one batch are removed after it commits.
 	for len(deletes) > 0 {
@@ -262,8 +265,11 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 	if len(doc.Tabs) == 0 {
 		return Buffers{}, firstErr
 	}
-	complete := store.DocumentUpdate{Kind: nativeOpenKind, ID: args.WorkspaceID, Value: openIntent{Version: 1}, ExpectedRevision: revision}
-	if _, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, []store.DocumentUpdate{complete}); err != nil {
+	updates := []store.DocumentUpdate{{Kind: nativeOpenKind, ID: args.WorkspaceID, Value: openIntent{Version: 1}, ExpectedRevision: revision}}
+	for i, t := range doc.Tabs {
+		updates = append(updates, store.DocumentUpdate{Kind: terminalRecipeKind, ID: doc.Terminals[i].ID, Value: terminalRecipe{Recipe: t.Name}})
+	}
+	if _, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, updates); err != nil {
 		return Buffers{}, err
 	}
 	if len(failed) > 0 {

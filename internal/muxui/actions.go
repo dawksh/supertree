@@ -197,6 +197,11 @@ func (u *workspaceUI) dispatch(id actionID) {
 	}
 	switch id {
 	case "detach":
+		if u.longTask != "" && !u.detachAnyway {
+			u.detachAnyway = true
+			u.message = u.longTask + " is still running. Press detach again to leave; it finishes in the background, but the worktree is not opened or its layout forgotten"
+			return
+		}
 		u.wantDetach = true
 	case "buffer.pick":
 		u.bufferPicker()

@@ -306,7 +306,7 @@ native_guard() { # dir
   [ -x "$binary" ] || return 0
   out=$(ST_STATE=$ST_STATE "$binary" native guard --directory "$1" 2>&1) && return 0
   case $out in
-    *'still run in this worktree'*) die "${out#st next: }";;
+    *'native guard: '*) die "${out#*native guard: }";;
   esac
   return 0
 }

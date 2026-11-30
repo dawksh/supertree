@@ -1,6 +1,7 @@
 package nativeconfig
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -131,13 +132,28 @@ func TestFromLegacyKeepsOrderAndShellStrings(t *testing.T) {
 	if got := strings.Join(c.TabOrder(), ","); got != "shell,agent,logs" {
 		t.Fatalf("order = %s", got)
 	}
-	if a := c.Programs["agent"]; a.FreshArgv[2] != "my-agent --flag 'a b'" || a.ResumeArgv[2] != "my-agent --resume" || a.FreshArgv[0] != "/bin/sh" {
+	a := c.Programs["agent"]
+	if a.FreshArgv[0] != "bash" || a.FreshArgv[2] != "my-agent --flag 'a b'" || a.ResumeArgv[4] != "my-agent --resume" || a.ResumeArgv[5] != a.FreshArgv[2] {
 		t.Fatalf("agent = %+v", a)
+	}
+	// Like the legacy launcher, a failed resume falls back to a fresh start.
+	out, err := exec.Command(a.ResumeArgv[0], append(a.ResumeArgv[1:4], "printf resumed; false", "printf fresh")...).Output()
+	if err != nil || string(out) != "resumedfresh" {
+		t.Fatalf("resume fallback ran %q: %v", out, err)
 	}
 	if c.Programs["logs"].FreshArgv[2] != "tail -f log | grep x" || c.Programs["shell"].FreshArgv[0] != "/bin/zsh" {
 		t.Fatalf("programs = %+v", c.Programs)
 	}
-	text, err = FromLegacy(map[string]string{"ST_HARNESS": "codex"})
+	text, err = FromLegacy(map[string]string{"ST_HARNESS": "codex", "ST_EDITOR_THEME": "/lib/program-theme.lua", "ST_THEME": "light"})
+	if err == nil {
+		c, err = Decode(strings.NewReader(text))
+	}
+	if e := c.Programs["editor"]; err != nil || len(e.FreshArgv) != 3 || !strings.Contains(e.FreshArgv[2], "pcall") || e.Env["ST_EDITOR_THEME"] != "/lib/program-theme.lua" || e.Env["ST_THEME"] != "light" || e.Env["ST_PROGRAM_THEME"] != "workspace" {
+		t.Fatalf("editor theme not imported: %v %+v", err, c.Programs["editor"])
+	}
+	if !strings.Contains(text, "does not drop into a shell") {
+		t.Fatal("import hides the exit-behavior difference")
+	}
 	if err != nil || !strings.Contains(text, `resume_argv = ["codex", "--no-daemon", "resume", "--last"]`) || !strings.Contains(text, `tabs = ["agent", "editor", "shell"]`) {
 		t.Fatalf("codex import: %v\n%s", err, text)
 	}

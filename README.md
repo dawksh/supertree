@@ -169,20 +169,30 @@ If a setup step fails, the worktree is kept and its path is reported; run
 Inside the workspace, Option-r (or `+` in the sidebar, or "New worktree..." in
 the buffer picker) walks through repository → branch name → base → starting
 tabs → review. Arrows, typing and Enter work at every step; Escape goes back
-with earlier answers kept; Ctrl-G cancels. Nothing touches Git until Create,
-which runs the same `_create` as `st native new` and opens the new buffer. If
-setup fails, choose to open the kept worktree anyway or leave it closed.
+with earlier answers kept; Ctrl-G cancels. At the base step, Enter uses what
+you typed unless you arrow to a listed branch. Nothing touches Git until
+Create, which runs the same `_create` as `st native new` and opens the new
+buffer. If setup fails, choose to open the kept worktree anyway or leave it
+closed; if opening fails after creation, you can retry opening without
+creating again. Failure messages name a log file with the full setup output.
+Detaching while a creation or removal runs asks for a second press; the shell
+command then finishes in the background, but the new worktree is not opened
+(run `st native` there) or the removed one's layout is not forgotten.
 
 "Remove this worktree" in the action palette (Option-/) is guarded across both
 runtimes. It refuses the main checkout and any buffer with a borrowed or lent
 terminal, then runs `st rm --check` (uncommitted, unpushed and mid-rebase
 guards). It lists the programs it will stop and asks to confirm; unsaved work
-requires typing the branch name. If the worktree still has an open tmux
+requires typing the branch name. After you confirm, it runs those guards again
+and re-reads the running programs before stopping anything. If the worktree still has an open tmux
 session, it refuses and asks you to close it with `st down` first, rather than
 closing tmux programs it did not list. It stops the native programs, waits for
 them to exit, runs `st rm --native`, then forgets the buffer and frees the
 host's slots for its terminals. Ordinary `st rm` refuses while native programs
-still run in that worktree. Creation and removal stop waiting for setup output
+still run in that worktree, and also refuses when it cannot check a native host
+that exists but does not answer. It checks the default native state and any
+root that `st native` was run with. For a worktree that no longer exists, the
+same action offers to forget its saved layout. Creation and removal stop waiting for setup output
 two seconds after the shell exits, so a hook that leaves a background job
 (such as a dev server) does not block them.
 
@@ -260,9 +270,10 @@ worktree's first native open always runs `fresh_argv`. When a program has
 exited or was lost (for example after a reboot), Option-o → Restart offers the
 recipe's `resume_argv` (continue its conversation), the current `fresh_argv`,
 or the previous command unchanged; the restart keeps the terminal's identity,
-worktree and directory as the next generation. Native never resumes a
-conversation that the tmux workflow started. Panes started later with Option-v
-offer only the unchanged restart. Missing configuration uses the recipes above (with
+worktree and directory as the next generation. The recipe is remembered for
+each program started by an open or by Option-v, even after its pane moves; a
+borrowed pane restarts in the worktree that owns it. Native never resumes a
+conversation that the tmux workflow started. Missing configuration uses the recipes above (with
 `$SHELL`, falling back to `/bin/sh`). Without `tabs`, a new buffer opens agent,
 editor and shell (those that are configured), then other programs by name.
 `tabs` must name distinct configured programs; it affects only a worktree's
@@ -288,8 +299,11 @@ the file in use. `st native config import` converts the resolved legacy shell
 settings (`ST_WINDOWS`, `ST_HARNESS`, `ST_HARNESS_COMMAND`,
 `ST_HARNESS_RESUME_COMMAND`, `ST_SHELL`, `ST_TAB_<name>`) into native TOML and
 prints it; `--write` saves it only when no file exists. Custom command strings
-stay shell strings under `/bin/sh -c`, as the shell config ran them; the legacy
-Neovim theme bridge is not imported.
+stay shell strings run the way tmux mode ran them: a custom harness through
+bash (resuming falls back to a fresh start, as before) and custom tabs through
+`/bin/sh -c`. The editor keeps Supertree's Neovim theme; the paired-agent editor
+bridge is not imported. Unlike tmux mode, a native tab whose program exits
+keeps its final screen for a restart instead of dropping into a shell.
 
 After an explicitly configured prefix, press the usual Meta shortcut without
 Meta (for example Ctrl-x then n for the next tab). Repeat the prefix to send it
