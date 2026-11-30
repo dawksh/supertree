@@ -119,11 +119,18 @@ HELP
     export ST_STATE="$dev_dir/state" ST_CONFIG="$dev_dir/config" ST_CONFDIR="$dev_dir"
     export ST_WORKTREE_ROOT="$dev_dir/worktrees" ST_NATIVE_STATE="$dev_dir/native"
     [ -n "${ST_NATIVE_CONFIG:-}" ] || export ST_NATIVE_CONFIG="$dev_dir/native.toml"
-    if [ ! -e "$ST_NATIVE_CONFIG" ]; then
-      printf 'version = 1\n[programs.shell]\nrole = "shell"\nfresh_argv = ["/bin/bash", "--noprofile", "--norc"]\ncwd = "."\n' > "$ST_NATIVE_CONFIG"
-      printf 'dev: wrote %s (edit it; to import .dev/config instead, delete it and run ./dev native config import --write)\n' "$ST_NATIVE_CONFIG" >&2
-    fi
     unset ST_NEXT_SOCKET ST_NEXT_TMUX_SOCKET TMUX TMUX_PANE ST_WINDOWS ST_HARNESS ST_HARNESS_COMMAND ST_HARNESS_RESUME_COMMAND ST_SHELL ST_RUNTIME
+    # Start from the sandbox's usual agent/Vim/shell layout in .dev/config, so
+    # native opens the same tabs as ./dev. Shell-only is a last resort.
+    if [ ! -e "$ST_NATIVE_CONFIG" ]; then
+      "$dev_root/bin/st" native config import --write >/dev/null 2>&1 || true
+      if [ -e "$ST_NATIVE_CONFIG" ]; then
+        printf 'dev: wrote %s from .dev/config; edit it to change native tabs\n' "$ST_NATIVE_CONFIG" >&2
+      else
+        printf 'version = 1\n[programs.shell]\nrole = "shell"\nfresh_argv = ["/bin/bash", "--noprofile", "--norc"]\ncwd = "."\n' > "$ST_NATIVE_CONFIG"
+        printf 'dev: could not import .dev/config; wrote a shell-only %s\n' "$ST_NATIVE_CONFIG" >&2
+      fi
+    fi
     shift
     exec "$dev_root/bin/st" native "$@";;
 esac

@@ -60,6 +60,9 @@ grep -Fx 'native' "$task_tmp/native-result" >/dev/null
 grep -Fx "ST_WINDOWS='agent vim shell'" "$task_native/.dev/config" >/dev/null
 grep -F 'ST_SHELL=' "$task_native/.dev/config" | grep -F '/.dev/bin/dev-shell' >/dev/null
 [ -x "$task_native/.dev/bin/dev-shell" ]
+# This fake core cannot import, so the shell-only fallback is written; a real
+# import of .dev/config is covered by the Go import tests.
+grep -F '[programs.shell]' "$task_native/.dev/native.toml" >/dev/null
 : > "$ST_DEV_GO_LOG"
 
 # The caller's directory must survive launching a checkout at another path.

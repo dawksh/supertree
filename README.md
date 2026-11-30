@@ -200,11 +200,20 @@ To make bare `st` open native mode, set `ST_RUNTIME=native` in the shell config
 (`~/.config/supertree/config`). Without it, `st` and every other command keep
 their tmux behavior. From a source checkout, `./dev native` runs this checkout
 natively in its own namespace (`.dev/native`, `.dev/native.toml`), separate
-from the tmux sandbox and any installed release.
+from the tmux sandbox and any installed release. Its first run writes
+`.dev/native.toml` by importing `.dev/config`, so it opens the same agent,
+editor and shell tabs as `./dev`. A worktree's tabs are chosen on its first
+open; to start over, run `./dev native daemon stop` and
+`bin/st-next terminal host stop --state .dev/native/native-host --force` (this
+ends the sandbox's native programs), then delete `.dev/native` and
+`.dev/native.toml`.
+
+If a configured program is not installed, the first open still starts the
+other tabs and names the missing one; add it later with Option-v.
 
 | Workspace key | Action |
 |---|---|
-| Option-w | Buffer picker; arrows, Enter, Escape |
+| Option-w | Buffer picker, most recently used first (Enter returns to the previous buffer); arrows, Enter, Escape |
 | Option-1…9 | Ordered tab slots |
 | Option-j/k / Option-Tab | Next/previous buffer / return to last buffer |
 | Option-B / Option-s | Toggle sidebar / focus sidebar; Escape returns to the pane |

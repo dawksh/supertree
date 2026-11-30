@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -243,5 +244,41 @@ func TestAsyncLayoutChangeNeverRedirectsTypingAndExplicitFocusRecovers(t *testin
 	u.dispatch("pane.left")
 	if u.focus != "left" {
 		t.Fatal("explicit focus action could not recover")
+	}
+}
+
+func TestPickerListsRecentFirstAndRemembersItAcrossOpens(t *testing.T) {
+	u := navigationFixture()
+	extra := u.data.Buffers.Buffers[0]
+	extra.Buffer.WorkspaceID = "c"
+	u.data.Buffers.Buffers = append(u.data.Buffers.Buffers, extra)
+	u.workspaces["c"] = workspace.Workspace{ID: "c", RepositoryPath: "/repo", Path: "/repo/third", Label: "third", Branch: "third", State: "available"}
+	u.hostDir = filepath.Join(t.TempDir(), "native-host")
+	u.loadRecent()
+	u.selectBuffer("c")
+	u.selectBuffer("b")
+	u.selectBuffer("a")
+	u.bufferPicker()
+	order := []string{}
+	for _, item := range u.menu.items[:3] {
+		order = append(order, strings.Fields(item.label)[0])
+	}
+	if strings.Join(order, ",") != "second,third,main" || !strings.Contains(u.menu.items[2].label, "(current)") || u.menu.selected != 0 {
+		t.Fatalf("picker order = %v (selected %d)", order, u.menu.selected)
+	}
+	press := uv.Key{Code: uv.KeyEnter}
+	u.key(press)
+	if u.workspace != "b" {
+		t.Fatal("Enter did not switch back to the previous buffer")
+	}
+	reopened := navigationFixture()
+	reopened.data = u.data
+	reopened.workspaces = u.workspaces
+	reopened.hostDir = u.hostDir
+	reopened.workspace = "c"
+	reopened.loadRecent()
+	reopened.bufferPicker()
+	if first := strings.Fields(reopened.menu.items[0].label)[0]; first != "second" {
+		t.Fatalf("recent order lost across opens; first = %s", first)
 	}
 }

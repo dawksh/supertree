@@ -544,7 +544,8 @@ func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
 	if err := os.WriteFile(legacyConfig, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(config, []byte("version=1\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh','-c','printf \"TREE_%s\\\\n\" \"$(basename \"$PWD\")\"; exec sleep 600']\ncwd='.'\n"), 0600); err != nil {
+	// "ghost" is not installed: the other tabs must still open, naming it.
+	if err := os.WriteFile(config, []byte("version=1\ntabs=['shell','ghost']\n[programs.ghost]\nrole='custom'\nfresh_argv=['st-test-not-installed']\ncwd='.'\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh','-c','printf \"TREE_%s\\\\n\" \"$(basename \"$PWD\")\"; exec sleep 600']\ncwd='.'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(base, "native")
@@ -586,6 +587,7 @@ func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "5/5") })
 	send("\r")
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_feat") })
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "not started: ghost") })
 	tree := ""
 	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").CombinedOutput()
 	for _, block := range strings.Split(string(out), "\n\n") {

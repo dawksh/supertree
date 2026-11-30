@@ -250,6 +250,7 @@ type workspaceUI struct {
 	resizeChange                   buffer.Change
 	create                         *createAnswers
 	longTask                       string
+	viewError                      bool
 	detachAnyway                   bool
 }
 
@@ -295,6 +296,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 	u.theme = &theme
 	u.sidebarVisible = config.SidebarVisible()
 	u.sidebarSelection = id
+	u.loadRecent()
 	u.chooseTab(tab)
 	u.claimView()
 	defer func() {
@@ -373,10 +375,12 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 				continue
 			}
 			u.view = v.view
+			// Clear only a view error, not a result such as "Opened ..." that
+			// arrived while the view was being reclaimed after a switch.
 			if v.err != nil {
-				u.message = v.err.Error()
-			} else {
-				u.message = ""
+				u.message, u.viewError = v.err.Error(), true
+			} else if u.viewError {
+				u.message, u.viewError = "", false
 			}
 			u.reconcile()
 			dirty()
@@ -960,9 +964,12 @@ func (u *workspaceUI) resizeKey(k uv.Key) {
 }
 func (u *workspaceUI) bufferPicker() {
 	items := []menuItem{}
-	for _, entry := range u.bufferEntries() {
+	for _, entry := range u.recentEntries() {
 		entry := entry
 		label := entry.Label + "  " + entry.Branch + "  " + entry.State
+		if entry.ID == u.workspace {
+			label += "  (current)"
+		}
 		items = append(items, menuItem{label: label, search: entry.Path + " " + entry.Repo + " " + entry.ID, run: func() { u.selectBuffer(entry.ID) }})
 	}
 	items = append(items, menuItem{label: "New worktree...", action: "buffer.new"})

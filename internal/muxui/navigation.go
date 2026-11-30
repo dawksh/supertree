@@ -2,6 +2,7 @@ package muxui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -89,6 +90,7 @@ func (u *workspaceUI) selectBuffer(id string) {
 		u.history = u.history[len(u.history)-64:]
 	}
 	u.workspace = id
+	u.saveRecent()
 	u.tab, u.focus = "", ""
 	u.sidebarSelection = id
 	u.sidebarFocused = false
@@ -383,5 +385,77 @@ func (u *workspaceUI) reorderTab(delta int) {
 			a.Position = target
 			u.submit("tab.reorder", a, "")
 		}
+	}
+}
+
+// recentEntries orders the picker for switching back: the buffer used just
+// before this one first, then older ones, then never-used buffers in sidebar
+// order, and the current buffer last. The sidebar keeps its stable order.
+func (u *workspaceUI) recentEntries() []bufferEntry {
+	entries := u.bufferEntries()
+	rank := map[string]int{}
+	for i, id := range u.history {
+		rank[id] = len(u.history) - i
+	}
+	position := func(e bufferEntry) int {
+		switch {
+		case e.ID == u.workspace:
+			return 1 << 30
+		case rank[e.ID] > 0:
+			return rank[e.ID]
+		}
+		return 1 << 20
+	}
+	slices.SortStableFunc(entries, func(a, b bufferEntry) int { return position(a) - position(b) })
+	return entries
+}
+
+// The recent order lives beside the host namespace, so it survives detach and
+// reopen. It is only a convenience: a missing or unreadable file starts empty.
+func (u *workspaceUI) recentPath() string {
+	if u.hostDir == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(u.hostDir), "recent-buffers")
+}
+
+func (u *workspaceUI) loadRecent() {
+	path := u.recentPath()
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		for _, id := range strings.Fields(string(data)) {
+			if id != u.workspace && !slices.Contains(u.history, id) && len(u.history) < 64 {
+				u.history = append(u.history, id)
+			}
+		}
+	}
+	u.saveRecent()
+}
+
+func (u *workspaceUI) saveRecent() {
+	path := u.recentPath()
+	if path == "" {
+		return
+	}
+	ids := append(slices.Clone(u.history), u.workspace)
+	// A private temp file per write keeps two clients from mixing their lists.
+	temp, err := os.CreateTemp(filepath.Dir(path), ".recent-buffers-*")
+	if err == nil {
+		_, err = temp.WriteString(strings.Join(ids, "\n") + "\n")
+		if closeErr := temp.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil {
+			err = os.Rename(temp.Name(), path)
+		}
+		if err != nil {
+			os.Remove(temp.Name())
+		}
+	}
+	if err != nil {
+		u.message = "Could not save recent buffers: " + err.Error()
 	}
 }

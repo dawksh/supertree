@@ -133,17 +133,31 @@ func EnsureBuffer(ctx context.Context, socket string, meta rpc.Meta, target work
 	if slices.ContainsFunc(saved.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == target.ID && b.Revision > 0 }) {
 		return nil
 	}
+	// A program that is not installed must not block the others: open what can
+	// start and report the rest, like a tab that fails to launch.
 	open := core.BufferOpen{WorkspaceID: target.ID}
+	skipped := []string{}
 	for _, name := range names {
 		definition, err := config.Resolve(name, target.ID, target.Path)
 		if err != nil {
-			return fmt.Errorf("native program %q: %w", name, err)
+			skipped = append(skipped, name+": "+err.Error())
+			continue
 		}
 		open.Tabs = append(open.Tabs, core.OpenTab{Name: name, Definition: definition})
 	}
+	if len(open.Tabs) == 0 {
+		return fmt.Errorf("no configured program can start: %s", strings.Join(skipped, "; "))
+	}
 	raw, _ = json.Marshal(open)
 	_, err = rpc.Call(ctx, socket, "buffer.open", raw, meta)
-	return err
+	if len(skipped) == 0 || (err != nil && !IsPartialOpen(err)) {
+		return err
+	}
+	message := "not started: " + strings.Join(skipped, "; ")
+	if err != nil {
+		message = err.Error() + "; " + strings.Join(skipped, "; ")
+	}
+	return &command.Error{Code: core.PartialOpen, Message: message + "; start them with Option-v"}
 }
 
 // IsPartialOpen reports a first open that saved only the tabs that started.
