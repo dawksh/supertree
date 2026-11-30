@@ -48,6 +48,7 @@ Overrides:
 
 ```sh
 ST_VERSION=v0.1.0 …     pin a release instead of latest
+ST_CHANNEL=canary …     follow canary releases instead of stable (remembered)
 ST_PREFIX=~/bin …       install st somewhere else
 ST_CONFDIR=~/.tmux …    put the tmux fragment somewhere else
 ST_NO_TMUX_CONF=1 …     do not touch ~/.tmux.conf
@@ -130,6 +131,32 @@ runs. Any `release:minor` or `release:major` on a skipped merge carries forward
 Keep these labels on merged pull requests until their changes are released,
 since the catch-up job reads them again on each run.
 
+#### Stable and canary
+
+Add `release:canary` before merging to publish that commit as a canary: a
+GitHub pre-release with a normal version such as `v0.5.0`. The stable release
+(GitHub's "Latest") does not move. While the newest release is a canary, every
+later merge is also published as a canary, with or without the label.
+
+To make a canary stable, run the Release workflow by hand with its tag:
+
+```sh
+gh workflow run release.yml -f promote=v0.5.0
+```
+
+Promotion marks that exact release as "Latest" without rebuilding it. It
+refuses a tag that is not a published canary on `main`, or that is not newer
+than the current stable release. Once the newest canary is promoted, unlabeled
+merges are stable again; promoting an older canary leaves the newer ones as
+canaries.
+
+Installs follow stable by default. Pick canary with `ST_CHANNEL=canary` on the
+install command, or with `st update --channel canary`. Canary installs the
+newest release of either kind. The choice is saved in
+`~/.config/supertree/channel` (under `ST_CONFDIR`), and `st version` shows it.
+Releases before channels ignore `ST_CHANNEL`, so install the first canary with
+the command above once a channel-aware installer is the stable release.
+
 The release job catches up on any merges that happen while a prior release is
 running. The first automated release includes changes since the last manual
 release.
@@ -137,18 +164,21 @@ release.
 In GitHub repository settings, require pull requests and the `Shell tests
 (ubuntu-latest)` and `Shell tests (macos-latest)` checks for `main`. Disable
 direct pushes and rebase merging to preserve one release per merged pull
-request. Create the optional `release:minor`, `release:major`, and
-`release:skip` labels in the repository. The release workflow uses the
+request. Create the optional `release:minor`, `release:major`,
+`release:skip`, and `release:canary` labels in the repository. The release workflow uses the
 repository's `GITHUB_TOKEN`; no separate release token is needed.
 
 ### Update
 
 ```sh
 st update
+st update --channel canary   # switch to canary releases
+st update --channel stable   # switch back to stable
 ```
 
-`st update` checks GitHub for the latest release and installs it immediately when
-a newer version is available. It verifies the release installer, then uses it to
+`st update` checks GitHub for the latest release on your channel and installs it
+immediately when a newer version is available. Switching from canary to an
+older stable release installs it anyway and says it is a downgrade. It verifies the release installer, then uses it to
 refresh the command, modules, and tmux bindings together while keeping your
 chosen harness and window layout. Release assets are checked before the current
 executable is replaced. The update reports its network steps immediately and
@@ -200,7 +230,7 @@ st rm feat-otp         # done with it: session, worktree and branch go away
 | `st status [tree]` | Check one agent: `running`, `input`, `done`, or `closed`. Omit the tree name inside its tmux session. |
 | `st rm <branch>` | Destructive: kills the session, removes the worktree, deletes the branch if merged. |
 | `st remove all [--force]` | List and remove Git checkouts under `ST_WORKTREE_ROOT`, including standalone repositories. Asks before removal. |
-| `st update` | Check for the latest release and install it automatically when available. |
+| `st update [--channel stable\|canary]` | Check for the latest release on your channel (stable by default) and install it automatically when available. `--channel` switches channels and remembers the choice. |
 | `st uninstall` | Remove the installed command, Supertree config, tmux source line, and state. |
 | `st doctor` | Check dependencies, fzf (0.45+) and tmux (3.3+) versions, config syntax, generated bindings, and live tmux keys. Each problem comes with a `fix` line; in a terminal it ends with a problem count. |
 | `st config` | Change the agent, the windows and their order, the waiting count on the status line, desktop notices, and the sidebar from an fzf screen. Writes the config file; open trees pick up agent and window changes when reopened. Piped, it prints the current settings. |

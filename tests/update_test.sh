@@ -29,6 +29,9 @@ case $url in
     [ "${ST_TEST_CURL_TIMEOUT:-0}" != 1 ] || exit 28
     printf '%s/releases/tag/%s' "${ST_RELEASE_ROOT:?}" "${ST_TEST_LATEST:?}"
     ;;
+  */releases\?per_page=*)
+    printf '%s' "${ST_TEST_RELEASES:?}"
+    ;;
   */releases/download/*/st.tar.gz)
     cp "${ST_TEST_ASSET:?}" "$out"
     ;;
@@ -208,5 +211,28 @@ if HOME="$TMP/home" PATH="$TMP/fakebin:$PATH" \
   exit 1
 fi
 [ "$(cksum "$installed")" = "$before" ]
+
+# Channels: canary follows the newest release of either kind; switching back
+# to an older stable release says it is a downgrade.
+run_st() { HOME="$TMP/home" PATH="$TMP/fakebin:$PATH" "$installed" "$@"; }
+export ST_RELEASE_API=https://example.invalid/api
+export ST_TEST_RELEASES='[{"tag_name": "v1.1.0", "prerelease": false}, {"tag_name": "v1.2.0", "prerelease": true}]'
+[ "$(run_st version)" = 'st v1.0.0 (stable)' ] || fail "version did not show the stable channel: $(run_st version)"
+output=$(run_st update --channel canary 2>&1) || fail "switching to canary failed: $output"
+grep -q 'st: updated v1.0.0 -> v1.2.0' <<<"$output" || fail "canary update did not install the newest release: $output"
+[ "$(cat "$TMP/config/channel")" = canary ] || fail 'update did not save the canary channel'
+[ "$(run_st version)" = 'st v1.2.0 (canary)' ] || fail "version did not show the canary channel: $(run_st version)"
+output=$(run_st update 2>&1) || fail "canary recheck failed: $output"
+grep -q '^st: v1.2.0 is already the latest canary version$' <<<"$output" || fail "update forgot the canary channel: $output"
+output=$(run_st update --channel stable 2>&1) || fail "switching to stable failed: $output"
+grep -q 'v1.1.0 on the stable channel is older than the installed v1.2.0' <<<"$output" ||
+  fail "downgrade was not explained: $output"
+[ "$(run_st version)" = 'st v1.1.0 (stable)' ] || fail "switching to stable did not install it: $(run_st version)"
+export ST_TEST_RELEASES='[{"tag_name": "v1.1.0"}]'
+output=$(run_st update --channel canary 2>&1) || fail "switching channel at the same version failed: $output"
+grep -q 'switched to the canary channel; v1.1.0 is already its latest version' <<<"$output" ||
+  fail "same-version switch was not explained: $output"
+if output=$(run_st update --channel nightly 2>&1); then fail 'update accepted an unknown channel'; fi
+grep -q 'unknown release channel: nightly' <<<"$output" || fail "unknown channel was not explained: $output"
 
 printf 'update tests passed\n'

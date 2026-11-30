@@ -4,6 +4,8 @@
 #
 # env overrides:
 #   ST_VERSION=v0.1.0   install a specific release instead of latest
+#   ST_CHANNEL=canary   follow canary (newest pre-release) instead of stable;
+#                       remembered in $ST_CONFDIR/channel for st update
 #   ST_PREFIX=~/bin     where the st binary goes        (default ~/.local/bin)
 #   ST_CONFDIR=~/.conf  where the tmux fragment goes    (default ~/.config/supertree)
 #   ST_NO_TMUX_CONF=1   skip touching ~/.tmux.conf
@@ -22,6 +24,14 @@ PREFIX=${ST_PREFIX:-$HOME/.local/bin}
 CONFDIR=${ST_CONFDIR:-$HOME/.config/supertree}
 TMUX_CONF=${TMUX_CONF:-$HOME/.tmux.conf}
 CONFIG="$CONFDIR/config"
+CHANNEL=${ST_CHANNEL:-}
+[ -n "$CHANNEL" ] || [ ! -f "$CONFDIR/channel" ] || CHANNEL=$(sed -n '1p' "$CONFDIR/channel")
+CHANNEL=${CHANNEL:-stable}
+case $CHANNEL in
+  stable|canary) ;;
+  *) printf 'st: unknown release channel: %s (use stable or canary)\n' "$CHANNEL" >&2; exit 1;;
+esac
+RELEASE_API=${ST_RELEASE_API:-https://api.github.com/repos/$REPO}
 HARNESS_OVERRIDE=${ST_HARNESS:-}
 WINDOWS_OVERRIDE_SET=${ST_WINDOWS+x}
 WINDOWS_OVERRIDE=${ST_WINDOWS:-}
@@ -36,6 +46,19 @@ command -v tar >/dev/null 2>&1 || { printf 'st: tar is required\n' >&2; exit 1; 
 command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
   { printf 'st: sha256sum or shasum is required\n' >&2; exit 1; }
 
+# Canary follows the newest release of either kind; GitHub hides drafts from this list.
+# https://docs.github.com/en/rest/releases/releases#list-releases
+if [ "$VERSION" = latest ] && [ "$CHANNEL" = canary ]; then
+  printf 'st: checking for the latest canary release...\n'
+  releases=$(curl -fsS --connect-timeout 10 --max-time 30 -H 'Accept: application/vnd.github+json' \
+    "$RELEASE_API/releases?per_page=30") || {
+    printf 'st: could not list releases\n' >&2
+    exit 1
+  }
+  VERSION=$(printf '%s\n' "$releases" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/' |
+    sed -n 's/^v\([0-9][0-9]*\)\.\([0-9][0-9]*\)\.\([0-9][0-9]*\)$/\1 \2 \3 &/p' |
+    sort -n -k1,1 -k2,2 -k3,3 | tail -1 | awk '{ print $4 }')
+fi
 if [ "$VERSION" = latest ]; then
   printf 'st: checking for the latest release...\n'
   latest_url=$(curl -fsS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{redirect_url}' "$RELEASE_ROOT/releases/latest") || {
@@ -624,6 +647,7 @@ if [ -n "$previous_version" ] && [ "$previous_version" != "$VERSION" ] &&
 fi
 # Keep custom install paths for st uninstall.
 printf '%s\n%s\n' "$CONFDIR" "$TMUX_CONF" > "$PREFIX/st.install"
+printf '%s\n' "$CHANNEL" > "$CONFDIR/channel"
 row "command" "${GRN}✔${R}" "$PREFIX/st"
 
 if [ "${ST_REPAIR:-0}" = 1 ] && [ "$CONFIG_BROKEN" = 0 ]; then
