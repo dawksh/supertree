@@ -188,9 +188,6 @@ func (u *workspaceUI) tabLabel(tab buffer.Tab) string {
 	return tab.Name
 }
 func (u *workspaceUI) headerRows() int {
-	if u.height >= 12 {
-		return 3
-	}
 	if u.height >= 6 {
 		return 2
 	}
@@ -224,18 +221,12 @@ func (u *workspaceUI) locationLabel(location buffer.Location) string {
 	}
 	return label
 }
-func (u *workspaceUI) terminalCount() int { return len(u.data.Host.Terminals) }
-
 func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 	area := u.contentArea()
 	for y := 0; y < u.headerRows(); y++ {
 		u.chrome(screen, 0, y, u.width, "", "surface")
 	}
 	if u.headerRows() > 1 {
-		u.chromeRow(screen, buffer.Rect{Y: 0, Width: u.width}, " ✳ supertree", u.keyHint("help")+" keys  "+u.keyHint("detach")+" detach ", "surface")
-		u.chrome(screen, 0, 0, min(15, u.width), " ✳ supertree", "brand")
-	}
-	if u.headerRows() > 2 {
 		location := " " + u.workspaceLabel(u.workspace)
 		if w, ok := u.workspaces[u.workspace]; ok {
 			repo := filepath.Base(w.RepositoryPath)
@@ -245,11 +236,7 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 			}
 			location = " " + repo + " / " + branch
 		}
-		mode := "native"
-		if u.readOnly {
-			mode = "read only"
-		}
-		u.chromeRow(screen, buffer.Rect{X: area.X, Y: 1, Width: area.Width}, location, mode+" ", "surface")
+		u.chromeRow(screen, buffer.Rect{X: area.X, Y: 0, Width: area.Width}, location, "", "surface")
 	}
 	u.paintTabs(screen, area)
 	u.paintSidebar(screen)
@@ -351,26 +338,10 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	if u.sidebarFocused {
 		title = "[Buffers]"
 	}
-	startY := 0
-	if u.headerRows() > 1 {
-		u.chrome(screen, 0, 0, width, " ✳ supertree", "brand")
-		startY = 1
-	}
-	u.chromeRow(screen, buffer.Rect{Y: startY, Width: width}, " "+title, fmt.Sprint(len(u.bufferEntries()))+" ", "surface")
-	startY++
-	if u.headerRows() > 2 {
-		u.chrome(screen, 0, startY, width, " "+u.keyHint("buffer.pick")+" switch buffers", "surface")
-		startY++
-	}
+	u.chrome(screen, 0, 0, width, " "+title, "surface")
+	startY := 1
 	rows := u.sidebarRows()
-	footer := 0
-	if u.height >= 18 {
-		footer = 3
-	}
-	if u.height >= 32 && len(rows)+startY+8 < u.height {
-		footer = 8
-	}
-	room := max(0, u.height-1-footer-startY)
+	room := max(0, u.height-1-startY)
 	selected := u.workspace
 	if u.sidebarFocused {
 		selected = u.sidebarSelection
@@ -400,16 +371,6 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	}
 	if start+room < len(rows) && room > 0 {
 		u.chrome(screen, width-2, startY+room-1, 1, "↓", "surface")
-	}
-	bottom := u.height - 1 - footer
-	if footer == 8 {
-		for i, line := range []string{"    ╭┬╮", "    ╰┼╯", "     │", " room to branch."} {
-			u.chrome(screen, 0, bottom+i, width, line, "surface")
-		}
-	}
-	if footer > 0 {
-		u.chrome(screen, 0, u.height-3, width, fmt.Sprintf(" %d terminals · native", u.terminalCount()), "surface")
-		u.chrome(screen, 0, u.height-2, width, " "+u.keyHint("sidebar.toggle")+" hide sidebar", "surface")
 	}
 	if u.width >= 72 {
 		for y := 0; y < u.height-1; y++ {
@@ -456,12 +417,15 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 	for _, b := range u.data.Buffers.Buffers {
 		for _, loan := range b.Buffer.Loans {
 			if loan.TerminalID == place.TerminalID && !place.Placeholder {
-				origin = " ← " + u.workspaceLabel(loan.Source.WorkspaceID) + " · " + u.keyHint("pane.return") + " return"
+				origin = " ← " + u.workspaceLabel(loan.Source.WorkspaceID)
 			}
 		}
 	}
 	state := info.State
-	if state == "" {
+	if state == "running" {
+		state = ""
+	}
+	if info.State == "" {
 		state = "not started"
 	}
 	if state == "exited" {
@@ -480,7 +444,7 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 	if place.PaneID == u.focus {
 		marker = "▸ "
 	}
-	return marker + name + origin, state + " "
+	return marker + name + origin, state
 }
 func (u *workspaceUI) paintPaneHeader(screen uv.Screen, place buffer.Placement) {
 	if paneContentRect(place.Rect) == place.Rect {

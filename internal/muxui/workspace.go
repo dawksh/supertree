@@ -1001,13 +1001,28 @@ func (u *workspaceUI) resizeKey(k uv.Key) {
 }
 func (u *workspaceUI) bufferPicker() {
 	items := []menuItem{}
+	repos := map[string]bool{}
+	for _, entry := range u.bufferEntries() {
+		repos[entry.Repo] = true
+	}
 	for _, entry := range u.recentEntries() {
 		entry := entry
 		label := entry.Label
 		if entry.ID == u.workspace {
 			label += "  (current)"
 		}
-		items = append(items, menuItem{label: label, meta: entry.State, detail: entry.Path, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.selectBuffer(entry.ID) }})
+		state := entry.State
+		if state == "available" {
+			state = ""
+		}
+		if len(repos) > 1 {
+			repo := filepath.Base(entry.Repo)
+			if repo == "." || repo == "" {
+				repo = "Repository"
+			}
+			state = strings.TrimSuffix(repo+" · "+state, " · ")
+		}
+		items = append(items, menuItem{label: label, meta: state, detail: entry.Path, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.selectBuffer(entry.ID) }})
 	}
 	items = append(items, menuItem{label: "New worktree...", action: "buffer.new"})
 	u.menu = &picker{title: "Switch buffer", items: items}
@@ -1087,7 +1102,7 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 						state = info.State
 					}
 				}
-				availability := "available"
+				availability := ""
 				if slices.Contains(u.data.Writers, node.TerminalID) {
 					availability = "writer active"
 				}
@@ -1096,7 +1111,7 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 					verb = "Merge "
 				}
 				owner := wid
-				search := wid + " " + node.TerminalID + " " + u.programLabel(node.TerminalID)
+				search := wid + " " + node.TerminalID + " " + tab.Name + " " + u.programLabel(node.TerminalID)
 				if w, ok := u.workspaces[wid]; ok {
 					owner = w.Label
 					if w.Branch != "" {
@@ -1104,8 +1119,16 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 					}
 					search += " " + w.Path + " " + w.RepositoryPath + " " + w.Branch
 				}
-				label := verb + tab.Name + " " + u.programLabel(node.TerminalID) + " from " + owner + " / " + state + " / " + availability
-				items = append(items, menuItem{label: label, search: search, run: func() {
+				name := u.programLabel(node.TerminalID)
+				if name == "" {
+					name = tab.Name
+				}
+				if state == "running" {
+					state = ""
+				}
+				meta := strings.Trim(strings.Join([]string{state, availability}, " · "), " ·")
+				label := verb + name + " · " + owner
+				items = append(items, menuItem{label: label, meta: meta, detail: u.locationLabel(source), search: search, run: func() {
 					a := u.args()
 					a.Source = source
 					a.Destination = buffer.Location{WorkspaceID: u.workspace, TabID: u.tab, PaneID: "pane_" + a.RequestID}
@@ -1120,12 +1143,12 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 			}
 		}
 	}
-	title := "Split - start new, merge or borrow; type to filter"
+	title := "Start, merge or borrow"
 	if crossOnly {
-		title = "Borrow from another buffer - type to filter"
+		title = "Borrow from another buffer"
 	}
 	if mergeOnly {
-		title = "Merge an existing local tab - type to filter"
+		title = "Merge an existing local tab"
 	}
 	u.menu = &picker{title: title, items: items}
 }
@@ -1193,7 +1216,7 @@ func (u *workspaceUI) paneMenu() {
 			items[i].label += " (read only)"
 		}
 	}
-	u.menu = &picker{title: "Pane actions | ↑/↓ Enter | Esc", items: items}
+	u.menu = &picker{title: "Pane actions", items: items}
 }
 func (u *workspaceUI) confirmStop(force bool) {
 	p := u.panes[u.focus]
@@ -1331,37 +1354,37 @@ func (u *workspaceUI) paint() error {
 		}
 	}
 	if len(u.geometry.Panes) == 0 {
-		title, detail := "A little room to branch.", u.keyHint("pane.split")+" start a program · "+u.keyHint("pane.actions")+" restore a hidden pane"
+		title, detail := "Empty tab", u.keyHint("pane.split")+" start · "+u.keyHint("pane.actions")+" restore"
 		if u.readOnly {
 			title = "No panes in this tab · read only"
 			detail = u.keyHint("buffer.pick") + " switch buffers · " + u.keyHint("detach") + " detach"
 		}
 		u.paintEmptyPane(screen, u.contentArea(), title, detail)
 	}
-	footer := fmt.Sprintf("%s actions | %s buffers | %s sidebar | %s detach", u.keyHint("help"), u.keyHint("buffer.pick"), u.keyHint("sidebar.focus"), u.keyHint("detach"))
-	if len(u.geometry.Panes) > 1 {
-		for i, pane := range u.geometry.Panes {
-			if pane.PaneID == u.focus {
-				footer = fmt.Sprintf("Pane %d/%d | %s", i+1, len(u.geometry.Panes), footer)
-			}
-		}
+	footer := ""
+	if u.zoom {
+		footer = "Zoomed"
+	}
+	if u.geometry.Narrow {
+		footer = "Narrow · one pane visible"
 	}
 	if u.sidebarFocused {
-		footer = "Sidebar: arrows select, Enter opens, Escape returns"
+		footer = "↑/↓ select · Enter open · Esc back"
 	}
 	if u.prefixPending {
 		footer = "Prefix active; repeat to pass through; Escape cancels"
 	}
-	if u.readOnly {
-		footer = "READ ONLY | " + footer
-	}
-	if u.geometry.Narrow {
-		footer = "Narrow: focused pane | " + footer
-	}
 	if u.message != "" {
 		footer = u.message
 	}
-	u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, fmt.Sprintf("%d terminals ", u.terminalCount()), "surface")
+	if u.readOnly {
+		footer = strings.TrimSuffix("READ ONLY · "+footer, " · ")
+	}
+	hint := u.keyHint("help") + " help "
+	if u.menu != nil {
+		hint = ""
+	}
+	u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, hint, "surface")
 	if u.sidebarFocused {
 		_ = screen.HideCursor()
 	}

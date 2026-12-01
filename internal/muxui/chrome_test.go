@@ -234,7 +234,7 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 	}
 }
 
-func TestWorkspaceKeepsDecorationsNeutralAndFocusDistinct(t *testing.T) {
+func TestWorkspaceKeepsRepositoryNeutralAndFocusDistinct(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm-256color")
 	for _, name := range []string{"dark", "light"} {
@@ -243,15 +243,84 @@ func TestWorkspaceKeepsDecorationsNeutralAndFocusDistinct(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := u.theme.Workspace
-		if !sameColor(screen.CellAt(1, 3).Style.Fg, chromeColor(p.Text)) {
+		if !sameColor(screen.CellAt(1, 1).Style.Fg, chromeColor(p.Text)) {
 			t.Errorf("%s: repository heading used a competing accent", name)
-		}
-		if !sameColor(screen.CellAt(4, 31).Style.Fg, chromeColor(p.Muted)) {
-			t.Errorf("%s: decorative tree used a status colour", name)
 		}
 		if !sameColor(screen.CellAt(u.sidebarWidth()+2, u.tabRow()).Style.Fg, chromeColor(p.Accent)) {
 			t.Errorf("%s: active tab lost the workspace focus accent", name)
 		}
+	}
+}
+
+func TestQuietWorkspaceKeepsHelpAndExceptionalStates(t *testing.T) {
+	u, screen := visualFixture(t, 140, 40, "ansi")
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	text := func() string {
+		var lines []string
+		for y := 0; y < u.height; y++ {
+			lines = append(lines, screenLine(screen, y))
+		}
+		return strings.Join(lines, "\n")
+	}
+	for _, extra := range []string{"terminals", "switch buffers", "hide sidebar", "room to branch.", u.keyHint("detach")} {
+		if strings.Contains(text(), extra) {
+			t.Errorf("idle workspace repeats unnecessary text: %q", extra)
+		}
+	}
+	for _, place := range u.geometry.Panes {
+		if strings.Contains(screenLine(screen, place.Rect.Y), "running") {
+			t.Fatal("pane header repeats its healthy running state")
+		}
+	}
+	if strings.Count(text(), u.keyHint("help")) != 1 {
+		t.Fatal("workspace must retain one route to keyboard help")
+	}
+	u.readOnly = true
+	u.message = "Control unavailable"
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if footer := screenLine(screen, u.height-1); !strings.Contains(footer, "READ ONLY") || !strings.Contains(footer, u.message) {
+		t.Fatal("quiet footer hid read-only state or an error")
+	}
+	p := u.panes[u.focus]
+	p.snapshot.Info.State = "exited"
+	code := 1
+	p.snapshot.Info.ExitCode = &code
+	u.readOnly = false
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text(), "exited 1") || !strings.Contains(text(), u.keyHint("pane.actions")+" restart") {
+		t.Fatal("exited program lost its outcome or restart hint")
+	}
+}
+
+func TestQuietPickerKeepsOneHintAndFullDetailsOnTab(t *testing.T) {
+	u, screen := visualFixture(t, 120, 32, "ansi")
+	u.bufferPicker()
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for y := 0; y < u.height; y++ {
+		text.WriteString(screenLine(screen, y))
+	}
+	if strings.Count(text.String(), "Enter") != 1 || strings.Contains(text.String(), "choices") || strings.Contains(text.String(), "/projects/trees/") {
+		t.Fatal("picker repeats instructions, counts or path details")
+	}
+	u.pickerKey(uv.Key{Code: uv.KeyTab})
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	text.Reset()
+	for y := 0; y < u.height; y++ {
+		text.WriteString(screenLine(screen, y))
+	}
+	if !strings.Contains(text.String(), "/projects/trees/") {
+		t.Fatal("full worktree path is no longer keyboard reachable")
 	}
 }
 

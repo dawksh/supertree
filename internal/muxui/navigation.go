@@ -395,7 +395,7 @@ func (u *workspaceUI) restorePicker() {
 			}})
 		}
 	}
-	u.menu = &picker{title: "Restore hidden program - arrows, Enter, Esc", items: items}
+	u.menu = &picker{title: "Restore hidden program", items: items}
 }
 func (u *workspaceUI) reorderTab(delta int) {
 	if saved := u.saved(); saved != nil {

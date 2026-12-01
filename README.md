@@ -358,11 +358,15 @@ for new starts while existing programs remain usable. Placement
 history retains 128 request outcomes; hiding a pane does not free a terminal or
 history slot.
 
-The native workbench uses distinct canvas, sidebar, selected-row and popup
-surfaces, with a worktree breadcrumb, numbered tabs and compact pane headers.
+The native workbench uses a two-row header with a worktree breadcrumb and
+numbered tabs. The sidebar lists repositories and worktrees; the footer keeps
+one help hint, with navigation instructions shown only while navigating.
+Terminal counts, branding, decorative text and repeated shortcut lists stay out
+of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
-sidebar lists each worktree on one row. Pane headers show the program, actual
-process state and loan origin; they reserve their own row outside the PTY screen.
+sidebar lists each worktree on one row. Pane headers show the program and loan
+origin, with process state shown when it needs attention; they reserve their own
+row outside the PTY screen.
 Programs that exit on their own keep their final output. Option-x confirms a
 stop and removes the pane after its jobs exit; if graceful stop fails, the pane
 stays and force close is a separate confirmation in Option-o. A merged or
@@ -374,8 +378,10 @@ On short terminals the header collapses; below 72 columns the sidebar stays
 out of the content until you focus it with Option-s. Empty tabs offer the keys
 to start or restore a program.
 
-Pickers share a framed layout with the query, highlighted choice, metadata and
-keyboard hints. Tab opens the complete selected label/path/action details;
+Pickers share a compact framed layout with the query, choices and one hint line.
+Routine availability labels and choice counts are omitted; multiple repositories
+remain distinguishable and unavailable choices keep their reason. Tab opens the
+complete selected label/path/action details;
 arrows or Page Up/Down scroll, and Tab/Escape returns to the same query and
 selection. Enter never executes an action while inspecting details. Ctrl-G
 cancels the picker. Long queries keep the insertion end visible. The action

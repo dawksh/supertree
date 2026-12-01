@@ -26,56 +26,59 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 		return
 	}
 	width := min(90, u.width-4)
-	height := min(max(1, len(visible))+8, u.height-2)
+	detail := ""
+	if len(visible) > 0 && p.selected < len(visible) {
+		detail = p.items[visible[p.selected]].disabled
+	}
+	rows := max(1, len(visible)) + 5
+	if detail != "" {
+		rows++
+	}
+	height := min(rows, u.height-2)
+	showDetail := detail != "" && height >= 7
 	x, y := (u.width-width)/2, max(0, (u.height-height)/2)
 	r := buffer.Rect{X: x, Y: y, Width: width, Height: height}
 	fillChrome(screen, r, u.style("overlay"))
 	u.paintBox(screen, r)
 	inner := buffer.Rect{X: x + 2, Y: y + 1, Width: width - 4}
-	meta := fmt.Sprintf("%d choices", len(visible))
-	if p.free != nil {
-		meta = "type an answer"
-	}
-	u.chromeRow(screen, inner, p.title, meta, "overlay")
+	u.chrome(screen, inner.X, inner.Y, inner.Width, p.title, "overlay")
 	u.paintPickerQuery(screen, inner.X, y+2, inner.Width)
-	u.chrome(screen, x+1, y+3, width-2, strings.Repeat("─", width-2), "overlay-border")
-	room := max(1, height-7)
+	room := max(1, height-5)
+	if showDetail {
+		room--
+	}
 	start := max(0, p.selected-room+1)
 	for i := start; i < len(visible) && i-start < room; i++ {
 		item := p.items[visible[i]]
 		prefix, kind := pickerRowStyle(item, i == p.selected)
-		u.chromeRow(screen, buffer.Rect{X: x + 1, Y: y + 4 + i - start, Width: width - 2}, prefix+item.label, item.meta+" ", kind)
+		u.chromeRow(screen, buffer.Rect{X: x + 1, Y: y + 3 + i - start, Width: width - 2}, prefix+item.label, item.meta+" ", kind)
 	}
-	detail := "Type to filter · ↑/↓ select · Enter opens · Esc cancels"
-	if len(visible) == 0 {
-		detail = "No matches · Backspace edits · Esc cancels"
-		if p.free != nil {
-			detail = "Enter uses your answer · Esc goes back"
-		}
-	}
-	if len(visible) > 0 && p.selected < len(visible) {
-		item := p.items[visible[p.selected]]
-		if item.disabled != "" {
-			detail = item.disabled
-		} else if item.detail != "" {
-			detail = item.detail
-		} else if ansi.StringWidth(u.ownedText(item.label)) > width-4 {
-			detail = item.label
-		}
+	if len(visible) == 0 && p.free == nil {
+		u.chrome(screen, inner.X, y+3, inner.Width, "No matches", "raised")
 	}
 	if start > 0 {
-		u.chrome(screen, x+width-3, y+4, 1, "↑", "overlay")
+		u.chrome(screen, x+width-3, y+3, 1, "↑", "overlay")
 	}
 	if start+room < len(visible) {
-		u.chrome(screen, x+width-3, y+3+room, 1, "↓", "overlay")
+		u.chrome(screen, x+width-3, y+2+room, 1, "↓", "overlay")
 	}
-	u.chrome(screen, inner.X, y+height-3, inner.Width, detail, "raised")
-	hint := "↑/↓ move  Enter choose  Tab details  Esc back  C-g cancel"
+	if showDetail {
+		u.chrome(screen, inner.X, y+height-3, inner.Width, detail, "raised")
+	}
+	hint := "↑/↓ select · Enter choose · Tab info · Esc back"
 	if p.free != nil {
-		hint = "Enter continue · Tab details · Esc back · C-g cancel"
+		hint = "Enter continue · Tab info · Esc back"
 	}
 	if inner.Width < 45 {
-		hint = "Tab details · Esc back"
+		hint = "Enter · Tab info · Esc back"
+	}
+	if inner.Width < 28 {
+		hint = "Tab info · Esc"
+	}
+	if p.back == nil {
+		hint = strings.Replace(hint, "Esc back", "Esc cancel", 1)
+	} else if inner.Width >= 60 {
+		hint += " · C-g cancel"
 	}
 	u.chrome(screen, inner.X, y+height-2, inner.Width, hint, "raised")
 
