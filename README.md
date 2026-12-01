@@ -313,7 +313,7 @@ the same versioned file:
 [keyboard]
 prefix = "ctrl+x"  # Optional; no prefix is enabled by default.
 [theme]
-name = "dark"      # dark, light, ansi or plain; unset follows ST_THEME
+name = "ansi"      # Follow your terminal palette; dark, light or plain override it.
 [sidebar]
 visible = true
 width = 27         # 16-60 columns
@@ -382,7 +382,11 @@ cancels the picker. Long queries keep the insertion end visible. The action
 palette shows human-readable names and effective bindings; stable action IDs
 remain searchable and appear in details.
 
-Dark and light themes supply workspace chrome surfaces. Program cells retain
+Native mode follows your terminal's palette by default: foreground, background,
+and ANSI focus/status colours come from your terminal profile. An explicit
+`theme.name` takes precedence over `ST_THEME`; with neither set, it uses `ansi`.
+Optional dark and light themes use neutral workspace surfaces and one muted cyan
+focus accent; repository headings and decorative marks stay neutral. Program cells retain
 both their explicit colours and terminal-default inheritance. ANSI/plain modes
 leave chrome backgrounds to the terminal; plain/`NO_COLOR` removes owned chrome colours
 and retains text markers and inverse selection. The terminal application still

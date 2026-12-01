@@ -120,6 +120,29 @@ func TestEffectiveShowsSourceAndDefaults(t *testing.T) {
 	}
 }
 
+func TestNativeThemeDefaultsToTerminalAndPreservesOverrides(t *testing.T) {
+	t.Setenv("ST_THEME", "")
+	c, err := Decode(strings.NewReader("version=1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ThemeName(); got != "ansi" {
+		t.Fatalf("native default must use the terminal palette, got %q", got)
+	}
+	effective, err := c.Effective()
+	if err != nil || !strings.Contains(effective, `name = "ansi"`) {
+		t.Fatalf("effective config must expose the terminal default: %v\n%s", err, effective)
+	}
+	t.Setenv("ST_THEME", "light")
+	if got := c.ThemeName(); got != "light" {
+		t.Fatalf("environment override lost: %q", got)
+	}
+	c.Theme.Name = "dark"
+	if got := c.ThemeName(); got != "dark" {
+		t.Fatalf("explicit native theme must take precedence: %q", got)
+	}
+}
+
 func TestFromLegacyKeepsOrderAndShellStrings(t *testing.T) {
 	text, err := FromLegacy(map[string]string{"ST_WINDOWS": "shell agent logs", "ST_HARNESS": "custom", "ST_HARNESS_COMMAND": "my-agent --flag 'a b'", "ST_HARNESS_RESUME_COMMAND": "my-agent --resume", "ST_SHELL": "/bin/zsh", "ST_TAB_logs": "tail -f log | grep x"})
 	if err != nil {

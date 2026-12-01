@@ -213,12 +213,16 @@ func (c Config) TabOrder() []string {
 	return order
 }
 
-// ThemeName applies the configured theme, else the legacy ST_THEME setting.
+// ThemeName applies the configured theme, then ST_THEME, else the terminal's
+// own palette. Native defaults never change the legacy shell's theme.
 func (c Config) ThemeName() string {
 	if c.Theme.Name != "" {
 		return c.Theme.Name
 	}
-	return os.Getenv("ST_THEME")
+	if name := os.Getenv("ST_THEME"); name != "" {
+		return name
+	}
+	return "ansi"
 }
 
 func (c Config) SidebarVisible() bool { return c.Sidebar.Visible == nil || *c.Sidebar.Visible }
@@ -282,7 +286,7 @@ func (c Config) Effective() (string, error) {
 	shown.Tabs = c.TabOrder()
 	if shown.Theme.Name == "" {
 		shown.Theme.Name = c.ThemeName()
-		fmt.Fprintf(&b, "# theme.name follows ST_THEME when unset\n")
+		fmt.Fprintf(&b, "# theme.name follows ST_THEME when set, otherwise the terminal palette (ansi)\n")
 	}
 	if err := toml.NewEncoder(&b).Encode(shown); err != nil {
 		return "", err
