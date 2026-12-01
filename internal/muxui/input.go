@@ -6,6 +6,7 @@ import (
 )
 
 var errPasteLimit = errors.New("paste exceeds 64 KiB; it was discarded before terminal input")
+var errEscapeLimit = errors.New("terminal input control exceeds 4 KiB; it was discarded")
 
 // Ultraviolet assembles a paste before emitting its event. Bound that assembly
 // before its decoder, including delimiters split across reads. Oversized pastes
@@ -15,6 +16,9 @@ type pasteReader struct {
 	r                 io.Reader
 	start, end, count int
 	paste, discard    bool
+	control           byte // 1: ESC, 2: CSI, 3: string, 4: string ESC.
+	controlCount      int
+	controlDiscard    bool
 }
 
 func (r *pasteReader) Read(b []byte) (int, error) {
@@ -25,6 +29,10 @@ func (r *pasteReader) Read(b []byte) (int, error) {
 		discardChunk := r.discard
 		for _, c := range b[:n] {
 			if !r.paste {
+				if r.controlByte(c) {
+					return 0, errEscapeLimit
+				}
+				discardChunk = discardChunk || r.controlDiscard
 				if c == start[r.start] {
 					r.start++
 				} else if c == start[0] {
@@ -61,6 +69,9 @@ func (r *pasteReader) Read(b []byte) (int, error) {
 			}
 		}
 		if err != nil {
+			if r.controlDiscard {
+				return 0, errEscapeLimit
+			}
 			if r.discard {
 				return 0, errPasteLimit
 			}
@@ -70,4 +81,52 @@ func (r *pasteReader) Read(b []byte) (int, error) {
 			return n, nil
 		}
 	}
+}
+
+// Bound the outer decoder's incomplete control buffer as well as its paste
+// assembly. Drain an oversized string/CSI to its terminator before restoring
+// the terminal, so its tail cannot become ordinary child/shell input.
+func (r *pasteReader) controlByte(c byte) bool {
+	if r.control == 0 {
+		if c == 0x1b {
+			r.control, r.controlCount = 1, 1
+		}
+		return false
+	}
+	r.controlCount++
+	if r.controlCount > 4096 {
+		r.controlDiscard = true
+	}
+	ended := c == 0x18 || c == 0x1a // CAN/SUB
+	switch r.control {
+	case 1:
+		switch c {
+		case '[':
+			r.control = 2
+		case ']', 'P', '_', '^', 'X':
+			r.control = 3
+		default:
+			ended = true
+		}
+	case 2:
+		ended = ended || c >= 0x40 && c <= 0x7e
+		if c == 0x1b {
+			r.control = 1
+		}
+	case 3:
+		ended = ended || c == 7
+		if c == 0x1b {
+			r.control = 4
+		}
+	case 4:
+		ended = ended || c == '\\' || c == 7
+		if c != 0x1b {
+			r.control = 3
+		}
+	}
+	if ended {
+		r.control = 0
+		return r.controlDiscard
+	}
+	return false
 }

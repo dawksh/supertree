@@ -12,7 +12,7 @@ import (
 // Older hosts use the same frozen hello schema. Unknown operations must be
 // rejected on the client before sending them to a host's strict decoder.
 func TestLoadedHostCapabilityNegotiationNeverDispatchesUnsupportedEffects(t *testing.T) {
-	for _, operation := range []string{"drain", "resume", "diagnostics", "retire", "activity", "placement", "ensure", "takeover", "writer"} {
+	for _, operation := range []string{"history", "drain", "resume", "diagnostics", "retire", "activity", "placement", "ensure", "takeover", "writer"} {
 		t.Run(operation, func(t *testing.T) {
 			dir := privateTestDir(t)
 			canonical, _ := privateDir(dir, false)
@@ -100,6 +100,60 @@ func TestStartHostPreservesIncompatibleLoadedNamespace(t *testing.T) {
 	}
 	if running, err := Running(dir); err != nil || !running {
 		t.Fatal("dropped the existing host lock")
+	}
+}
+
+func TestOlderLoadedHostNeverReceivesOptionalFocusInput(t *testing.T) {
+	dir := privateTestDir(t)
+	canonical, _ := privateDir(dir, false)
+	endpoint, err := listen(canonical)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer endpoint.Close()
+	observed := make(chan string, 1)
+	go func() {
+		conn, err := endpoint.Accept()
+		if err != nil {
+			observed <- "accept failed"
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		var req Request
+		if readFrame(conn, &req, MaxRequest) != nil || req.Op != "hello" {
+			observed <- "bad hello"
+			return
+		}
+		status := Status{Version: ProtocolVersion, Namespace: namespace(canonical), Epoch: "old-focus-host", Capabilities: []string{"screen-stream-v1", "single-writer-input-v1"}}
+		if writeFrame(conn, Response{Status: &status}) != nil || readFrame(conn, &req, MaxRequest) != nil || req.Op != "attach" {
+			observed <- "bad attach"
+			return
+		}
+		info := Info{HostEpoch: status.Epoch, TerminalID: "term", Generation: 1, State: "running"}
+		if writeFrame(conn, Response{Event: "attached", Attached: &Attached{Info: info, Lease: "old-lease"}}) != nil {
+			observed <- "bad welcome"
+			return
+		}
+		if readFrame(conn, &req, MaxRequest) == nil {
+			observed <- req.Op
+			return
+		}
+		observed <- "closed"
+	}()
+	a, err := DialAttachment(context.Background(), dir, Target{"term", 1}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.SendFocus(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err = a.SendFocus(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	a.Close()
+	if got := <-observed; got != "closed" {
+		t.Fatal("sent an unsupported focus field to old host", got)
 	}
 }
 

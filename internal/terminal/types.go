@@ -141,6 +141,7 @@ type Request struct {
 }
 
 type Input struct {
+	Focus  *bool   `json:"focus,omitempty"`
 	Lease  string  `json:"lease"`
 	Number uint64  `json:"number"`
 	Key    *uv.Key `json:"key,omitempty"`
@@ -166,6 +167,7 @@ type Ack struct {
 }
 
 type Response struct {
+	History     *History       `json:"history,omitempty"`
 	Diagnostics *Diagnostics   `json:"diagnostics,omitempty"`
 	Active      []Info         `json:"active,omitempty"`
 	Writers     []string       `json:"writers,omitempty"`

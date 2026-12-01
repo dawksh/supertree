@@ -8,6 +8,7 @@ import (
 	"syscall"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
 )
 
@@ -50,6 +51,7 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 			select {
 			case <-done:
 				reader.Close()
+				_, _ = output.WriteString(ansi.ResetModeFocusEvent)
 				_ = o.screen.Reset()
 				_ = o.screen.Flush()
 				_ = term.Restore(int(input.Fd()), state)
@@ -60,6 +62,9 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 	}
 	if err = o.screen.EnterAltScreen(); err == nil {
 		err = o.screen.EnableBracketedPaste()
+	}
+	if err == nil {
+		_, err = output.WriteString(ansi.SetModeFocusEvent)
 	}
 	if err != nil {
 		cleanup()

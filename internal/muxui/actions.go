@@ -54,6 +54,7 @@ func actionCatalog() []clientAction {
 		{ID: "pane.move-up", Title: "Move pane above", Keys: []string{"alt+K"}, Mutates: true},
 		{ID: "pane.move-down", Title: "Move pane below", Keys: []string{"alt+J"}, Mutates: true},
 		{ID: "pane.zoom", Title: "Toggle pane zoom", Keys: []string{"alt+z"}},
+		{ID: "pane.copy", Title: "Scroll, select and copy terminal output", Keys: []string{"alt+c"}, Interactive: true},
 		{ID: "pane.resize", Title: "Resize split", Keys: []string{"alt+R"}, Mutates: true},
 		{ID: "pane.restart", Title: "Restart stopped program (resume or fresh)", Mutates: true},
 		{ID: "pane.actions", Title: "Pane actions", Keys: []string{"alt+o"}},
@@ -198,6 +199,8 @@ func (u *workspaceUI) dispatch(id actionID) {
 		}
 	}
 	switch id {
+	case "pane.copy":
+		u.startCopy()
 	case "detach":
 		if u.longTask != "" && !u.detachAnyway {
 			u.detachAnyway = true

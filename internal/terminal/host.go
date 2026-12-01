@@ -174,7 +174,7 @@ func (h *host) inventory() Status {
 	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.processes)) * ReservationBytes}
 	result.Directory = h.dir
 	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1", "terminal-retire-v1", "session-activity-v1")
-	result.Capabilities = append(result.Capabilities, "native-view-takeover-v1", "host-drain-v1", "host-diagnostics-v1")
+	result.Capabilities = append(result.Capabilities, "native-view-takeover-v1", "host-drain-v1", "host-diagnostics-v1", "history-snapshot-v1", "focus-events-v1")
 	for _, id := range h.current {
 		result.Terminals = append(result.Terminals, h.info(h.journal.Receipts[id]))
 	}
@@ -365,10 +365,20 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			return responseError(err), false
 		}
 		return Response{Info: &info}, false
-	case "inspect", "screen", "stop":
+	case "inspect", "screen", "history", "stop":
 		r, p, err := h.target(req.Target)
 		if err != nil {
 			return responseError(err), false
+		}
+		if req.Op == "history" {
+			if p == nil {
+				return responseError(failure("terminal_lost", "this host has no live history for that receipt")), false
+			}
+			history, err := p.history(r.Info)
+			if err != nil {
+				return responseError(err), false
+			}
+			return Response{History: &history}, false
 		}
 		if req.Op == "screen" {
 			if p == nil {

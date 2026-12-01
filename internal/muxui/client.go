@@ -93,6 +93,9 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 	if err = resize(); err != nil {
 		return err
 	}
+	if err = attachment.SendFocus(ctx, true); err != nil {
+		return err
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -127,6 +130,14 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 			}
 		case event := <-events:
 			switch event := event.(type) {
+			case uv.FocusEvent:
+				if err = attachment.SendFocus(ctx, true); err != nil {
+					return err
+				}
+			case uv.BlurEvent:
+				if err = attachment.SendFocus(ctx, false); err != nil {
+					return err
+				}
 			case uv.KeyPressEvent:
 				if detachKey(event) {
 					return nil

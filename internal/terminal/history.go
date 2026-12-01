@@ -1,0 +1,77 @@
+package terminal
+
+import (
+	"strings"
+	"unicode"
+
+	uv "github.com/charmbracelet/ultraviolet"
+)
+
+// History is a frozen, text-only read. It neither acquires a writer nor changes
+// the live screen. Keeping only whole recent rows bounds hostile cell content
+// even before JSON encoding (whose worst-case expansion still fits MaxMessage).
+type History struct {
+	HostEpoch  string   `json:"host_epoch"`
+	TerminalID string   `json:"terminal_id"`
+	Generation int64    `json:"generation"`
+	Sequence   uint64   `json:"sequence"`
+	Columns    int      `json:"columns"`
+	AltScreen  bool     `json:"alt_screen"`
+	Omitted    int      `json:"omitted"`
+	Lines      []string `json:"lines"`
+}
+
+const MaxHistoryBytes = 1 << 20
+
+func historyLine(width int, cellAt func(int) *uv.Cell) string {
+	var b strings.Builder
+	for x := 0; x < width; x++ {
+		c := cellAt(x)
+		if c == nil || c.IsZero() {
+			b.WriteByte(' ')
+		} else if c.Width > 0 {
+			b.WriteString(strings.Map(func(r rune) rune {
+				if unicode.IsControl(r) {
+					return -1
+				}
+				return r
+			}, c.Content))
+			x += c.Width - 1
+		}
+	}
+	return strings.TrimRight(b.String(), " ")
+}
+
+func (p *process) history(info Info) (History, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.disposed {
+		return History{}, failure("stale_generation", "terminal was replaced")
+	}
+	h := History{HostEpoch: info.HostEpoch, TerminalID: info.TerminalID, Generation: info.Generation, Sequence: p.sequence, Columns: p.vt.Width(), AltScreen: p.vt.IsAltScreen()}
+	back := p.vt.ScrollbackLen()
+	// Alternate screens have their own visible content, never the primary
+	// screen's unrelated shell history.
+	if h.AltScreen {
+		back = 0
+	}
+	h.Lines = make([]string, back+p.vt.Height())
+	budget := MaxHistoryBytes
+	for y := len(h.Lines) - 1; y >= 0; y-- {
+		var line string
+		if y < back {
+			cells := p.vt.Scrollback().Line(y)
+			line = historyLine(len(cells), func(x int) *uv.Cell { return &cells[x] })
+		} else {
+			line = historyLine(p.vt.Width(), func(x int) *uv.Cell { return p.vt.CellAt(x, y-back) })
+		}
+		if len(line) > budget {
+			h.Omitted = y + 1
+			h.Lines = h.Lines[y+1:]
+			break
+		}
+		h.Lines[y] = line
+		budget -= len(line)
+	}
+	return h, nil
+}

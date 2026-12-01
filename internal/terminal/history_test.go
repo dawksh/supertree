@@ -1,0 +1,106 @@
+package terminal
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/vt"
+)
+
+func historyProcess(t *testing.T, width, height int) *process {
+	t.Helper()
+	p := &process{vt: vt.NewEmulator(width, height), sequence: 3}
+	p.vt.SetScrollbackSize(ScrollbackLines)
+	t.Cleanup(func() { _ = p.vt.Close() })
+	return p
+}
+
+func TestHistoryFreezesUnicodeAndPrimaryScrollbackWithoutLeasingOrMutating(t *testing.T) {
+	p := historyProcess(t, 16, 3)
+	_, _ = p.vt.WriteString("first 界é👩‍💻\r\nsecond\r\nthird\r\nfourth")
+	info := Info{HostEpoch: "epoch", TerminalID: "terminal", Generation: 2}
+	h, err := p.history(info)
+	if err != nil || h.TerminalID != info.TerminalID || h.Generation != 2 || h.Sequence != 3 {
+		t.Fatal("history identity", h, err)
+	}
+	if len(h.Lines) != 4 || h.Lines[0] != "first 界é👩‍💻" || h.Lines[3] != "fourth" {
+		t.Fatalf("lost/shifted graphemes: %#v", h.Lines)
+	}
+	_, _ = p.vt.WriteString(" CHANGED\x1b[?1049halt")
+	if h.Lines[3] != "fourth" {
+		t.Fatal("snapshot changed with live output")
+	}
+	alt, _ := p.history(info)
+	if !alt.AltScreen || len(alt.Lines) != 3 || alt.Lines[0] != "alt" {
+		t.Fatalf("alternate view mixed in shell history: %#v", alt)
+	}
+	_, _ = p.vt.WriteString("\x1b[?1049l")
+	p.vt.Resize(8, 3)
+	narrow, _ := p.history(info)
+	if narrow.Lines[0] != "first 界é👩‍💻" {
+		t.Fatal("resize clipped historical columns", narrow.Lines)
+	}
+}
+
+func TestHistoryHostReadDoesNotStealWriterAndRejectsStaleGeneration(t *testing.T) {
+	dir, status, l, info := attachFixture(t, `printf 'HISTORY_READY\n'; exec sleep 30`)
+	a := attachWriter(t, dir, Target{l.TerminalID, 1})
+	nextSnapshot(t, a, func(s Snapshot) bool { return strings.Contains(screenText(s.Screen), "HISTORY_READY") })
+	target := Target{l.TerminalID, 1}
+	r, err := Call(context.Background(), dir, Request{Op: "history", Epoch: status.Epoch, Target: &target})
+	if err != nil || r.History == nil || r.History.HostEpoch != status.Epoch || !strings.Contains(strings.Join(r.History.Lines, "\n"), "HISTORY_READY") {
+		t.Fatal("history read failed", err)
+	}
+	if err = a.SendInput(context.Background(), nil, "still owns writer", false); err != nil {
+		t.Fatal(err)
+	}
+	target.Generation++
+	_, err = Call(context.Background(), dir, Request{Op: "history", Epoch: status.Epoch, Target: &target})
+	assertCode(t, err, "stale_generation")
+	current := mustCall(t, dir, Request{Op: "inspect", Epoch: status.Epoch, Target: &Target{l.TerminalID, 1}})
+	if current.Info.PID != info.PID {
+		t.Fatal("history changed program")
+	}
+}
+
+func TestHistoryBoundsWorstCaseGraphemesAndEscaping(t *testing.T) {
+	p := historyProcess(t, MaxColumns, MaxRows)
+	// Build the maximum-size retained cells directly: the budget must hold
+	// independently of parser fragmentation and JSON's escaping expansion.
+	text := "a" + strings.Repeat("́", 125)
+	line := make(uv.Line, MaxColumns)
+	for i := range line {
+		line[i] = uv.Cell{Content: text, Width: 1}
+	}
+	for range ScrollbackLines {
+		p.vt.Scrollback().Push(line)
+	}
+	for y := 0; y < MaxRows; y++ {
+		for x := 0; x < MaxColumns; x++ {
+			p.vt.SetCell(x, y, &line[x])
+		}
+	}
+	h, err := p.history(Info{})
+	if err != nil || h.Omitted == 0 || len(h.Lines) == 0 {
+		t.Fatal("unbounded or empty history", err)
+	}
+	size := 0
+	for _, s := range h.Lines {
+		size += len(s)
+	}
+	if size > MaxHistoryBytes {
+		t.Fatal("history exceeded budget", size)
+	}
+	raw, err := json.Marshal(Response{History: &h})
+	if err != nil || len(raw) > MaxMessage {
+		t.Fatal("history exceeded frame", len(raw), err)
+	}
+	var frame bytes.Buffer
+	if err = writeFrame(&frame, Response{History: &h}); err != nil {
+		t.Fatal(err)
+	}
+}

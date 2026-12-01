@@ -64,6 +64,10 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		unsubscribe()
 		h.mu.Lock()
 		if lease != "" && h.writers[r.Info.TerminalID] == lease {
+			// A disconnected client no longer owns keyboard focus, even when
+			// it died without sending blur. This is still the old writer's turn.
+			focused := false
+			_ = p.input(&Input{Lease: lease, Number: 1, Focus: &focused})
 			delete(h.writers, r.Info.TerminalID)
 			delete(h.writerHandles, r.Info.TerminalID)
 		}
