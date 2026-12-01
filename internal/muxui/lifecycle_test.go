@@ -459,7 +459,7 @@ func TestRemovalConfirmationRejectsNewPrograms(t *testing.T) {
 	u.pending = false
 	u.data = checked.data
 	checked.then(nil)
-	if u.menu == nil || !strings.Contains(u.menu.title, "stops sh") {
+	if u.menu == nil || !strings.Contains(u.menu.title, "stops Shell") {
 		t.Fatalf("confirmation: %+v", u.menu)
 	}
 	confirmed := u.menu.title

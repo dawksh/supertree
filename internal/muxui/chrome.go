@@ -124,49 +124,65 @@ func (u *workspaceUI) ellipsis() string {
 func (u *workspaceUI) programLabel(id string) string {
 	for _, p := range u.data.Programs {
 		if p.TerminalID == id {
-			switch strings.ToLower(p.Label) {
-			case "codex":
-				return "Codex"
-			case "claude":
-				return "Claude"
-			case "nvim":
-				return "Nvim"
-			case "vim":
-				return "Vim"
-			}
-			return p.Label
+			return programName(p.Label)
 		}
 	}
 	return ""
 }
-func (u *workspaceUI) tabCaption(tab buffer.Tab) string {
-	labels := []string{}
-	away := false
-	panes := 0
-	for _, n := range tab.Nodes {
-		if n.Kind == "placeholder" {
-			away = true
+func programName(label string) string {
+	switch strings.ToLower(label) {
+	case "codex":
+		return "Codex"
+	case "claude":
+		return "Claude"
+	case "nvim":
+		return "Nvim"
+	case "vim":
+		return "Vim"
+	case "sh", "bash", "zsh", "fish", "dash", "ksh":
+		return "Shell"
+	}
+	return label
+}
+func (u *workspaceUI) tabLabel(tab buffer.Tab) string {
+	// Named tabs are labels, not a summary of their panes. Resolve only the
+	// default agent/editor roles to their program; adding a split never appends
+	// another name or a pane count to the tab.
+	switch strings.ToLower(tab.Name) {
+	case "shell":
+		return "Shell"
+	case "agent", "editor":
+		primary := firstLeaf(tab)
+		for _, n := range tab.Nodes {
+			if n.Kind != "split" && u.data.Recipes[n.TerminalID] == strings.ToLower(tab.Name) {
+				if label := u.programLabel(n.TerminalID); label != "" {
+					return label
+				}
+			}
 		}
-		if n.Kind != "pane" {
-			continue
+		for _, n := range tab.Nodes {
+			if n.ID == primary {
+				if label := u.programLabel(n.TerminalID); label != "" {
+					return label
+				}
+			}
 		}
-		panes++
-		label := u.programLabel(n.TerminalID)
-		if label != "" && !strings.EqualFold(label, tab.Name) && !slices.Contains(labels, label) {
-			labels = append(labels, label)
+		// Empty slots still have their recipe's label after a close or hide.
+		if saved := u.saved(); saved != nil {
+			for _, terminal := range saved.Buffer.Terminals {
+				if u.data.Recipes[terminal.ID] == strings.ToLower(tab.Name) {
+					if label := u.programLabel(terminal.ID); label != "" {
+						return label
+					}
+				}
+			}
 		}
+		if p, ok := u.config.Programs[strings.ToLower(tab.Name)]; ok && len(p.FreshArgv) > 0 {
+			return programName(filepath.Base(p.FreshArgv[0]))
+		}
+		return "New"
 	}
-	caption := ""
-	if len(labels) > 0 {
-		caption = " " + strings.Join(labels, "+")
-	}
-	if panes > 1 {
-		caption += fmt.Sprintf(" ×%d", panes)
-	}
-	if away {
-		caption += " (away)"
-	}
-	return caption
+	return tab.Name
 }
 func (u *workspaceUI) headerRows() int {
 	if u.height >= 12 {
@@ -254,7 +270,7 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect) {
 	labels := make([]string, len(saved.Buffer.Tabs))
 	active := 0
 	for i, t := range saved.Buffer.Tabs {
-		labels[i] = u.ownedText(fmt.Sprintf(" %d %s%s ", i+1, t.Name, u.tabCaption(t)))
+		labels[i] = u.ownedText(fmt.Sprintf(" %d %s ", i+1, u.tabLabel(t)))
 		if t.ID == u.tab {
 			active = i
 		}
@@ -295,7 +311,6 @@ type sidebarRow struct{ text, right, id, kind string }
 func (u *workspaceUI) sidebarRows() []sidebarRow {
 	rows := []sidebarRow{}
 	repo := ""
-	detail := u.height >= 22
 	for _, e := range u.bufferEntries() {
 		if e.Repo != repo || len(rows) == 0 {
 			if len(rows) > 0 {
@@ -320,19 +335,6 @@ func (u *workspaceUI) sidebarRows() []sidebarRow {
 			right = "[" + e.State + "]"
 		}
 		rows = append(rows, sidebarRow{text: prefix + e.Label, right: right, id: e.ID, kind: kind})
-		if detail {
-			count := 0
-			for _, b := range u.data.Buffers.Buffers {
-				if b.Buffer.WorkspaceID == e.ID {
-					count = len(b.Buffer.Terminals)
-				}
-			}
-			text := fmt.Sprintf("  %d terminals", count)
-			if e.ID == u.workspace {
-				text += " · here"
-			}
-			rows = append(rows, sidebarRow{text: text, kind: "surface"})
-		}
 	}
 	return rows
 }

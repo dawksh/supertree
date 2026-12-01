@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/nativeconfig"
 	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/uitheme"
 )
@@ -105,6 +106,70 @@ func screenLine(screen uv.Screen, y int) string {
 	return b.String()
 }
 
+func TestTabsUseOneLabelAndPreserveCustomNames(t *testing.T) {
+	u := navigationFixture()
+	u.data.Programs = []core.NativeProgram{{TerminalID: "aagent", Label: "codex"}, {TerminalID: "aeditor", Label: "nvim"}, {TerminalID: "ashell", Label: "zsh"}}
+	tab := u.currentTab()
+	if got := u.tabLabel(tab); got != "Codex" {
+		t.Fatalf("merged agent tab: %q", got)
+	}
+	tab.Name = "Review"
+	if got := u.tabLabel(tab); got != "Review" {
+		t.Fatalf("custom label: %q", got)
+	}
+	tab.Name = "editor"
+	u.data.Recipes = map[string]string{"aeditor": "editor"}
+	if got := u.tabLabel(tab); got != "Nvim" {
+		t.Fatalf("editor with another program on the left: %q", got)
+	}
+	tab.Name = "Shell"
+	if got := u.tabLabel(tab); got != "Shell" {
+		t.Fatalf("extra Codex split renamed Shell tab: %q", got)
+	}
+	tab.Name = "agent"
+	tab.Nodes[0].Kind = "placeholder"
+	if got := u.tabLabel(tab); got != "Codex" {
+		t.Fatalf("loan source added extra status text: %q", got)
+	}
+	tab.Root, tab.Nodes = "", nil
+	u.config.Programs = map[string]nativeconfig.Program{"agent": {FreshArgv: []string{"/tools/codex"}}}
+	if got := u.tabLabel(tab); got != "Codex" {
+		t.Fatalf("empty slot lost its program label: %q", got)
+	}
+}
+
+func TestSidebarListsEachWorktreeOnOneRow(t *testing.T) {
+	u, _ := visualFixture(t, 120, 40, "dark")
+	w := u.workspaces["b"]
+	w.State = "missing"
+	u.workspaces["b"] = w
+	rows := u.sidebarRows()
+	if len(rows) != 3 { // One repository heading, then two worktrees.
+		t.Fatalf("sidebar has extra rows: %+v", rows)
+	}
+	for _, row := range rows {
+		if strings.Contains(row.text, "terminals") || strings.Contains(row.text, "· here") {
+			t.Fatalf("worktree has a terminal-count subrow: %+v", row)
+		}
+	}
+	if rows[1].id != "a" || rows[2].id != "b" || rows[2].right != "[missing]" {
+		t.Fatalf("worktree order or availability changed: %+v", rows)
+	}
+}
+
+func TestClosePaneConfirmationDefaultsToCancel(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.panes[u.focus] = &livePane{target: terminal.Target{TerminalID: "aeditor", Generation: 1}}
+	u.key(uv.Key{Code: 'x', Mod: uv.ModAlt})
+	if u.menu == nil || !strings.Contains(u.menu.title, "Close this pane") || u.menu.items[0].label != "Cancel" || !u.menu.items[1].danger {
+		t.Fatal("close must explain and confirm the stop")
+	}
+	u.key(uv.Key{Code: uv.KeyEnter})
+	if u.pending || len(u.requests) != 0 || u.focus != "right" || u.menu != nil {
+		t.Fatal("cancel changed the pane or sent a stop")
+	}
+}
+
 func TestWorkspaceHeadersReserveChildRowsAndPreserveExplicitColors(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("TERM", "xterm-256color")
@@ -135,8 +200,8 @@ func TestWorkspaceHeadersReserveChildRowsAndPreserveExplicitColors(t *testing.T)
 			t.Fatal("pane header overlaps child content")
 		}
 	}
-	if !strings.Contains(strings.ToLower(screenLine(s, u.tabRow())), "1 agent") {
-		t.Fatal("active tab lost its number/name")
+	if !strings.Contains(screenLine(s, u.tabRow()), "1 Codex") || strings.Contains(strings.ToLower(screenLine(s, u.tabRow())), "agent") {
+		t.Fatal("active tab must show only its number and program label")
 	}
 }
 func sameColor(a, b color.Color) bool {

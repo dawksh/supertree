@@ -36,6 +36,10 @@ type PaneArgs struct {
 	// Recipe names the config program a fresh split started, so a later
 	// restart can offer that program's resume command.
 	Recipe string `json:"recipe,omitempty"`
+	// Target is required by pane.close, which stops this exact generation before
+	// removing its placement. Other placement operations never stop programs.
+	Target *terminal.Target `json:"target,omitempty"`
+	Force  bool             `json:"force,omitempty"`
 }
 type placementOperation struct {
 	Error       *command.Error     `json:"error,omitempty"`
@@ -47,6 +51,8 @@ type placementOperation struct {
 	Placement   terminal.Placement `json:"placement"`
 	Launch      *terminal.Launch   `json:"launch,omitempty"`
 	Recipe      string             `json:"recipe,omitempty"`
+	Stop        *terminal.Target   `json:"stop,omitempty"`
+	Force       bool               `json:"force,omitempty"`
 }
 type NativeProgram struct {
 	TerminalID string `json:"terminal_id"`
@@ -72,8 +78,14 @@ func (c *Core) registerNativePanes(r *command.Registry) error {
 	}); err != nil {
 		return err
 	}
-	for _, name := range []string{"pane.edit", "pane.split", "tab.reorder", "tab.merge", "terminal.borrow", "terminal.return"} {
-		if err := command.Register(r, command.Definition{Name: name, Version: 1, Description: "Revision-checked native placement operation; preserves existing terminal identity and fences input before transfer.", Effects: []string{"buffer.save", "terminal.placement"}, SensitiveArguments: []string{"view", "definition.args", "definition.environment"}}, func(ctx context.Context, args PaneArgs) (Buffers, error) {
+	for _, name := range []string{"pane.edit", "pane.close", "pane.split", "tab.reorder", "tab.merge", "terminal.borrow", "terminal.return"} {
+		description := "Revision-checked native placement operation; preserves existing terminal identity and fences input before transfer."
+		effects := []string{"buffer.save", "terminal.placement"}
+		if name == "pane.close" {
+			description = "Stop the specified terminal generation, then remove its pane; borrowed terminals return stopped to their source."
+			effects = append(effects, "terminal.stop")
+		}
+		if err := command.Register(r, command.Definition{Name: name, Version: 1, Description: description, Effects: effects, SensitiveArguments: []string{"view", "definition.args", "definition.environment"}}, func(ctx context.Context, args PaneArgs) (Buffers, error) {
 			c.refresh.Lock()
 			defer c.refresh.Unlock()
 			return c.paneOperation(ctx, name, args)
@@ -324,6 +336,41 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 	switch kind {
 	case "pane.edit":
 		docs[selected], err = buffer.Edit(docs[selected], args.Change)
+	case "pane.close":
+		if args.Target == nil || args.Target.Generation <= 0 || args.Target.TerminalID == "" {
+			return invalid("close requires the focused terminal ID and generation")
+		}
+		var pane buffer.Node
+		for _, tab := range docs[selected].Tabs {
+			if tab.ID == args.Change.TabID {
+				for _, n := range tab.Nodes {
+					if n.ID == args.Change.PaneID {
+						pane = n
+					}
+				}
+			}
+		}
+		if pane.Kind != "pane" || pane.TerminalID != args.Target.TerminalID {
+			return invalid("close target must match the selected live pane")
+		}
+		found := false
+		for _, info := range host.Status.Terminals {
+			if info.TerminalID == args.Target.TerminalID && info.Generation == args.Target.Generation {
+				for _, doc := range docs {
+					if doc.WorkspaceID == info.WorkspaceID && slices.ContainsFunc(doc.Terminals, func(t buffer.Terminal) bool { return t.ID == info.TerminalID }) {
+						found = true
+					}
+				}
+			}
+		}
+		if !found {
+			return Buffers{}, &command.Error{Code: "stale_generation", Message: "terminal generation changed; inspect before closing"}
+		}
+		if pane.LoanID != "" {
+			docs, err = buffer.Return(docs, pane.LoanID)
+		} else {
+			docs[selected], err = buffer.Edit(docs[selected], buffer.Change{Operation: "hide", TabID: args.Change.TabID, PaneID: pane.ID})
+		}
 	case "tab.reorder":
 		docs[selected], err = buffer.Reorder(docs[selected], args.Change.TabID, args.Position)
 	case "tab.merge", "terminal.borrow":
@@ -381,6 +428,9 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 		return invalid(err.Error())
 	}
 	op := placementOperation{Kind: kind, Fingerprint: fingerprint, Epoch: host.Status.Epoch, Phase: "intent", Placement: terminal.Placement{OperationID: id, View: args.View}, Launch: launch}
+	if kind == "pane.close" {
+		op.Stop, op.Force = args.Target, args.Force
+	}
 	if launch != nil {
 		op.Recipe = args.Recipe
 	}
@@ -449,6 +499,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		}
 		op.Phase = "complete"
 		op.Launch = nil
+		op.Stop = nil
 		op.Recipe = ""
 		op.Edits = nil
 		op.Placement = terminal.Placement{OperationID: id}
@@ -500,6 +551,21 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 					return finish(err)
 				}
 				return Buffers{}, err
+			}
+		}
+		if op.Stop != nil {
+			// The intent reserves the affected buffers across control restarts.
+			// Repeat only this generation's stop after a lost reply, never restart
+			// it or remove the placement before stop has succeeded.
+			if _, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "stop", Epoch: epoch, Target: op.Stop, Force: op.Force}); err != nil {
+				var coded *command.Error
+				if !errors.As(err, &coded) || coded.Code == "delivery_uncertain" || coded.Code == "host_unavailable" {
+					return Buffers{}, err
+				}
+				if _, abortErr := c.hostCall(ctx, epoch, "placement.abort", &op.Placement); abortErr != nil {
+					return Buffers{}, abortErr
+				}
+				return finish(err)
 			}
 		}
 		op.Phase = "committed"

@@ -1130,7 +1130,7 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 	u.menu = &picker{title: title, items: items}
 }
 func (u *workspaceUI) paneMenu() {
-	items := []menuItem{{label: "Hide focused pane (keeps program running)", action: "pane.hide"}, {label: "Return borrowed / merged pane", action: "pane.return"}, {label: "Merge an existing local tab here", action: "pane.merge"}, {label: "Move pane left", action: "pane.move-left"}, {label: "Move pane right", action: "pane.move-right"}, {label: "Stop focused program...", action: "pane.stop"}, {label: "Force stop focused program...", action: "pane.force-stop"}}
+	items := []menuItem{{label: "Hide focused pane (keeps program running)", action: "pane.hide"}, {label: "Return borrowed / merged pane", action: "pane.return"}, {label: "Merge an existing local tab here", action: "pane.merge"}, {label: "Move pane left", action: "pane.move-left"}, {label: "Move pane right", action: "pane.move-right"}, {label: "Close focused pane and stop program...", action: "pane.stop"}, {label: "Close focused pane and force stop program...", action: "pane.force-stop"}}
 	for _, n := range u.currentTab().Nodes {
 		if n.ID != u.focus || n.Kind != "pane" {
 			continue
@@ -1202,27 +1202,70 @@ func (u *workspaceUI) confirmStop(force bool) {
 		return
 	}
 	target := p.target
-	owner := ""
-	for _, i := range u.data.Host.Terminals {
-		if i.TerminalID == target.TerminalID {
-			owner = i.WorkspaceID
+	wid, tab, pane := u.workspace, u.tab, u.focus
+	a := u.args()
+	a.Target, a.Force = &target, force
+	a.Change = buffer.Change{TabID: tab, PaneID: pane}
+	for _, n := range u.currentTab().Nodes {
+		if n.ID == pane && n.LoanID != "" {
+			for _, saved := range u.data.Buffers.Buffers {
+				for _, loan := range saved.Buffer.Loans {
+					if loan.ID == n.LoanID {
+						a.ExpectedRevisions[saved.Buffer.WorkspaceID] = saved.Revision
+					}
+				}
+			}
 		}
 	}
-	u.menu = &picker{title: "Stop this program? Unsaved work may be lost", items: []menuItem{{label: "Cancel", run: func() {}}, {label: fmt.Sprintf("Confirm stop (force=%v)", force), danger: true, run: func() {
-		if u.readOnly || u.pending {
+	label := "Close pane and stop program"
+	if force {
+		label = "Close pane and force stop program"
+	}
+	u.menu = &picker{title: "Close this pane? Unsaved work may be lost", items: []menuItem{{label: "Cancel", run: func() {}}, {label: label, danger: true, run: func() {
+		if u.readOnly || u.view == nil || u.pending {
 			return
 		}
-		raw, _ := json.Marshal(core.TerminalActionArgs{WorkspaceID: owner, RequestID: requestID(), Target: target, Force: force})
+		raw, _ := json.Marshal(a)
 		select {
 		case u.requests <- func() workspaceReply {
-			_, err := rpc.Call(u.ctx, u.socket, "terminal.stop", raw, rpc.Meta{})
+			// The host's placement fence drains and revokes the affected writer;
+			// a disconnected pane stream must not prevent an explicit close.
+			_, err := rpc.Call(u.ctx, u.socket, "pane.close", raw, rpc.Meta{})
 			var d core.NativeSession
 			if err == nil {
 				d, err = readNativeSession(u.ctx, u.socket)
 			}
-			return workspaceReply{data: d, err: err, mutation: true}
+			return workspaceReply{data: d, err: err, mutation: true, then: func(err error) {
+				if err != nil {
+					// An aborted close may already have fenced this stream. Reattach
+					// its current generation so a refused stop leaves a usable pane.
+					if u.workspace == wid && u.panes[pane] == p {
+						p.cancel()
+						delete(u.panes, pane)
+						u.reconcile()
+					}
+					return
+				}
+				if u.workspace != wid || u.tab != tab || u.focus != pane {
+					return
+				}
+				u.zoom = false
+				u.focus = firstLeaf(u.currentTab())
+				if u.focus == "" {
+					if saved := u.saved(); saved != nil {
+						for _, other := range saved.Buffer.Tabs {
+							if firstLeaf(other) != "" {
+								u.chooseTab(other.ID)
+								break
+							}
+						}
+					}
+				}
+				u.reconcile()
+			}}
 		}:
 			u.pending = true
+			u.message = "Closing pane…"
 		default:
 			u.message = "Control request pending"
 		}
