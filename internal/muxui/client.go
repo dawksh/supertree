@@ -40,14 +40,11 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 	var desiredGeometry uint64
 	var latest *terminal.Snapshot
 	resize := func() error {
-		w, h, err := term.GetSize(int(output.Fd()))
+		w, h, err := o.resize()
 		if err != nil {
 			return err
 		}
 		width, height = w, h
-		if err = screen.Resize(max(1, w), max(1, h)); err != nil {
-			return err
-		}
 		if w >= 2 && h >= 2 && !readOnly && attachment.Attached.Info.State != "exited" && (latest == nil || latest.Info.State != "exited") {
 			geometry, err := attachment.Resize(ctx, min(w, terminal.MaxColumns), min(h, terminal.MaxRows))
 			if err != nil {

@@ -83,6 +83,8 @@ func NewEmulator(w, h int) *Emulator {
 	t := new(Emulator)
 	t.scrs[0] = *NewScreen(w, h)
 	t.scrs[1] = *NewScreen(w, h)
+	// Alternate applications own only their live grid, never hidden history.
+	t.scrs[1].SetScrollback(nil)
 	t.scr = &t.scrs[0]
 	t.scrs[0].cb = &t.cb
 	t.scrs[1].cb = &t.cb
@@ -482,6 +484,12 @@ func (e *Emulator) ScrollbackLen() int {
 		return 0
 	}
 	return sb.Len()
+}
+
+// RetainedScrollbackLen counts history held by both grids for resource accounting.
+// Like the other Emulator accessors, callers must synchronize concurrent use.
+func (e *Emulator) RetainedScrollbackLen() int {
+	return e.scrs[0].Scrollback().Len() + e.scrs[1].Scrollback().Len()
 }
 
 // ScrollbackCellAt returns the cell at the given position in the scrollback buffer.

@@ -58,20 +58,27 @@ func TestLargeCleanupDeleteIsAtomicAndRetryable(t *testing.T) {
 	}
 	defer s.Close()
 	ctx := context.Background()
+	// Full native history plus maximum retained recipe IDs and workspace docs.
+	const count = 4096 + 128 + 3
 	deletes := []store.DocumentUpdate{}
-	for i := 0; i < 155; i++ {
-		id := fmt.Sprintf("doc-%03d", i)
-		if _, err := s.PutDocument(ctx, "cleanup", id, struct{}{}, 0); err != nil {
+	for i := 0; i < count; {
+		updates := []store.DocumentUpdate{}
+		for len(updates) < 64 && i < count {
+			id := fmt.Sprintf("doc-%04d", i)
+			updates = append(updates, store.DocumentUpdate{Kind: "cleanup", ID: id, Value: struct{}{}})
+			deletes = append(deletes, store.DocumentUpdate{Kind: "cleanup", ID: id, ExpectedRevision: 1})
+			i++
+		}
+		if _, err := s.PutDocuments(ctx, updates); err != nil {
 			t.Fatal(err)
 		}
-		deletes = append(deletes, store.DocumentUpdate{Kind: "cleanup", ID: id, ExpectedRevision: 1})
 	}
-	deletes[140].ExpectedRevision = 2
+	deletes[count-1].ExpectedRevision = 2
 	if err := s.DeleteDocuments(ctx, deletes); err == nil {
 		t.Fatal("stale cleanup succeeded")
 	}
 	docs, err := s.Documents(ctx, "cleanup")
-	if err != nil || len(docs) != 155 {
+	if err != nil || len(docs) != count {
 		t.Fatalf("partial cleanup: %d, %v", len(docs), err)
 	}
 	cancelled, cancel := context.WithCancel(ctx)
@@ -79,7 +86,7 @@ func TestLargeCleanupDeleteIsAtomicAndRetryable(t *testing.T) {
 	if err = s.DeleteDocuments(cancelled, deletes); err == nil {
 		t.Fatal("cancelled cleanup succeeded")
 	}
-	deletes[140].ExpectedRevision = 1
+	deletes[count-1].ExpectedRevision = 1
 	if err = s.DeleteDocuments(ctx, deletes); err != nil {
 		t.Fatal(err)
 	}

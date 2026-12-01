@@ -217,3 +217,39 @@
 @@ -26,0 +27,2 @@
 +		ansi.ModeInBandResize:        ansi.ModeReset,
 +		ansi.ModeUnicodeCore:         ansi.ModeReset,
+--- a/emulator.go
++++ b/emulator.go
+@@ -85,0 +86,2 @@
++	// Alternate applications own only their live grid, never hidden history.
++	t.scrs[1].SetScrollback(nil)
+@@ -486,0 +489,6 @@
++// RetainedScrollbackLen counts history held by both grids for resource accounting.
++// Like the other Emulator accessors, callers must synchronize concurrent use.
++func (e *Emulator) RetainedScrollbackLen() int {
++	return e.scrs[0].Scrollback().Len() + e.scrs[1].Scrollback().Len()
++}
++
+--- a/safe_emulator.go
++++ b/safe_emulator.go
+@@ -220,0 +221,7 @@
++// RetainedScrollbackLen counts both grids' retained rows with synchronization.
++func (se *SafeEmulator) RetainedScrollbackLen() int {
++	se.mu.RLock()
++	defer se.mu.RUnlock()
++	return se.Emulator.RetainedScrollbackLen()
++}
++
+--- a/screen.go
++++ b/screen.go
+@@ -139,2 +139,4 @@
+-	s.scroll.Min.X = left
+-	s.scroll.Max.X = right
++	// All grid operations consume this rectangle; confine malformed margins
++	// here before any insert/delete/scroll can reach the render buffer.
++	s.scroll.Min.X = min(max(left, 0), max(s.Width()-1, 0))
++	s.scroll.Max.X = min(max(right, s.scroll.Min.X+1), s.Width())
+@@ -145,2 +147,2 @@
+-	s.scroll.Min.Y = top
+-	s.scroll.Max.Y = bottom
++	s.scroll.Min.Y = min(max(top, 0), max(s.Height()-1, 0))
++	s.scroll.Max.Y = min(max(bottom, s.scroll.Min.Y+1), s.Height())

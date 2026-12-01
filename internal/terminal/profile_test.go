@@ -221,3 +221,23 @@ func TestRealZshForegroundSuspendResumeAndInterrupt(t *testing.T) {
 	}
 	await(t, func() bool { return strings.Contains(processText(p), "ZSH_STATUS_130") })
 }
+
+func TestOutOfRangeScrollMarginsDoNotEscapeLiveGrid(t *testing.T) {
+	for _, margins := range []string{
+		"\x1b[1;4r", "\x1b[2;99999r", "\x1b[99998;99999r",
+		"\x1b[?69h\x1b[1;9s", "\x1b[?69h\x1b[2;99999s",
+	} {
+		for _, scroll := range []string{"\x1b[S", "\x1b[T", "\x1b[L", "\x1b[M", "\n", "\x1bM"} {
+			t.Run(fmt.Sprintf("%q/%q", margins, scroll), func(t *testing.T) {
+				e := vt.NewEmulator(8, 3)
+				defer e.Close()
+				e.SetScrollbackSize(ScrollbackLines)
+				_, _ = e.WriteString("a\r\nb\r\nc\x1b[H" + margins + scroll)
+				pos := e.CursorPosition()
+				if pos.X < 0 || pos.X >= 8 || pos.Y < 0 || pos.Y >= 3 || e.RetainedScrollbackLen() > ScrollbackLines {
+					t.Fatal("invalid margins escaped bounded grid", pos)
+				}
+			})
+		}
+	}
+}

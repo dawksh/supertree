@@ -135,8 +135,9 @@ trap 'exit 143' TERM
 if command -v go >/dev/null 2>&1; then
   export GOPATH="$(go env GOPATH)" GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)"
 fi
-mkdir -p "$test_sandbox/home" "$test_sandbox/bin" "$test_sandbox/tmp" "$test_sandbox/sockets"
+mkdir -p "$test_sandbox/home/.config" "$test_sandbox/bin" "$test_sandbox/tmp" "$test_sandbox/sockets"
 export HOME="$test_sandbox/home" TMPDIR="$test_sandbox/tmp/"
+export XDG_CONFIG_HOME="$test_sandbox/home/.config"
 unset TMUX TMUX_PANE TMUX_TMPDIR TMUX_CONF
 while IFS= read -r test_var; do
   case $test_var in ST_*) unset "$test_var";; esac

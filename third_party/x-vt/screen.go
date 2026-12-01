@@ -136,14 +136,16 @@ func (s *Screen) FillArea(c *uv.Cell, area uv.Rectangle) {
 
 // setHorizontalMargins sets the horizontal margins.
 func (s *Screen) setHorizontalMargins(left, right int) {
-	s.scroll.Min.X = left
-	s.scroll.Max.X = right
+	// All grid operations consume this rectangle; confine malformed margins
+	// here before any insert/delete/scroll can reach the render buffer.
+	s.scroll.Min.X = min(max(left, 0), max(s.Width()-1, 0))
+	s.scroll.Max.X = min(max(right, s.scroll.Min.X+1), s.Width())
 }
 
 // setVerticalMargins sets the vertical margins.
 func (s *Screen) setVerticalMargins(top, bottom int) {
-	s.scroll.Min.Y = top
-	s.scroll.Max.Y = bottom
+	s.scroll.Min.Y = min(max(top, 0), max(s.Height()-1, 0))
+	s.scroll.Max.Y = min(max(bottom, s.scroll.Min.Y+1), s.Height())
 }
 
 // setCursorX sets the cursor X position. If margins is true, the cursor is

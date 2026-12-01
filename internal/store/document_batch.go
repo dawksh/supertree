@@ -72,11 +72,15 @@ func (s *Store) PutDocuments(ctx context.Context, updates []DocumentUpdate) ([]D
 	return documents, nil
 }
 
+// Cleanup can include 4,096 launch outcomes, 128 owned recipes and workspace
+// metadata. Keep a bounded transaction large enough for that complete lifecycle.
+const maxDocumentDeletes = 8192
+
 // DeleteDocuments removes documents together or not at all. A positive expected
 // revision must match; zero deletes the document if it exists.
 func (s *Store) DeleteDocuments(ctx context.Context, deletes []DocumentUpdate) error {
-	if len(deletes) == 0 || len(deletes) > 512 {
-		return &command.Error{Code: "invalid_arguments", Message: "document delete must contain 1 through 512 entries"}
+	if len(deletes) == 0 || len(deletes) > maxDocumentDeletes {
+		return &command.Error{Code: "invalid_arguments", Message: fmt.Sprintf("document delete must contain 1 through %d entries", maxDocumentDeletes)}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

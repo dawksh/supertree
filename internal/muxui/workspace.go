@@ -28,7 +28,6 @@ import (
 	"github.com/dawksh/supertree/internal/uitheme"
 	"github.com/dawksh/supertree/internal/workflow"
 	"github.com/dawksh/supertree/internal/workspace"
-	"golang.org/x/term"
 )
 
 type paneInput struct {
@@ -750,15 +749,11 @@ func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 	}()
 }
 func (u *workspaceUI) resize() error {
-	w, h, err := term.GetSize(int(u.outer.output.Fd()))
+	w, h, err := u.outer.resize()
 	if err != nil {
 		return err
 	}
-	// The renderer allocation is independent of untrusted outer geometry.
-	u.width, u.height = max(1, min(w, terminal.MaxColumns*2+1)), max(1, min(h, terminal.MaxRows*2+2))
-	if err = u.outer.screen.Resize(u.width, u.height); err != nil {
-		return err
-	}
+	u.width, u.height = w, h
 	u.reconcile()
 	return nil
 }

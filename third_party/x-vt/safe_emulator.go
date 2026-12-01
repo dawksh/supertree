@@ -218,6 +218,13 @@ func (se *SafeEmulator) ScrollbackCellAt(x, y int) *uv.Cell {
 	return se.Emulator.ScrollbackCellAt(x, y)
 }
 
+// RetainedScrollbackLen counts both grids' retained rows with synchronization.
+func (se *SafeEmulator) RetainedScrollbackLen() int {
+	se.mu.RLock()
+	defer se.mu.RUnlock()
+	return se.Emulator.RetainedScrollbackLen()
+}
+
 // SetScrollbackSize sets the scrollback buffer size in a concurrency-safe manner.
 func (se *SafeEmulator) SetScrollbackSize(maxLines int) {
 	se.mu.Lock()
