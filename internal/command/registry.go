@@ -195,6 +195,9 @@ func schema(t reflect.Type) (map[string]any, error) {
 		items, err := schema(t.Elem())
 		return map[string]any{"type": "array", "items": items}, err
 	case reflect.Map:
+		if t.Key().Kind() == reflect.String && (t.Elem().Kind() == reflect.Int64 || t.Elem().Kind() == reflect.Int) {
+			return map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "integer"}}, nil
+		}
 		if t.Key().Kind() == reflect.String && t.Elem().Kind() == reflect.String {
 			return map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, nil
 		}

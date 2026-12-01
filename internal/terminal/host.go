@@ -28,20 +28,25 @@ type journal struct {
 }
 
 type host struct {
-	mu        sync.Mutex // journal/launch serialization; never used by PTY readers.
-	dir       string
-	journal   journal
-	current   map[string]string // terminal ID -> most recent request ID
-	processes map[string]*process
-	stopping  bool
-	workers   sync.WaitGroup
-	writers   map[string]string
+	mu            sync.Mutex // journal/launch serialization; never used by PTY readers.
+	dir           string
+	journal       journal
+	current       map[string]string // terminal ID -> most recent request ID
+	processes     map[string]*process
+	stopping      bool
+	workers       sync.WaitGroup
+	bindings      map[string]Binding
+	prepared      map[string]Placement
+	fences        map[string]chan struct{}
+	viewClaims    map[string]ViewClaim
+	writerHandles map[string]*writerHandle
+	writers       map[string]string
 	// Private failure-injection seam: production always uses atomicJournal.
 	save func(string, journal) error
 }
 
 func loadHost(dir string) (*host, error) {
-	h := &host{dir: dir, current: map[string]string{}, processes: map[string]*process{}, writers: map[string]string{}, save: atomicJournal}
+	h := &host{dir: dir, current: map[string]string{}, processes: map[string]*process{}, writers: map[string]string{}, bindings: map[string]Binding{}, prepared: map[string]Placement{}, fences: map[string]chan struct{}{}, viewClaims: map[string]ViewClaim{}, writerHandles: map[string]*writerHandle{}, save: atomicJournal}
 	h.journal = journal{Version: 1, Epoch: token(), Receipts: map[string]receipt{}}
 	f, err := openPrivate(filepath.Join(dir, "receipts.json"), unix.O_RDONLY)
 	if err == nil {
@@ -140,7 +145,7 @@ func (h *host) info(r receipt) Info {
 func (h *host) inventory() Status {
 	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.processes)) * ReservationBytes}
 	result.Directory = h.dir
-	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1")
+	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1")
 	for _, id := range h.current {
 		result.Terminals = append(result.Terminals, h.info(h.journal.Receipts[id]))
 	}
@@ -284,6 +289,11 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 		return responseError(failure("stale_epoch", "host epoch changed; reconcile inventory without replaying input or launches")), false
 	}
 	switch req.Op {
+	case "view.check":
+		if req.Claim == nil || h.viewClaims[req.Claim.Token].WorkspaceID != req.Claim.WorkspaceID || req.Claim.Token == "" {
+			return responseError(failure("stale_view", "writable view claim is required")), false
+		}
+		return Response{}, false
 	case "ensure", "restart":
 		if req.Launch == nil {
 			return responseError(failure("invalid_arguments", "launch is required")), false

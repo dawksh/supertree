@@ -18,6 +18,9 @@ func (c *Core) Registry(inspect func(context.Context, InspectArgs) (workspace.Sn
 		err = c.registerBuffers(r)
 		if err == nil {
 			err = c.registerTerminals(r)
+			if err == nil {
+				err = c.registerNativePanes(r)
+			}
 		}
 	} else {
 		for _, register := range []func(*command.Registry) error{c.RegisterProcesses, c.RegisterViews, c.RegisterLayouts, c.RegisterCollaboration} {

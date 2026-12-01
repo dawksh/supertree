@@ -33,6 +33,10 @@ type Attachment struct {
 }
 
 func DialAttachment(ctx context.Context, dir string, target Target, readOnly bool) (*Attachment, error) {
+	return DialManagedAttachment(ctx, dir, target, readOnly, "", 0)
+}
+
+func DialManagedAttachment(ctx context.Context, dir string, target Target, readOnly bool, view string, binding int64) (*Attachment, error) {
 	conn, status, err := dialHost(ctx, dir)
 	if err != nil {
 		return nil, err
@@ -43,10 +47,13 @@ func DialAttachment(ctx context.Context, dir string, target Target, readOnly boo
 			conn.Close()
 		}
 	}()
+	if (view != "" || binding != 0) && !slices.Contains(status.Capabilities, "native-placement-v1") {
+		return nil, failure("protocol_mismatch", "host lacks managed placements; preserve its programs and use its compatible client")
+	}
 	if !slices.Contains(status.Capabilities, "screen-stream-v1") {
 		return nil, failure("protocol_mismatch", "host does not support attachment; keep its programs and use a compatible client")
 	}
-	request := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "attach", Target: &target, ReadOnly: readOnly}
+	request := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "attach", Target: &target, ReadOnly: readOnly, View: view, Binding: binding}
 	if err = writeFrame(conn, request); err != nil {
 		return nil, err
 	}
@@ -197,7 +204,7 @@ func (a *Attachment) read() {
 	var last uint64
 	recoveries := 0
 	identity := func(f *Screen) bool {
-		return f != nil && f.HostEpoch == a.epoch && f.TerminalID == a.Attached.Info.TerminalID && f.Generation == a.Attached.Info.Generation && sizeOK(f.Columns, f.Height) && f.Sequence > 0 && f.Geometry > 0
+		return f != nil && f.Binding == a.Attached.Binding && f.HostEpoch == a.epoch && f.TerminalID == a.Attached.Info.TerminalID && f.Generation == a.Attached.Info.Generation && sizeOK(f.Columns, f.Height) && f.Sequence > 0 && f.Geometry > 0
 	}
 	resnapshot := func() bool {
 		pending = nil

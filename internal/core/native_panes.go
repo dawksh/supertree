@@ -1,0 +1,500 @@
+package core
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/command"
+	"github.com/dawksh/supertree/internal/store"
+	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/workspace"
+)
+
+const placementOperationKind = "native-placement-operation-v1"
+const managedBufferKind = "native-managed-buffer-v1"
+
+type PaneArgs struct {
+	RequestID         string               `json:"request_id"`
+	WorkspaceID       string               `json:"workspace_id"`
+	ExpectedRevisions map[string]int64     `json:"expected_revisions"`
+	View              string               `json:"view,omitempty"`
+	Change            buffer.Change        `json:"change"`
+	Source            buffer.Location      `json:"source"`
+	Destination       buffer.Location      `json:"destination"`
+	LoanID            string               `json:"loan_id,omitempty"`
+	Position          int                  `json:"position,omitempty"`
+	Definition        *terminal.Definition `json:"definition,omitempty"`
+}
+type placementOperation struct {
+	Error       *command.Error     `json:"error,omitempty"`
+	Kind        string             `json:"kind"`
+	Fingerprint string             `json:"fingerprint"`
+	Epoch       string             `json:"epoch"`
+	Phase       string             `json:"phase"`
+	Edits       []BufferEdit       `json:"edits"`
+	Placement   terminal.Placement `json:"placement"`
+	Launch      *terminal.Launch   `json:"launch,omitempty"`
+}
+type NativeSession struct {
+	Workspaces []workspace.Workspace `json:"workspaces"`
+	Writers    []string              `json:"writers"`
+	Buffers    Buffers               `json:"buffers"`
+	Host       terminal.Status       `json:"host"`
+	Bindings   []terminal.Binding    `json:"bindings"`
+}
+
+func (c *Core) registerNativePanes(r *command.Registry) error {
+	if err := command.Register(r, command.Definition{Name: "native.session", Version: 1, Description: "Reconcile native placements and inspect buffers without launching missing programs.", Effects: []string{"buffer.bind"}}, func(ctx context.Context, _ struct{}) (NativeSession, error) {
+		c.refresh.Lock()
+		defer c.refresh.Unlock()
+		return c.nativeSession(ctx)
+	}); err != nil {
+		return err
+	}
+	for _, name := range []string{"pane.edit", "pane.split", "tab.reorder", "tab.merge", "terminal.borrow", "terminal.return"} {
+		if err := command.Register(r, command.Definition{Name: name, Version: 1, Description: "Revision-checked native placement operation; preserves existing terminal identity and fences input before transfer.", Effects: []string{"buffer.save", "terminal.placement"}, SensitiveArguments: []string{"view", "definition.args", "definition.environment"}}, func(ctx context.Context, args PaneArgs) (Buffers, error) {
+			c.refresh.Lock()
+			defer c.refresh.Unlock()
+			return c.paneOperation(ctx, name, args)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (c *Core) placementOperations(ctx context.Context) (map[string]placementOperation, map[string]int64, error) {
+	docs, err := c.store.Documents(ctx, placementOperationKind)
+	if err != nil {
+		return nil, nil, err
+	}
+	ops := map[string]placementOperation{}
+	revs := map[string]int64{}
+	for _, d := range docs {
+		var op placementOperation
+		if json.Unmarshal(d.Data, &op) != nil || op.Fingerprint == "" || (op.Phase != "intent" && op.Phase != "committed" && op.Phase != "complete") {
+			return nil, nil, fmt.Errorf("invalid native placement journal")
+		}
+		ops[d.ID] = op
+		revs[d.ID] = d.Revision
+	}
+	return ops, revs, nil
+}
+func (c *Core) checkNativeReservations(ctx context.Context, ids []string, except string) error {
+	ops, _, err := c.placementOperations(ctx)
+	if err != nil {
+		return err
+	}
+	for id, op := range ops {
+		if id == except || op.Phase == "complete" {
+			continue
+		}
+		for _, e := range op.Edits {
+			if slices.Contains(ids, e.Buffer.WorkspaceID) {
+				return &command.Error{Code: "placement_pending", Message: "buffer has a pending operation; reconcile native.session before editing"}
+			}
+		}
+	}
+	return nil
+}
+func (c *Core) checkManagedBuffers(ctx context.Context, ids []string) error {
+	docs, err := c.store.Documents(ctx, managedBufferKind)
+	if err != nil {
+		return err
+	}
+	for _, d := range docs {
+		if slices.Contains(ids, d.ID) {
+			return &command.Error{Code: "managed_buffer", Message: "use pane.edit, pane.split or transfer commands for managed native buffers"}
+		}
+	}
+	return nil
+}
+func nativeBindings(docs []SavedBuffer) []terminal.Binding {
+	result := []terminal.Binding{}
+	for _, d := range docs {
+		for _, t := range d.Buffer.Terminals {
+			b := terminal.Binding{TerminalID: t.ID, Version: 1}
+			for _, other := range docs {
+				for _, tab := range other.Buffer.Tabs {
+					for _, n := range tab.Nodes {
+						if n.TerminalID == t.ID && n.Kind == "pane" {
+							b.Location = buffer.Location{WorkspaceID: other.Buffer.WorkspaceID, TabID: tab.ID, PaneID: n.ID}
+						}
+					}
+				}
+			}
+			result = append(result, b)
+		}
+	}
+	slices.SortFunc(result, func(a, b terminal.Binding) int {
+		if a.TerminalID < b.TerminalID {
+			return -1
+		}
+		if a.TerminalID > b.TerminalID {
+			return 1
+		}
+		return 0
+	})
+	return result
+}
+func (c *Core) hostCall(ctx context.Context, epoch, op string, p *terminal.Placement) (terminal.Response, error) {
+	return terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: op, Epoch: epoch, Placement: p})
+}
+func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
+	response, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "hello"})
+	if err != nil {
+		return NativeSession{}, err
+	}
+	if !slices.Contains(response.Status.Capabilities, "native-placement-v1") {
+		return NativeSession{}, &command.Error{Code: "protocol_mismatch", Message: "host lacks native placements; preserve its programs and use its compatible client"}
+	}
+	ops, revs, err := c.placementOperations(ctx)
+	if err != nil {
+		return NativeSession{}, err
+	}
+	ids := make([]string, 0, len(ops))
+	for id := range ops {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if ops[id].Phase != "complete" {
+			if _, err = c.applyPlacement(ctx, id, ops[id], revs[id], response.Status.Epoch); err != nil {
+				return NativeSession{}, err
+			}
+		}
+	}
+	saved, err := c.loadBuffers(ctx)
+	if err != nil {
+		return NativeSession{}, err
+	}
+	if err = buffer.ValidateSet(func() []buffer.Document {
+		d := []buffer.Document{}
+		for _, s := range saved {
+			d = append(d, s.Buffer)
+		}
+		return d
+	}()); err != nil {
+		return NativeSession{}, err
+	}
+	for _, s := range saved {
+		for _, t := range s.Buffer.Terminals {
+			for _, info := range response.Status.Terminals {
+				if info.TerminalID == t.ID && info.WorkspaceID != s.Buffer.WorkspaceID {
+					return NativeSession{}, fmt.Errorf("terminal runtime owner differs from saved owner")
+				}
+			}
+		}
+	}
+	managed, err := c.store.Documents(ctx, managedBufferKind)
+	if err != nil {
+		return NativeSession{}, err
+	}
+	for _, s := range saved {
+		if !slices.ContainsFunc(managed, func(d store.Document) bool { return d.ID == s.Buffer.WorkspaceID }) {
+			if _, err = c.store.PutDocument(ctx, managedBufferKind, s.Buffer.WorkspaceID, struct{}{}, 0); err != nil {
+				return NativeSession{}, err
+			}
+		}
+	}
+	binding, err := c.hostCall(ctx, response.Status.Epoch, "placement", &terminal.Placement{OperationID: "initial", After: nativeBindings(saved)})
+	if err != nil {
+		return NativeSession{}, err
+	}
+	inspected, err := c.inspectBuffers(ctx, "")
+	snapshot, _ := c.Snapshot("")
+	return NativeSession{Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
+}
+
+func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (Buffers, error) {
+	invalid := func(msg string) (Buffers, error) {
+		return Buffers{}, &command.Error{Code: "invalid_arguments", Message: msg}
+	}
+	if args.RequestID == "" || len(args.RequestID) > 128 || args.WorkspaceID == "" || len(args.ExpectedRevisions) < 1 || len(args.ExpectedRevisions) > 2 {
+		return invalid("operation requires a bounded request ID, workspace and one or two expected revisions")
+	}
+	fingerprintArgs := args
+	fingerprintArgs.View = ""
+	raw, _ := json.Marshal(struct {
+		Kind string
+		Args PaneArgs
+	}{kind, fingerprintArgs})
+	sum := sha256.Sum256(raw)
+	fingerprint := fmt.Sprintf("%x", sum)
+	id := "placement_" + fmt.Sprintf("%x", sha256.Sum256([]byte(args.RequestID)))[:32]
+	ops, revs, err := c.placementOperations(ctx)
+	if err != nil {
+		return Buffers{}, err
+	}
+	host, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "hello"})
+	if err != nil {
+		return Buffers{}, err
+	}
+	if old, ok := ops[id]; ok {
+		if old.Fingerprint != fingerprint {
+			return Buffers{}, &command.Error{Code: "conflict", Message: "request ID already used with different arguments"}
+		}
+		return c.applyPlacement(ctx, id, old, revs[id], host.Status.Epoch)
+	}
+	if _, err = terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "view.check", Epoch: host.Status.Epoch, Claim: &terminal.ViewClaim{WorkspaceID: args.WorkspaceID, Token: args.View}}); err != nil {
+		return Buffers{}, err
+	}
+	if len(ops) >= terminal.MaxReceipts {
+		return Buffers{}, &command.Error{Code: "resource_limit", Message: "placement operation journal is full; retained IDs cannot be forgotten safely"}
+	}
+	ids := []string{}
+	for id := range args.ExpectedRevisions {
+		ids = append(ids, id)
+	}
+	if err = c.checkNativeReservations(ctx, ids, ""); err != nil {
+		return Buffers{}, err
+	}
+	saved, err := c.loadBuffers(ctx)
+	if err != nil {
+		return Buffers{}, err
+	}
+	docs := []buffer.Document{}
+	selected := -1
+	for i, s := range saved {
+		docs = append(docs, s.Buffer)
+		if expected, ok := args.ExpectedRevisions[s.Buffer.WorkspaceID]; ok && expected != s.Revision {
+			return Buffers{}, &command.Error{Code: "conflict", Message: "buffer revision changed; inspect before retrying"}
+		}
+		if s.Buffer.WorkspaceID == args.WorkspaceID {
+			selected = i
+		}
+	}
+	if selected < 0 {
+		return invalid("selected buffer is not saved")
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(saved, func(s SavedBuffer) bool { return s.Buffer.WorkspaceID == id }) {
+			return invalid("affected buffer is not saved")
+		}
+	}
+	if err = buffer.ValidateSet(docs); err != nil {
+		return invalid(err.Error())
+	}
+	original := slices.Clone(docs)
+	var launch *terminal.Launch
+	switch kind {
+	case "pane.edit":
+		docs[selected], err = buffer.Edit(docs[selected], args.Change)
+	case "tab.reorder":
+		docs[selected], err = buffer.Reorder(docs[selected], args.Change.TabID, args.Position)
+	case "tab.merge", "terminal.borrow":
+		if args.Destination.WorkspaceID != args.WorkspaceID {
+			return invalid("transfer destination must be the initiating buffer")
+		}
+		if kind == "tab.merge" && args.Source.WorkspaceID != args.Destination.WorkspaceID {
+			return invalid("local merge requires two tabs in the same buffer")
+		}
+		docs, err = buffer.Transfer(docs, args.Source, args.Destination, "loan_"+id[10:], args.Change)
+	case "terminal.return":
+		allowed := false
+		for _, doc := range docs {
+			for _, loan := range doc.Loans {
+				if loan.ID == args.LoanID && (loan.Source.WorkspaceID == args.WorkspaceID || loan.Destination.WorkspaceID == args.WorkspaceID) {
+					allowed = true
+				}
+			}
+		}
+		if !allowed {
+			return invalid("return must originate at the loan source or destination")
+		}
+		docs, err = buffer.Return(docs, args.LoanID)
+	case "pane.split":
+		if len(host.Status.Terminals) >= terminal.MaxTerminals {
+			return Buffers{}, &command.Error{Code: "resource_limit", Message: "host retains eight terminal IDs, including stopped programs; hiding does not free a slot"}
+		}
+		if args.Definition == nil || args.Definition.WorkspaceID != args.WorkspaceID {
+			return invalid("fresh split requires an explicit owned launch definition")
+		}
+		if err = args.Definition.Validate(); err == nil {
+			err = c.validateTerminalDirectory(ctx, *args.Definition)
+		}
+		if err != nil {
+			return Buffers{}, err
+		}
+		tid := "term_" + id[10:]
+		d := docs[selected]
+		d.Terminals = slices.Clone(d.Terminals)
+		d.Terminals = append(d.Terminals, buffer.Terminal{ID: tid})
+		change := args.Change
+		change.Operation = "place"
+		change.TerminalID = tid
+		change.PaneID = "pane_" + id[10:]
+		if change.TargetPaneID != "" {
+			change.SplitID = "split_" + id[10:]
+		}
+		docs[selected], err = buffer.Edit(d, change)
+		launch = &terminal.Launch{RequestID: id, TerminalID: tid, Generation: 1, Definition: *args.Definition}
+	}
+	if err != nil {
+		return invalid(err.Error())
+	}
+	if err = buffer.ValidateSet(docs); err != nil {
+		return invalid(err.Error())
+	}
+	op := placementOperation{Kind: kind, Fingerprint: fingerprint, Epoch: host.Status.Epoch, Phase: "intent", Placement: terminal.Placement{OperationID: id, View: args.View}, Launch: launch}
+	for i, d := range docs {
+		if !reflect.DeepEqual(d, original[i]) {
+			rev, ok := args.ExpectedRevisions[d.WorkspaceID]
+			if !ok {
+				return invalid("all affected buffers require their expected revisions")
+			}
+			op.Edits = append(op.Edits, BufferEdit{ExpectedRevision: rev, Buffer: d})
+		}
+	}
+	if len(op.Edits) == 0 {
+		return invalid("operation makes no change")
+	}
+	bindings, err := c.hostCall(ctx, host.Status.Epoch, "placement", nil)
+	if err != nil {
+		return Buffers{}, err
+	}
+	afterDocs := make([]SavedBuffer, len(docs))
+	for i, d := range docs {
+		afterDocs[i].Buffer = d
+	}
+	after := nativeBindings(afterDocs)
+	for _, a := range after {
+		before := terminal.Binding{TerminalID: a.TerminalID, Version: 1}
+		for _, b := range bindings.Bindings {
+			if b.TerminalID == a.TerminalID {
+				before = b
+				break
+			}
+		}
+
+		if before.Location != a.Location {
+			a.Version = before.Version + 1
+			op.Placement.Before = append(op.Placement.Before, before)
+			op.Placement.After = append(op.Placement.After, a)
+		}
+	}
+	// Geometry-only edits need no input fence. Transfers require the host-held
+	// view token; another buffer's writable view can never be displaced.
+	if len(op.Placement.Before) > 0 && args.View == "" {
+		return invalid("live placement changes require the initiating view claim")
+	}
+	rev, err := c.store.PutDocument(ctx, placementOperationKind, id, op, 0)
+	if err != nil {
+		return Buffers{}, err
+	}
+	return c.applyPlacement(ctx, id, op, rev, host.Status.Epoch)
+}
+
+func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperation, revision int64, epoch string) (Buffers, error) {
+	if op.Phase == "complete" {
+		if op.Error != nil {
+			return Buffers{}, op.Error
+		}
+		return c.inspectBuffers(ctx, "")
+	}
+	finish := func(cause error) (Buffers, error) {
+		var coded *command.Error
+		if cause != nil {
+			if !errors.As(cause, &coded) {
+				coded = &command.Error{Code: "operation_failed", Message: "placement could not be applied; inspect saved arrangement"}
+			}
+			op.Error = coded
+		}
+		op.Phase = "complete"
+		op.Launch = nil
+		op.Edits = nil
+		op.Placement = terminal.Placement{OperationID: id}
+		if _, err := c.store.PutDocument(ctx, placementOperationKind, id, op, revision); err != nil {
+			return Buffers{}, err
+		}
+		if cause != nil {
+			return Buffers{}, cause
+		}
+		return c.inspectBuffers(ctx, "")
+	}
+	if op.Epoch != epoch {
+		// Host loss cannot preserve PTYs. Retain desired committed metadata and
+		// settle the old operation without dispatching a launch to the new epoch.
+		_, err := finish(&command.Error{Code: "host_lost", Message: "placement host was lost; no program was relaunched"})
+		if err != nil {
+			var coded *command.Error
+			if !errors.As(err, &coded) || coded.Code != "host_lost" {
+				return Buffers{}, err
+			}
+		}
+		return c.inspectBuffers(ctx, "")
+	}
+	if op.Phase == "intent" {
+		if len(op.Placement.Before) > 0 {
+			bindings, err := c.hostCall(ctx, epoch, "placement", nil)
+			if err != nil {
+				return Buffers{}, err
+			}
+			missing := []terminal.Binding{}
+			for _, before := range op.Placement.Before {
+				if !slices.ContainsFunc(bindings.Bindings, func(b terminal.Binding) bool { return b.TerminalID == before.TerminalID }) {
+					if before.Version != 1 || before.Location != (buffer.Location{}) {
+						return finish(&command.Error{Code: "stale_binding", Message: "expected placement is missing from this host"})
+					}
+					missing = append(missing, before)
+				}
+			}
+			if len(missing) > 0 {
+				if _, err = c.hostCall(ctx, epoch, "placement", &terminal.Placement{OperationID: id, After: missing}); err != nil {
+					return Buffers{}, err
+				}
+			}
+		}
+		if len(op.Placement.Before) > 0 {
+			if _, err := c.hostCall(ctx, epoch, "placement.prepare", &op.Placement); err != nil {
+				var coded *command.Error
+				if errors.As(err, &coded) && (coded.Code == "writer_busy" || coded.Code == "stale_binding") {
+					return finish(err)
+				}
+				return Buffers{}, err
+			}
+		}
+		op.Phase = "committed"
+		_, err := c.saveBuffersWith(ctx, BufferSave{Edits: op.Edits}, []store.DocumentUpdate{{Kind: placementOperationKind, ID: id, ExpectedRevision: revision, Value: op}})
+		if err != nil {
+			// Inspect the journal before aborting: a lost commit acknowledgement must
+			// never roll back a compound edit that reached SQLite.
+			current, revs, readErr := c.placementOperations(ctx)
+			if readErr != nil {
+				return Buffers{}, err
+			}
+			if current[id].Phase == "committed" {
+				op = current[id]
+				revision = revs[id] - 1
+			} else {
+				if len(op.Placement.Before) > 0 {
+					if _, abortErr := c.hostCall(ctx, epoch, "placement.abort", &op.Placement); abortErr != nil {
+						return Buffers{}, abortErr
+					}
+				}
+				return finish(err)
+			}
+		}
+		revision++
+	}
+	if len(op.Placement.Before) > 0 {
+		if _, err := c.hostCall(ctx, epoch, "placement.finish", &op.Placement); err != nil {
+			return Buffers{}, err
+		}
+	}
+	if op.Launch != nil {
+		if _, err := c.ensureTerminal(ctx, id, *op.Launch, "ensure"); err != nil {
+			var coded *command.Error
+			if errors.As(err, &coded) && (coded.Code == "resource_limit" || coded.Code == "workspace_unavailable" || coded.Code == "invalid_arguments") {
+				return finish(err)
+			}
+			return Buffers{}, err
+		}
+	}
+	return finish(nil)
+}

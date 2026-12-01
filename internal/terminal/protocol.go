@@ -122,6 +122,17 @@ func ServeReady(ctx context.Context, dir string, ready func()) error {
 					return
 				}
 				hello = true
+				if req.Op == "view" {
+					h.serveView(ctx, conn, req)
+					return
+				}
+				if req.Op == "placement" || req.Op == "placement.prepare" || req.Op == "placement.finish" || req.Op == "placement.abort" {
+					result := h.placement(ctx, req)
+					if writeFrame(conn, result) != nil {
+						return
+					}
+					continue
+				}
 				if req.Op == "attach" {
 					h.serveAttachment(ctx, conn, req)
 					return

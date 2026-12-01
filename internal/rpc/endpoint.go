@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,7 +19,11 @@ import (
 func SocketPath(stateDir string) string {
 	abs := workspace.CanonicalPath(stateDir)
 	sum := sha256.Sum256([]byte(abs))
-	return filepath.Join(fmt.Sprintf("/tmp/supertree-next-%d", os.Getuid()), fmt.Sprintf("%x.sock", sum[:16]))
+	root := fmt.Sprintf("/tmp/supertree-next-%d", os.Getuid())
+	if sandbox := os.Getenv("SUPERTREE_TEST_SANDBOX"); sandbox != "" {
+		root = filepath.Join(sandbox, "core-sockets")
+	}
+	return filepath.Join(root, fmt.Sprintf("%x.sock", sum[:16]))
 }
 
 // PrivateDir creates only owner-accessible daemon directories. Existing foreign,
@@ -46,6 +51,9 @@ type Endpoint struct {
 // Listen holds a per-state lock, even with an explicitly overridden socket.
 // A crashed daemon releases the lock; only then may its stale socket be removed.
 func Listen(stateDir, socket string) (*Endpoint, error) {
+	if err := testScope(stateDir); err != nil {
+		return nil, err
+	}
 	dir := filepath.Join(stateDir, "next")
 	if err := PrivateDir(dir); err != nil {
 		return nil, err
@@ -118,4 +126,19 @@ func Running(stateDir string) (bool, error) {
 		return false, err
 	}
 	return false, nil
+}
+
+// Test sockets alone cannot isolate a database lock. Reject a test state path
+// outside its runner before creating markers, locks or opening the store.
+func testScope(stateDir string) error {
+	sandbox := os.Getenv("SUPERTREE_TEST_SANDBOX")
+	if sandbox == "" {
+		return nil
+	}
+	root, dir := workspace.CanonicalPath(sandbox), workspace.CanonicalPath(stateDir)
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return fmt.Errorf("test daemon state must be inside its isolated runner")
+	}
+	return nil
 }

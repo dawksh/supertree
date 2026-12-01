@@ -6,6 +6,54 @@ test_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 test_real_tmux=$(command -v tmux || true)
 test_sandbox=$(mktemp -d /tmp/st-local-tests.XXXXXX)
 cleanup_test_sandbox() {
+  if [ -d "$test_sandbox/core-sockets" ]; then
+    if ! python3 - "$test_sandbox" <<'CORE_CLEANUP'
+import fcntl, json, os, pathlib, socket, stat, sys, time
+root = pathlib.Path(sys.argv[1]).resolve()
+for path in (root / "core-sockets").glob("*.sock"):
+    try:
+        info = path.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            raise RuntimeError("unsafe core test socket")
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.settimeout(5)
+            conn.connect(str(path))
+            stream = conn.makefile("rwb", buffering=0)
+            def call(method):
+                stream.write((json.dumps(dict(jsonrpc="2.0", id=1, method=method, params={})) + "\n").encode())
+                raw = stream.readline(8 * 1024 * 1024 + 1)
+                if len(raw) > 8 * 1024 * 1024:
+                    raise RuntimeError("oversized core cleanup response")
+                reply = json.loads(raw)
+                if reply.get("error"):
+                    raise RuntimeError("core test daemon refused cleanup")
+                return reply["result"]
+            status = call("daemon.status")
+            state = pathlib.Path(status["state_dir"]).resolve()
+            if not state.is_relative_to(root) or status["socket"] != str(path):
+                raise RuntimeError("core test daemon escaped runner scope")
+            lock = os.open(state / "next" / "daemon.lock", os.O_RDWR | os.O_NOFOLLOW)
+            try:
+                call("daemon.stop")
+                deadline = time.monotonic() + 30
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() > deadline:
+                            raise RuntimeError("core test daemon did not stop")
+                        time.sleep(.02)
+            finally:
+                os.close(lock)
+    except (FileNotFoundError, ConnectionRefusedError):
+        pass
+CORE_CLEANUP
+    then
+      printf 'test-local: core cleanup failed; preserving private state at %s\n' "$test_sandbox" >&2
+      return 1
+    fi
+  fi
   # Native hosts are addressed only through sockets created inside this runner.
   # Ask them to stop owned jobs and wait for their process-held lock, never kill
   # a PID taken from a file or touch the developer's normal host namespace.

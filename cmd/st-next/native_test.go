@@ -36,6 +36,9 @@ type nativePTY struct {
 }
 
 func startNativePTY(t *testing.T, binary, dir string, target terminal.Target, columns, rows int) *nativePTY {
+	return startNativeClientPTY(t, binary, []string{"native", "attach", "--state", dir, "--terminal", target.TerminalID, "--generation", "1"}, columns, rows)
+}
+func startNativeClientPTY(t *testing.T, binary string, args []string, columns, rows int) *nativePTY {
 	t.Helper()
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -69,7 +72,8 @@ func startNativePTY(t *testing.T, binary, dir string, target terminal.Target, co
 	// A terminal's shell/session survives its foreground client's exit. Without
 	// this parent Darwin revokes the slave, making post-exit ioctls invalid.
 	script := `result=$1; release=$2; shift 2; "$@"; result_code=$?; printf '%s\n' "$result_code" > "$result"; while [ ! -e "$release" ]; do sleep .02; done; exit "$result_code"`
-	cmd := exec.Command("/bin/sh", "-c", script, "native-pty-test", clientExit, release, binary, "native", "attach", "--state", dir, "--terminal", target.TerminalID, "--generation", "1")
+	cmdArgs := append([]string{"-c", script, "native-pty-test", clientExit, release, binary}, args...)
+	cmd := exec.Command("/bin/sh", cmdArgs...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
