@@ -351,13 +351,20 @@ are remembered per buffer for this client. Navigation works while the control
 daemon is offline and never runs Git or saves a layout.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation uses
-instant changes, without animation timers. The host retains at most 24
-terminal IDs, including stopped programs, and 128 historical launch receipts.
+instant changes, without animation timers. By default the host retains at most
+24 terminal IDs, including stopped programs, and 4,096 historical launch receipts.
+A stopped host can be configured for up to 128 retained terminals; admission also
+requires sufficient memory reservation (see capacity below).
 Removing a worktree frees its terminals' live slots and screens; receipts remain
 to reject delayed duplicate launches. Exhausting the receipt bound fails closed
 for new starts while existing programs remain usable. Placement
-history retains 128 request outcomes; hiding a pane does not free a terminal or
-history slot.
+history retains 4,096 request outcomes; hiding a pane does not free a terminal or
+history slot. The unbound palette action "Release a hidden stopped terminal slot"
+releases an owned, unplaced, unloaned terminal and discards its retained screen,
+with Cancel selected first. It refuses running sessions, including surviving
+background jobs. The durable retired identity and launch replay guards remain.
+Interrupted retirement metadata cleanup reconciles on the next native session;
+it never stops a program implicitly.
 
 The native workbench uses a two-row header with a worktree breadcrumb and
 numbered tabs. The sidebar lists repositories and worktrees; the footer keeps
@@ -592,9 +599,17 @@ st next terminal host stop     --state /absolute/private/native-host
 receipt health, writer terminal IDs, writable workspace IDs and pending placement
 IDs. It works without the control daemon, including with an unavailable or older
 host. It omits argv, environment values, view/input tokens, screens and raw logs.
-The private receipt journal still contains launch definitions needed for restart;
-keep its directory private and review it before sharing. Host errors do not echo
-launch payloads or damaged journal contents.
+The private receipt database retains current launch definitions needed for
+restart, separately from indexed historical fingerprints and compact outcomes.
+Historical definitions are removed when a generation advances or an identity is
+retired. The first start with the indexed format migrates a copy of the version-1
+journal and retains its byte-exact private `receipts-v1.json` backup. That backup
+can contain old argv/environment values: keep the entire directory private and
+review it before sharing. Host errors do not echo launch payloads or damaged state.
+The version-2 `receipts.json` marker makes older stopped binaries refuse the
+namespace rather than overlook replay guards; keep the matching new binary.
+An already loaded older host is never migrated or restarted automatically.
+Corrupt, unsafe or future-version state fails closed without speculative repair.
 
 `drain` pauses new launches and restarts for the current host epoch. Existing
 programs, attachment, input, resize, stop and same-request receipt reconciliation
@@ -623,7 +638,8 @@ for new work. An ordinary explicit host start can also replace its stale socket.
 | CLI binary replaced while host is loaded | The loaded host keeps its own executable/process lifetime. Clients check wire version and operation capabilities before effects. Compatible v1 clients attach; mismatches explain keeping the host and using its matching client. |
 
 The native wire version remains 1; additive operations require advertised
-capabilities and do not change existing hello/attachment/journal fields. A new
+capabilities and preserve existing hello/attachment fields. The private receipt
+storage migration is versioned separately from the wire protocol. A new
 client checks the control schema and required host features before opening new
 programs. An older loaded host can lack takeover, drain and extended diagnostics;
 that does not prevent its existing attachment features from working. A restart
@@ -631,10 +647,32 @@ is never forced to obtain a capability. Keep a matching client binary available
 before replacing an experimental installation; automatic installer retention,
 rollback and uninstall handling remain part of the native packaging milestone.
 
-Host limits are 24 retained terminal identities, 128 launch/restart receipts,
-2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per
-grapheme. Admission reserves 64 MiB per retained emulator (1.5 GiB per namespace);
-this is a conservative reservation, not a hard process-RSS or child-memory cap.
+Default host capacity is 24 retained terminal identities, 4,096 launch/restart
+receipts, 1,536 MiB of emulator reservations and a 128 MiB receipt database.
+Capacity is frozen at host startup. Configuration accepts 1–128 identities,
+64–8,192 MiB of reservations, 128–4,096 receipts and an 8–512 MiB database quota;
+existing inventory/history must fit. Quota exhaustion refuses new starts before
+spawning and never evicts replay guards or kills running programs. Reads, input,
+attachment and stopping remain available. Growing the quota requires an explicit
+host stop/start; config reload does not resize a loaded host.
+
+For a **fresh separate namespace**, initialize its native root before configuring
+the host subdirectory. This example reserves enough capacity for 60 terminals
+and four temporary jobs; it does not affect your existing native namespace:
+
+```sh
+st native daemon start --native-state /absolute/private/scale-native
+printf '%s\n' '{"version":1,"terminals":64,"memory_mib":4096,"receipts":4096,"ledger_mib":128}' |
+  st next terminal host configure --state /absolute/private/scale-native/native-host
+st next terminal host capacity --state /absolute/private/scale-native/native-host
+st native open --native-state /absolute/private/scale-native
+```
+
+For an existing namespace, drain admission and explicitly stop its programs and
+host first; configuration refuses a live host. Admission reserves 64 MiB per
+retained emulator, including lost/stopped definitions. This is a conservative
+reservation, not a hard process-RSS or child-memory cap. Screen bounds remain
+2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per grapheme.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified
 Unicode, legacy modifier-key and bounded mode-table patch; its MIT notice is
@@ -651,6 +689,9 @@ bash scripts/benchmark-native.sh
 # A longer idle sample and more latency samples, saved to an explicit directory:
 ST_NATIVE_PERF_IDLE_SECONDS=10 ST_NATIVE_PERF_SAMPLES=80 \
   bash scripts/benchmark-native.sh .dev/native-performance/my-run
+# Scale and exercise the same host for five minutes (model-free):
+ST_NATIVE_PERF_TREES=20 ST_NATIVE_PERF_IDLE_SECONDS=10 ST_NATIVE_PERF_SOAK_SECONDS=300 \
+  bash scripts/benchmark-native.sh .dev/native-performance/scale-soak
 ```
 
 It builds without the race detector, runs through the isolated test runner, and
@@ -658,22 +699,37 @@ creates six real worktrees with three raw `cat` terminals each plus one hidden
 output producer. No model calls, user worktrees, installed release or normal
 terminal/tmux state are used. The runner records raw latency samples and p50/p95,
 idle CPU deltas, sampled client/control/host RSS, parsed background-output bytes,
-and outer-terminal bytes in `workload.json`; `composition.txt` records separate
+outer-terminal bytes, SQLite receipt commits, bounded notification/coalescing
+counters, scrollback rows and grid cells in `workload.json`; `composition.txt` records separate
 in-process dispatch/composition benchmarks. `workload.log` retains verification
 of original program identities through switches, merge, detach and reconnect.
 The workload fails on functional errors rather than treating a skipped run as a
 successful measurement. Reports omit terminal contents, argv and environment.
 
 Keep terminal size, binary, machine and sample count comparable between runs.
-`ST_NATIVE_PERF_TREES` accepts 1–7 (default 6), `ST_NATIVE_PERF_SAMPLES` accepts
+`ST_NATIVE_PERF_TREES` accepts 1–20 (default 6), `ST_NATIVE_PERF_SAMPLES` accepts
 10–200 (default 40), and idle sampling accepts 2–30 seconds (default 3). These
 measure warm local Unix-socket paths at 120×36; the endpoint is ANSI parsed by
 an outer PTY fixture, including observer overhead, rather than physical terminal
 pixels or SSH/network latency. CPU uses BSD `ps` hundredths or Linux process
 ticks; very small deltas can be below that resolution. RSS samples exclude
 fixture children and are neither a hard memory cap nor a peak measurement.
-The 20-worktree/60-terminal target, durable history beyond the current limits,
-intermediate-frame counters and prolonged soak tests remain unverified here.
+Incremental host RSS per retained terminal includes shared-host allocation;
+it does not isolate emulator memory. `ST_NATIVE_PERF_SOAK_SECONDS` accepts 0–1,800
+(default 0); a positive soak requires at least three worktrees. With 20 worktrees,
+60 original programs and the hidden producer keep the same IDs, generations and
+PIDs through echo, resize, loan/return, hide/restore and stale-revision checks.
+The soak also runs real `git diff --check` jobs and a loopback HTTP server whose
+leader exits while a background child survives, checks that retirement refuses
+that live session, then stops/retires it explicitly. Real client detach/reattach,
+config reload and control restart reuse the same host. Reports sample CPU/RSS
+and check that idle, input, output and navigation do not commit receipt changes.
+A finite soak measures growth over that interval; it does not establish indefinite
+stability. Superseded screen notifications may coalesce; PTY bytes are still
+parsed into the authoritative screen. No typing path invokes Git or SQLite.
+Native background Git discovery backs off from one to ten seconds while unchanged;
+explicit workspace requests refresh immediately. The UI polls inventory every
+five seconds and observes view disconnection immediately.
 
 Initial Stage 12A sample, December 1, 2026: Go 1.24.6, 40 samples per latency path,
 eight reconnects, ten-second idle interval, six trees/19 terminals. The local
@@ -698,8 +754,9 @@ they exclude socket attachment and terminal display.
 On this Mac the Stage 11 baseline's 20 ms per-leader status polling consumed
 about 12% of one core with these 19 quiet terminals (three-second sample).
 The host now observes shared child-exit notifications with a conservative
-one-second fallback, preserving unreaped session leaders while background jobs
-remain. Reusing blank chrome cells also reduced measured composition allocation
+ten-second safety fallback, preserving unreaped session leaders while background
+jobs remain. Explicit stop wakes that wait immediately; a surviving background
+session is checked at 100 ms intervals. Reusing blank chrome cells also reduced measured composition allocation
 from 1.42 MB/9,947 allocations to 0.75 MB/4,025 allocations per frame.
 Those initial samples include the decoder's 50 ms wait for short Option
 sequences. A subsequent input-reader change normalizes complete, unambiguous
@@ -717,6 +774,38 @@ shared machines: follow-up client/control/host idle CPU was 0.3/2.4/0.9% and
 visible-switch, aggregate idle CPU below 1%, and noisy-input latency below 50 ms
 on Linux are not yet met. These samples do not establish physical-display
 latency or long-running stability.
+
+Stage 12 scale/soak sample, December 2, 2026, on the same reference machines:
+20 worktrees, 60 original terminals plus one hidden producer, 40 samples per
+latency path, eight reconnects, ten-second idle interval and a 300-second soak.
+Each run kept one host epoch and all original program IDs/generations/PIDs.
+The Mac completed 150 cycles and Linux 144; each completed 15 controller
+restarts, 15 config reloads, 15 finite Git jobs and 15 background-server lifecycles.
+
+| Scale measurement | M3 Pro | Linux VM |
+|---|---:|---:|
+| Quiet / noisy single-character echo p95 | 19.6 / 19.7 ms | 56.6 / 91.4 ms |
+| Tab / worktree switch to frame p95 | 20.2 / 38.8 ms | 70.9 / 102.8 ms |
+| Reconnect to three screens p95 | 68.8 ms | 380.3 ms |
+| Idle CPU: client / control / host, one-core percentages | 0.1 / 0.8 / 0.3% | 0.2 / 1.0 / 0.4% |
+| Idle writes / idle receipt commits / input-output receipt commits | 0 / 0 / 0 | 0 / 0 / 0 |
+| Initial incremental host RSS per retained terminal | 842 KiB | 804 KiB |
+| Host RSS: start / final / maximum sampled during soak | 167 / 352 / 369 MiB | 213 / 363 / 363 MiB |
+| Current definitions / compact outcomes after soak | 61 / 91 | 61 / 91 |
+| Maximum observed notification queue per view / history per terminal | 1 / 256 rows | 1 / 256 rows |
+
+RSS rose during warm-up, then fluctuated around 347–369 MiB in the Mac's last
+seven samples and 363 MiB in Linux's last seven. The initial incremental figure
+includes shared overhead and is not the steady-state cost of an isolated emulator.
+The hidden producer contributed about 22 MB / 28 MB of parsed bytes, respectively.
+Host counters observed 0 / 33 coalesced screen notifications; a focused slow-reader
+test separately verifies superseded snapshots coalesce while all printed lines
+remain in the authoritative screen. Storage migration, 140 restart generations,
+quota refusal and interrupted retirement cleanup have separate behavioral tests.
+These runs establish the measured five-minute interval only. Visible switching,
+aggregate idle CPU, Linux echo and Linux reconnect still miss proposed budgets;
+further tuning and hours-long real daily-use evidence remain necessary before a
+stable performance claim.
 
 Try this checkout through the usual worktree, agent, Neovim, and shell workflow.
 The Go controls are an optional addition to that workspace.

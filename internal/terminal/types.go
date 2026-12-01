@@ -19,7 +19,7 @@ import (
 const (
 	ProtocolVersion = 1
 	MaxTerminals    = 24
-	MaxReceipts     = 128
+	MaxReceipts     = 4096
 	MaxMessage      = 8 << 20
 	MaxRequest      = 512 << 10 // includes JSON escaping of a 64 KiB paste.
 	MaxDefinition   = 32 << 10
@@ -167,6 +167,8 @@ type Ack struct {
 }
 
 type Response struct {
+	Capacity    *Capacity      `json:"capacity,omitempty"`
+	Metrics     *Metrics       `json:"metrics,omitempty"`
 	History     *History       `json:"history,omitempty"`
 	Diagnostics *Diagnostics   `json:"diagnostics,omitempty"`
 	Active      []Info         `json:"active,omitempty"`

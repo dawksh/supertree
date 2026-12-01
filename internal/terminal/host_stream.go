@@ -86,6 +86,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	if sendSnapshot(send, boundScreen(initial, req.Binding), info) != nil {
 		return
 	}
+	p.snapshots.Add(1)
 	lastPaint := time.Now()
 	lastSequence := initial.Sequence
 	timer := time.NewTimer(time.Hour)
@@ -109,6 +110,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 				if sendSnapshot(send, boundScreen(frame, req.Binding), current) != nil {
 					return
 				}
+				p.snapshots.Add(1)
 				lastPaint = time.Now()
 				lastSequence = frame.Sequence
 			} else if send(message) != nil {
@@ -133,6 +135,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 					return
 				}
 				lastSequence = frame.Sequence
+				p.snapshots.Add(1)
 				lastPaint = time.Now()
 			}
 		}

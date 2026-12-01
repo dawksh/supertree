@@ -372,6 +372,11 @@ func (c *Core) Poll(ctx context.Context, interval time.Duration, report func(err
 	defer watch.Wait()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	delay := interval
+	nextScan := time.Time{}
+	c.mu.Lock()
+	lastSequence := c.state.Sequence
+	c.mu.Unlock()
 	for {
 		select {
 		case <-ctx.Done():
@@ -380,8 +385,30 @@ func (c *Core) Poll(ctx context.Context, interval time.Duration, report func(err
 		case <-ticker.C:
 		case <-kick:
 		}
+		if c.native && interval >= time.Second {
+			c.mu.Lock()
+			sequence := c.state.Sequence
+			c.mu.Unlock()
+			// Keep a cheap activity tick, but back off Git/database discovery
+			// while unchanged. Explicit workspace requests still refresh now.
+			if sequence == lastSequence && time.Now().Before(nextScan) {
+				continue
+			}
+		}
 		if err := c.Refresh(ctx, "", Origin{Actor: "system"}); err != nil && ctx.Err() == nil {
 			report(err)
+		}
+		if c.native && interval >= time.Second {
+			c.mu.Lock()
+			sequence := c.state.Sequence
+			c.mu.Unlock()
+			if sequence == lastSequence {
+				delay = min(10*time.Second, max(interval, 2*delay))
+			} else {
+				delay = interval
+			}
+			lastSequence = sequence
+			nextScan = time.Now().Add(delay)
 		}
 	}
 }

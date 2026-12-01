@@ -27,6 +27,8 @@ type process struct {
 	outputDone, repliesDone, exited chan struct{}
 	pipeOnce, closeOnce             sync.Once
 	bytes                           atomic.Uint64
+	notices, coalesced, snapshots   atomic.Uint64
+	noticePeak                      atomic.Uint64
 	sequence                        uint64
 	geometry                        uint64
 	exitCode                        *int
@@ -36,6 +38,7 @@ type process struct {
 	subscribers                     map[chan struct{}]bool
 	disposed                        bool
 	writeBudget                     atomic.Int64
+	reapWake                        chan struct{}
 }
 
 func startProcess(d Definition) (*process, error) {
@@ -87,7 +90,7 @@ func startProcess(d Definition) (*process, error) {
 		cmd.Wait()
 		return nil, failure("spawn_failed", "terminal descriptor does not support deadlines")
 	}
-	p := &process{vt: vt.NewEmulator(d.Columns, d.Rows), cmd: cmd, pty: f, outputDone: make(chan struct{}), repliesDone: make(chan struct{}), exited: make(chan struct{}), sequence: 1, geometry: 1, subscribers: map[chan struct{}]bool{}}
+	p := &process{reapWake: make(chan struct{}, 1), vt: vt.NewEmulator(d.Columns, d.Rows), cmd: cmd, pty: f, outputDone: make(chan struct{}), repliesDone: make(chan struct{}), exited: make(chan struct{}), sequence: 1, geometry: 1, subscribers: map[chan struct{}]bool{}}
 	p.vt.SetScrollbackSize(ScrollbackLines)
 	// Do not retain arbitrary link/title/cwd strings in cells/history. Their
 	// parser buffer is bounded upstream; none is a supported outer side effect.
@@ -142,7 +145,8 @@ func (p *process) reapSession() {
 		} else {
 			select {
 			case <-changed:
-			case <-time.After(time.Second):
+			case <-p.reapWake:
+			case <-time.After(10 * time.Second):
 				// A conservative fallback for delayed/coalesced notifications or
 				// temporarily unreadable OS status, without per-terminal 50 Hz scans.
 			}
@@ -273,6 +277,10 @@ func (p *process) stop(force bool) error {
 			}
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case p.reapWake <- struct{}{}:
+	default:
 	}
 	select {
 	case <-p.exited:

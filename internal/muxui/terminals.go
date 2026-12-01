@@ -1,8 +1,12 @@
 package muxui
 
 import (
+	"encoding/json"
 	"fmt"
 
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/rpc"
+	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/workflow"
 )
 
@@ -29,6 +33,44 @@ func (u *workspaceUI) focusTerminal(id string) bool {
 		}
 	}
 	return false
+}
+
+func (u *workspaceUI) retirePicker() {
+	items := []menuItem{}
+	if saved := u.saved(); saved != nil {
+		for _, owned := range saved.Buffer.Terminals {
+			id := owned.ID
+			placed := false
+			for _, other := range u.data.Buffers.Buffers {
+				for _, tab := range other.Buffer.Tabs {
+					for _, node := range tab.Nodes {
+						placed = placed || node.TerminalID == id
+					}
+				}
+			}
+			info := u.terminalInfo(id)
+			if placed || (info.State != "exited" && info.State != "failed-to-start" && info.State != "lost") {
+				continue
+			}
+			a := core.TerminalRetireArgs{WorkspaceID: u.workspace, ExpectedRevision: saved.Revision, Target: terminal.Target{TerminalID: id, Generation: info.Generation}}
+			label := u.programLabel(id)
+			if label == "" {
+				label = id
+			}
+			items = append(items, menuItem{label: label, meta: info.State, mutates: true, run: func() {
+				u.menu = &picker{title: "Release stopped terminal slot and discard retained screen?", items: []menuItem{{label: "Cancel", run: func() {}}, {label: "Release terminal slot", danger: true, mutates: true, run: func() {
+					u.background("Releasing stopped terminal…", func() (core.NativeSession, error) {
+						raw, _ := json.Marshal(a)
+						if _, err := rpc.Call(u.ctx, u.socket, "terminal.retire", raw, rpc.Meta{}); err != nil {
+							return core.NativeSession{}, err
+						}
+						return readNativeSession(u.ctx, u.socket)
+					}, nil)
+				}}}}
+			}})
+		}
+	}
+	u.menu = &picker{title: "Release hidden stopped terminal · hide first; borrowed terminals must return", items: items}
 }
 
 // Terminal inventory is a keyboard path to stopped and hidden programs, not a

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -18,6 +19,7 @@ type Snapshot struct {
 // Attachment has one reader, one serialized mutation stream, and one latest
 // complete screen. Close releases its writer lease, never the PTY/program.
 type Attachment struct {
+	received, coalesced    atomic.Uint64
 	Attached               Attached
 	focusEvents            bool
 	conn                   net.Conn
@@ -81,7 +83,11 @@ func DialManagedAttachment(ctx context.Context, dir string, target Target, readO
 	return s, nil
 }
 func (a *Attachment) Snapshots() <-chan Snapshot { return a.frames }
-func (a *Attachment) Done() <-chan struct{}      { return a.done }
+
+// SnapshotCounts reports complete received snapshots and superseded queued
+// snapshots. Neither counter represents discarded emulator input/output bytes.
+func (a *Attachment) SnapshotCounts() (uint64, uint64) { return a.received.Load(), a.coalesced.Load() }
+func (a *Attachment) Done() <-chan struct{}            { return a.done }
 func (a *Attachment) Err() error {
 	a.errMu.Lock()
 	defer a.errMu.Unlock()
@@ -314,11 +320,13 @@ func (a *Attachment) read() {
 				continue
 			}
 			if base.Sequence >= last {
+				a.received.Add(1)
 				select {
 				case a.frames <- *pending:
 				default:
 					select {
 					case <-a.frames:
+						a.coalesced.Add(1)
 					default:
 					}
 					select {

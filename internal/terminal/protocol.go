@@ -242,6 +242,12 @@ func RequireCapabilities(status Status, capabilities ...string) error {
 }
 
 func operationCapability(op string) string {
+	if op == "capacity" {
+		return "host-capacity-v1"
+	}
+	if op == "metrics" {
+		return "terminal-metrics-v1"
+	}
 	switch op {
 	case "history":
 		return "history-snapshot-v1"

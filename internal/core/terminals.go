@@ -46,6 +46,9 @@ type ActiveTerminals struct {
 }
 
 func (c *Core) registerTerminals(r *command.Registry) error {
+	if err := command.Register(r, command.Definition{Name: "terminal.retire", Version: 1, Description: "Release an owned unplaced stopped terminal slot; retains durable replay guards.", Effects: []string{"terminal.retire", "buffer.save"}}, c.retireTerminal); err != nil {
+		return err
+	}
 	if err := command.Register(r, command.Definition{Name: "terminal.active", Version: 1, Description: "Inspect live terminal sessions, including background jobs after their shell exits.", Effects: []string{"read"}, Repeatable: true}, func(ctx context.Context, _ struct{}) (ActiveTerminals, error) {
 		active, err := terminal.Active(ctx, c.terminalDir())
 		if active == nil {
@@ -152,11 +155,15 @@ func (c *Core) validateTerminalDirectory(ctx context.Context, definition termina
 // ensureTerminal runs with refresh held. Persist before spawn; reconciling an
 // old intent across a new epoch can report lost, but can never execute it.
 func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch, operation string) (terminal.Info, error) {
-	intents, revisions, err := c.terminalIntents(ctx)
+	document, exists, err := c.store.Document(ctx, terminalIntentKind, id)
+	revisions := map[string]int64{id: document.Revision}
+	var intent terminalIntent
+	if exists && (json.Unmarshal(document.Data, &intent) != nil || intent.Version != 1 || intent.Launch.Definition.Validate() != nil) {
+		return terminal.Info{}, fmt.Errorf("invalid persisted native launch intent")
+	}
 	if err != nil {
 		return terminal.Info{}, err
 	}
-	intent, exists := intents[id]
 	if exists {
 		a, _ := json.Marshal(intent.Launch)
 		b, _ := json.Marshal(l)
@@ -177,7 +184,11 @@ func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch,
 		return terminal.Info{}, err
 	}
 	if !exists {
-		if len(intents) >= terminal.MaxReceipts {
+		count, err := c.store.CountDocuments(ctx, terminalIntentKind)
+		if err != nil {
+			return terminal.Info{}, err
+		}
+		if count >= terminal.MaxReceipts {
 			return terminal.Info{}, &command.Error{Code: "resource_limit", Message: "native launch intent bound reached"}
 		}
 		intent = terminalIntent{Version: 1, Epoch: status.Epoch, Operation: operation, Launch: l}

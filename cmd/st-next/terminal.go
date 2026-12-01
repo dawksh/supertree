@@ -35,7 +35,7 @@ func terminalHostRole(ctx context.Context, args []string) error {
 
 func terminalCommand(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
-		return &command.Error{Code: "invalid_arguments", Message: "usage: st next terminal <host start|serve|status|diagnose|drain|resume|repair|stop> --state <private-dir>; or ensure|inventory|inspect|screen|stop|restart"}
+		return &command.Error{Code: "invalid_arguments", Message: "usage: st next terminal <host start|serve|status|diagnose|drain|resume|repair|capacity|configure|stop> --state <private-dir>; or ensure|inventory|inspect|screen|stop|restart"}
 	}
 	host := args[0] == "host"
 	action := args[0]
@@ -59,6 +59,28 @@ func terminalCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	}
 	if host {
 		switch action {
+		case "configure":
+			data, err := io.ReadAll(io.LimitReader(stdin, 4097))
+			if err != nil {
+				return err
+			}
+			if len(data) > 4096 {
+				return &command.Error{Code: "invalid_arguments", Message: "capacity exceeds bound"}
+			}
+			var capacity terminal.Capacity
+			if err = decodeTerminalJSON(data, &capacity); err != nil {
+				return err
+			}
+			if err = terminal.ConfigureCapacity(ctx, *dir, capacity); err != nil {
+				return err
+			}
+			return json.NewEncoder(stdout).Encode(capacity)
+		case "capacity":
+			capacity, err := terminal.HostCapacity(ctx, *dir)
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(stdout).Encode(capacity)
 		case "diagnose", "repair":
 			var d terminal.Diagnostics
 			var err error

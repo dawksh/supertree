@@ -480,6 +480,11 @@ func (c *Core) saveBuffersWith(ctx context.Context, args BufferSave, extra []sto
 	if _, err := c.store.PutDocuments(ctx, append(updates, extra...)); err != nil {
 		return Buffers{}, err
 	}
+	c.bufferChanged(ctx, ids)
+	return c.inspectBuffers(ctx, "")
+}
+
+func (c *Core) bufferChanged(ctx context.Context, ids []string) {
 	c.mu.Lock()
 	c.state.Sequence++
 	c.state.CapturedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -490,5 +495,4 @@ func (c *Core) saveBuffersWith(ctx context.Context, args BufferSave, extra []sto
 	slices.Sort(ids)
 	c.publish(Event{SchemaVersion: command.SchemaVersion, Epoch: c.state.Epoch, Sequence: c.state.Sequence, Type: "buffer.changed", CapturedAt: c.state.CapturedAt, WorkspaceIDs: ids, Actor: origin.Actor, RequestID: origin.RequestID})
 	c.mu.Unlock()
-	return c.inspectBuffers(ctx, "")
 }

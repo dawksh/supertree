@@ -66,6 +66,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS identity_anchor ON identities(kind, anchor) WH
 CREATE INDEX IF NOT EXISTS identity_path ON identities(kind, path);
 CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS documents (kind TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,id));
+CREATE INDEX IF NOT EXISTS documents_phase ON documents(kind,json_extract(data,'$.phase'),id);
 PRAGMA user_version = 2;`)
 	}
 	if err != nil {

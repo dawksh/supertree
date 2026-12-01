@@ -117,31 +117,37 @@ func nativeCPUTime(text string) (float64, error) {
 }
 
 type nativePerformance struct {
-	Version         int                                  `json:"version"`
-	Complete        bool                                 `json:"complete"`
-	OS              string                               `json:"os"`
-	Architecture    string                               `json:"architecture"`
-	LogicalCPUs     int                                  `json:"logical_cpus"`
-	GoVersion       string                               `json:"go_version"`
-	Machine         string                               `json:"machine"`
-	Revision        string                               `json:"revision"`
-	Dirty           bool                                 `json:"dirty"`
-	TimeUTC         string                               `json:"time_utc"`
-	Trees           int                                  `json:"trees"`
-	Terminals       int                                  `json:"terminals"`
-	Columns         int                                  `json:"columns"`
-	Rows            int                                  `json:"rows"`
-	TerminalLimit   int                                  `json:"terminal_limit"`
-	ReceiptLimit    int                                  `json:"receipt_limit"`
-	Latencies       map[string]nativeLatency             `json:"latencies"`
-	Resources       map[string]map[string]nativeResource `json:"resources"`
-	IdleCPUPercent  map[string]float64                   `json:"idle_cpu_percent_one_core"`
-	IdleSeconds     float64                              `json:"idle_seconds"`
-	IdleOutputBytes uint64                               `json:"idle_outer_output_bytes"`
-	NoiseBytes      uint64                               `json:"noise_parsed_bytes"`
-	NoiseSeconds    float64                              `json:"noise_seconds"`
-	OuterBytes      uint64                               `json:"outer_output_bytes"`
-	Notes           []string                             `json:"notes"`
+	ActiveMetrics                *terminal.Metrics                    `json:"active_host_metrics,omitempty"`
+	Version                      int                                  `json:"version"`
+	Complete                     bool                                 `json:"complete"`
+	OS                           string                               `json:"os"`
+	Architecture                 string                               `json:"architecture"`
+	LogicalCPUs                  int                                  `json:"logical_cpus"`
+	GoVersion                    string                               `json:"go_version"`
+	Machine                      string                               `json:"machine"`
+	Revision                     string                               `json:"revision"`
+	Dirty                        bool                                 `json:"dirty"`
+	TimeUTC                      string                               `json:"time_utc"`
+	Trees                        int                                  `json:"trees"`
+	Terminals                    int                                  `json:"terminals"`
+	Columns                      int                                  `json:"columns"`
+	Rows                         int                                  `json:"rows"`
+	TerminalLimit                int                                  `json:"terminal_limit"`
+	ReceiptLimit                 int                                  `json:"receipt_limit"`
+	Latencies                    map[string]nativeLatency             `json:"latencies"`
+	Resources                    map[string]map[string]nativeResource `json:"resources"`
+	IdleCPUPercent               map[string]float64                   `json:"idle_cpu_percent_one_core"`
+	IdleSeconds                  float64                              `json:"idle_seconds"`
+	IdleReceiptCommits           uint64                               `json:"idle_receipt_commits"`
+	OutputReceiptCommits         uint64                               `json:"output_receipt_commits"`
+	IncrementalRSSPerTerminalKiB float64                              `json:"incremental_rss_per_terminal_kib"`
+	IdleOutputBytes              uint64                               `json:"idle_outer_output_bytes"`
+	NoiseBytes                   uint64                               `json:"noise_parsed_bytes"`
+	NoiseSeconds                 float64                              `json:"noise_seconds"`
+	OuterBytes                   uint64                               `json:"outer_output_bytes"`
+	Soak                         *nativeSoak                          `json:"soak,omitempty"`
+	Metrics                      *terminal.Metrics                    `json:"host_metrics,omitempty"`
+	Notes                        []string                             `json:"notes"`
 }
 
 // Opt-in, separate from normal correctness checks. Uses a release-mode binary,
@@ -164,8 +170,12 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		}
 		return fallback
 	}
-	trees := setting("ST_NATIVE_PERF_TREES", 6, 1, (terminal.MaxTerminals-1)/3)
+	trees := setting("ST_NATIVE_PERF_TREES", 6, 1, 20)
 	samples := setting("ST_NATIVE_PERF_SAMPLES", 40, 10, 200)
+	soakSeconds := setting("ST_NATIVE_PERF_SOAK_SECONDS", 0, 0, 1800)
+	if soakSeconds > 0 && trees < 3 {
+		t.Fatal("soak requires at least three worktrees")
+	}
 	idleSeconds := setting("ST_NATIVE_PERF_IDLE_SECONDS", 3, 2, 30)
 	r := nativePerformance{Version: 1, OS: runtime.GOOS, Architecture: runtime.GOARCH, LogicalCPUs: runtime.NumCPU(), GoVersion: runtime.Version(), Revision: os.Getenv("ST_NATIVE_PERF_REVISION"), Dirty: os.Getenv("ST_NATIVE_PERF_DIRTY") == "1", TimeUTC: time.Now().UTC().Format(time.RFC3339), Trees: trees, Terminals: trees*3 + 1, Columns: 120, Rows: 36, TerminalLimit: terminal.MaxTerminals, ReceiptLimit: terminal.MaxReceipts, Latencies: map[string]nativeLatency{}, Resources: map[string]map[string]nativeResource{}, IdleCPUPercent: map[string]float64{}, Notes: []string{
 		"Warm local Unix sockets; 120x36 emulated outer xterm-256color; three tabs per worktree plus one hidden producer.",
@@ -173,8 +183,8 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		"Single-character echo uses raw cat with kernel echo disabled; no Codex/model/editor computation is included.",
 		"CPU is cumulative process time delta / wall interval, expressed as percent of one core; BSD ps hundredths or Linux /proc ticks, with getconf CLK_TCK.",
 		"RSS is sampled process residency, not a hard memory cap or peak; fixture children and the measuring process are excluded.",
-		"The 20-tree/60-terminal scaling target is not exercised under the current host limit; do not infer it from these results.",
-		"Idle output bytes detect terminal writes, not compositor invocations. Intermediate snapshot-coalescing counts are not instrumented.",
+		"Capacity is explicit for this disposable namespace; it never changes a loaded user host.",
+		"Idle output bytes detect terminal writes, not compositor invocations. Host notification/snapshot counters are recorded separately.",
 	}}
 	machine, _ := exec.Command("uname", "-srm").Output()
 	r.Machine = strings.TrimSpace(string(machine))
@@ -193,7 +203,7 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	binary := nativeWorkspaceBinary(t, base)
 	repo, treeRoot, root := filepath.Join(base, "repo"), filepath.Join(base, "trees"), filepath.Join(base, "native")
 	t.Setenv("ST_NATIVE_CONFIG", filepath.Join(base, "native.toml"))
-	if err := os.WriteFile(os.Getenv("ST_NATIVE_CONFIG"), []byte("version=1\n"), 0600); err != nil {
+	if err := os.WriteFile(os.Getenv("ST_NATIVE_CONFIG"), []byte("version=1\n[bindings]\n'config.reload'='f9'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	runGit := func(args ...string) {
@@ -210,7 +220,7 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		runGit("-C", repo, "worktree", "add", "-q", "-b", fmt.Sprintf("fixture-%02d", i), path, "main")
 		paths = append(paths, path)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
 	defer cancel()
 	dir, socket := filepath.Join(root, "native-host"), rpc.SocketPath(root)
 	command := func(action string) ([]byte, error) {
@@ -220,6 +230,15 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		t.Fatal(err, string(out))
 	}
 	t.Cleanup(func() { _, _ = command("stop") })
+	capacity := terminal.DefaultCapacity()
+	if trees*3+4 > capacity.Terminals {
+		capacity.Terminals = trees*3 + 4
+		capacity.MemoryMiB = int64(capacity.Terminals) * terminal.ReservationBytes >> 20
+	}
+	if err := terminal.ConfigureCapacity(ctx, dir, capacity); err != nil {
+		t.Fatal(err)
+	}
+	r.TerminalLimit = capacity.Terminals
 	if _, err := terminal.StartHost(ctx, dir, binary); err != nil {
 		t.Fatal(err)
 	}
@@ -341,9 +360,13 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		t.Fatal("could not identify fixture client process")
 	}
 	// Let initial attachment/resizing and one control refresh settle first.
-	time.Sleep(1200 * time.Millisecond)
+	time.Sleep(5200 * time.Millisecond)
 	resources("idle_start")
-	journalBefore, err := os.Stat(filepath.Join(dir, "receipts.json"))
+	journalBefore, err := os.Stat(filepath.Join(dir, "receipts.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	idleMetrics, err := terminal.Call(ctx, dir, terminal.Request{Op: "metrics", Epoch: hello.Status.Epoch})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,11 +375,17 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	r.IdleSeconds = time.Since(idleStart).Seconds()
 	r.IdleOutputBytes = outer.outputBytes.Load() - bytesBefore
 	resources("idle_end")
+	endIdle, err := terminal.Call(ctx, dir, terminal.Request{Op: "metrics", Epoch: hello.Status.Epoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.IdleReceiptCommits = endIdle.Metrics.ReceiptCommits - idleMetrics.Metrics.ReceiptCommits
+	r.IncrementalRSSPerTerminalKiB = float64(r.Resources["idle_end"]["host"].RSSKiB-r.Resources["empty_host"]["host"].RSSKiB) / float64(r.Terminals)
 	for label := range pids {
 		r.IdleCPUPercent[label] = (r.Resources["idle_end"][label].CPUSeconds - r.Resources["idle_start"][label].CPUSeconds) / r.IdleSeconds * 100
 	}
-	journalAfter, err := os.Stat(filepath.Join(dir, "receipts.json"))
-	if err != nil || !journalBefore.ModTime().Equal(journalAfter.ModTime()) || r.IdleOutputBytes != 0 {
+	journalAfter, err := os.Stat(filepath.Join(dir, "receipts.db"))
+	if err != nil || !journalBefore.ModTime().Equal(journalAfter.ModTime()) || r.IdleOutputBytes != 0 || r.IdleReceiptCommits != 0 {
 		t.Fatal("quiet workspace rewrote launch receipts or emitted terminal output", err, r.IdleOutputBytes)
 	}
 	echo := func(phase string) {
@@ -446,6 +475,24 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	r.Latencies["reconnect_three_screens"] = latencySamples(reconnect)
 	delete(pids, "client") // old client exited; no PID-based sampling after exit.
 	resources("after_workload")
+	beforeSoakMetrics, err := terminal.Call(ctx, dir, terminal.Request{Op: "metrics", Epoch: hello.Status.Epoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ActiveMetrics = beforeSoakMetrics.Metrics
+	r.OutputReceiptCommits = beforeSoakMetrics.Metrics.ReceiptCommits - endIdle.Metrics.ReceiptCommits
+	if r.OutputReceiptCommits != 0 {
+		t.Fatal("screen/input workload committed launch receipts")
+	}
+	if soakSeconds > 0 {
+		if err := outer.write([]byte("\x1bq")); err != nil {
+			t.Fatal(err)
+		}
+		await("detach before structured soak", func() bool { _, done := outer.clientCode(); return done })
+		outer.close()
+		soak := nativeSoakWorkload(t, ctx, binary, root, repo, infos, soakSeconds, command)
+		r.Soak = &soak
+	}
 	target := terminal.Target{TerminalID: noise.TerminalID, Generation: noise.Generation}
 	frame, err := terminal.Call(ctx, dir, terminal.Request{Op: "screen", Epoch: noise.HostEpoch, Target: &target, Rows: 1})
 	if err != nil || frame.Screen == nil {
@@ -468,6 +515,11 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		}
 	}
 	r.OuterBytes += outer.outputBytes.Load()
+	metrics, err := terminal.Call(ctx, dir, terminal.Request{Op: "metrics", Epoch: after.Host.Epoch})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Metrics = metrics.Metrics
 	r.Complete = true
 	for name, values := range r.Latencies {
 		t.Logf("%s: n=%d p50=%.3f ms p95=%.3f ms max=%.3f ms", name, len(values.Samples), values.P50, values.P95, values.Maximum)
