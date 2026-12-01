@@ -644,6 +644,68 @@ legacy Bubble Tea UI retains v1.3.10, with cellbuf v0.0.14 for ANSI compatibilit
 and MIT license; only `tea_init.go` differs, moving its colour probe to
 `internal/tui.Run` before the legacy program acquires input.
 
+Native performance has a separate opt-in workload:
+
+```sh
+bash scripts/benchmark-native.sh
+# A longer idle sample and more latency samples, saved to an explicit directory:
+ST_NATIVE_PERF_IDLE_SECONDS=10 ST_NATIVE_PERF_SAMPLES=80 \
+  bash scripts/benchmark-native.sh .dev/native-performance/my-run
+```
+
+It builds without the race detector, runs through the isolated test runner, and
+creates six real worktrees with three raw `cat` terminals each plus one hidden
+output producer. No model calls, user worktrees, installed release or normal
+terminal/tmux state are used. The runner records raw latency samples and p50/p95,
+idle CPU deltas, sampled client/control/host RSS, parsed background-output bytes,
+and outer-terminal bytes in `workload.json`; `composition.txt` records separate
+in-process dispatch/composition benchmarks. `workload.log` retains verification
+of original program identities through switches, merge, detach and reconnect.
+The workload fails on functional errors rather than treating a skipped run as a
+successful measurement. Reports omit terminal contents, argv and environment.
+
+Keep terminal size, binary, machine and sample count comparable between runs.
+`ST_NATIVE_PERF_TREES` accepts 1–7 (default 6), `ST_NATIVE_PERF_SAMPLES` accepts
+10–200 (default 40), and idle sampling accepts 2–30 seconds (default 3). These
+measure warm local Unix-socket paths at 120×36; the endpoint is ANSI parsed by
+an outer PTY fixture, including observer overhead, rather than physical terminal
+pixels or SSH/network latency. CPU uses BSD `ps` hundredths or Linux process
+ticks; very small deltas can be below that resolution. RSS samples exclude
+fixture children and are neither a hard memory cap nor a peak measurement.
+The 20-worktree/60-terminal target, durable history beyond the current limits,
+intermediate-frame counters and prolonged soak tests remain unverified here.
+
+Stage 12A sample, December 1, 2026: Go 1.24.6, 40 samples per latency path,
+eight reconnects, ten-second idle interval, six trees/19 terminals. The local
+reference is an Apple M3 Pro (11 logical CPUs, Darwin 27 arm64); the Linux
+reference is `u1` (two vCPUs, Xeon E5-2660 v2, Linux 6.8 amd64). Neither machine
+has CPU isolation; this is a reproducible workload, not an OS speed comparison.
+The separate in-process benchmarks use two cached buffers and two pane snapshots;
+they exclude socket attachment and terminal display.
+
+| Measurement | M3 Pro | Linux VM |
+|---|---:|---:|
+| In-process tab dispatch p95, 500 iterations | 0.002 ms | 0.032 ms |
+| Compose/diff/write-to-discard p95, 500 iterations | 0.60 ms | 8.33 ms |
+| Single-character echo to observed frame p95 | 18.9 ms | 49.7 ms |
+| Same echo with hidden output producer p95 | 18.7 ms | 59.6 ms |
+| Option-tab-slot switch to current frame p95 | 69.8 ms | 106.7 ms |
+| Option-next-tree switch to current frame p95 | 88.5 ms | 123.3 ms |
+| Reconnect to three existing screens p95 | 52.7 ms | 161.9 ms |
+| Idle CPU: client / control / host, one-core percentages | 0.3 / 1.5 / 0.7% | 0.5 / 2.1 / 1.2% |
+| Idle outer-terminal writes | 0 bytes | 0 bytes |
+
+On this Mac the Stage 11 baseline's 20 ms per-leader status polling consumed
+about 12% of one core with these 19 quiet terminals (three-second sample).
+The host now observes shared child-exit notifications with a conservative
+one-second fallback, preserving unreaped session leaders while background jobs
+remain. Reusing blank chrome cells also reduced measured composition allocation
+from 1.42 MB/9,947 allocations to 0.75 MB/4,025 allocations per frame.
+The current decoder waits 50 ms for short escape/Option sequences, contributing
+to the switching results. The proposed one-frame visible-switch, aggregate idle
+CPU below 1%, and noisy-input latency below 50 ms on Linux are not yet met.
+These samples do not establish physical-display latency or long-running stability.
+
 Try this checkout through the usual worktree, agent, Neovim, and shell workflow.
 The Go controls are an optional addition to that workspace.
 

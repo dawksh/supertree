@@ -89,10 +89,12 @@ func (u *workspaceUI) style(kind string) uv.Style {
 
 func fillChrome(screen uv.Screen, rect buffer.Rect, style uv.Style) {
 	bounds := screen.Bounds()
+	// UV copies cells into its buffer. Reuse one blank instead of making an
+	// escaping cell allocation for every coordinate on every composed frame.
+	c := uv.EmptyCell
+	c.Style = style
 	for y := max(0, rect.Y); y < min(bounds.Dy(), rect.Y+rect.Height); y++ {
 		for x := max(0, rect.X); x < min(bounds.Dx(), rect.X+rect.Width); x++ {
-			c := uv.EmptyCell
-			c.Style = style
 			screen.SetCell(x, y, &c)
 		}
 	}

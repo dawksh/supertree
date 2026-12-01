@@ -118,6 +118,7 @@ func (p *process) recordExit(status syscall.WaitStatus) {
 
 func (p *process) reapSession() {
 	for {
+		changed := childExitEvents()
 		p.sessionMu.Lock()
 		status, exited, err := leaderStatus(p.cmd.Process.Pid)
 		if err == nil && exited {
@@ -134,7 +135,18 @@ func (p *process) reapSession() {
 			}
 		}
 		p.sessionMu.Unlock()
-		time.Sleep(20 * time.Millisecond)
+		if err == nil && exited {
+			// Orphaned session members need not send SIGCHLD to this host.
+			// Keep the zombie leader pinned until these jobs are confirmed gone.
+			time.Sleep(100 * time.Millisecond)
+		} else {
+			select {
+			case <-changed:
+			case <-time.After(time.Second):
+				// A conservative fallback for delayed/coalesced notifications or
+				// temporarily unreadable OS status, without per-terminal 50 Hz scans.
+			}
+		}
 	}
 }
 
