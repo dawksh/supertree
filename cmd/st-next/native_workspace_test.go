@@ -1,0 +1,293 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/rpc"
+	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/workspace"
+	"golang.org/x/term"
+)
+
+func nativeWorkspaceBinary(t *testing.T, base string) string {
+	t.Helper()
+	if binary := os.Getenv("ST_TEST_NATIVE_BINARY"); binary != "" {
+		if !filepath.IsAbs(binary) {
+			t.Fatal("test binary must be absolute")
+		}
+		if info, err := os.Stat(binary); err != nil || info.IsDir() {
+			t.Fatal("test binary unavailable")
+		}
+		return binary
+	}
+	binary := filepath.Join(base, "st-next")
+	if out, err := exec.Command("go", "build", "-race", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	return binary
+}
+
+func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
+	nvim, err := exec.LookPath("nvim")
+	if err != nil {
+		t.Skip("real Neovim is required")
+	}
+	base := t.TempDir()
+	binary := nativeWorkspaceBinary(t, base)
+	repo := filepath.Join(base, "repo")
+	if err = os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := exec.Command("git", "init", "-q", "-b", "main", repo)
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git: %v %s", err, out)
+	}
+	root := filepath.Join(base, "native")
+	ctx := context.Background()
+	command := func(action string) ([]byte, error) {
+		return exec.Command(binary, "native", "daemon", action, "--native-state", root, "--directory", repo, "--worktree-root", filepath.Join(base, "trees")).CombinedOutput()
+	}
+	if out, err := command("start"); err != nil {
+		t.Fatalf("start: %v %s", err, out)
+	}
+	defer command("stop")
+	dir := filepath.Join(root, "native-host")
+	if _, err = terminal.StartHost(ctx, dir, binary); err != nil {
+		t.Fatal(err)
+	}
+	socket := rpc.SocketPath(root)
+	invoke := func(method string, args any) json.RawMessage {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		out, err := rpc.Call(ctx, socket, method, raw, rpc.Meta{})
+		if err != nil {
+			t.Fatal(method, err)
+		}
+		return out
+	}
+	var snapshot workspace.Snapshot
+	_ = json.Unmarshal(invoke("workspace.inspect", struct{}{}), &snapshot)
+	if len(snapshot.Workspaces) != 1 {
+		t.Fatal("missing workspace")
+	}
+	wid := snapshot.Workspaces[0].ID
+	defs := []terminal.Definition{{WorkspaceID: wid, Executable: "/bin/bash", Args: []string{"--noprofile", "--norc", "-i"}, Directory: repo, Environment: map[string]string{"HOME": os.Getenv("HOME"), "PATH": os.Getenv("PATH"), "PS1": "workspace> "}, Columns: 80, Rows: 24}, {WorkspaceID: wid, Executable: nvim, Args: []string{"--clean"}, Directory: repo, Environment: map[string]string{"HOME": os.Getenv("HOME"), "PATH": os.Getenv("PATH")}, Columns: 80, Rows: 24}, {WorkspaceID: wid, Executable: "/bin/sh", Args: []string{"-c", "while :; do printf 'NOISE_SCREEN\\n'; sleep .02; done"}, Directory: repo, Environment: map[string]string{"PATH": "/bin:/usr/bin"}, Columns: 80, Rows: 24}}
+	infos := []terminal.Info{}
+	doc := buffer.Document{Version: 1, WorkspaceID: wid, Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}
+	for i, name := range []string{"agent", "editor", "shell"} {
+		var info terminal.Info
+		_ = json.Unmarshal(invoke("terminal.launch", core.TerminalLaunchArgs{RequestID: name, Definition: defs[i]}), &info)
+		infos = append(infos, info)
+		doc.Terminals = append(doc.Terminals, buffer.Terminal{ID: info.TerminalID})
+		doc.Tabs = append(doc.Tabs, buffer.Tab{ID: name, Name: name, Root: name + "-pane", Nodes: []buffer.Node{{ID: name + "-pane", Kind: "pane", TerminalID: info.TerminalID}}})
+	}
+	invoke("buffer.save", core.BufferSave{Edits: []core.BufferEdit{{Buffer: doc}}})
+	args := []string{"native", "workspace", "--native-state", root, "--workspace", wid, "--directory", repo}
+	outer := startNativeClientPTY(t, binary, args, 120, 32)
+	await := func(label string, predicate func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(12 * time.Second)
+		for time.Now().Before(deadline) {
+			if predicate() {
+				return
+			}
+			if code, done := outer.clientCode(); done {
+				t.Fatalf("%s: client exited %d: %s", label, code, outer.text())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("%s: timed out: %s", label, outer.text())
+	}
+	send := func(keys string) {
+		t.Helper()
+		if err := outer.write([]byte(keys)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	await("shell", func() bool { return strings.Contains(outer.text(), "workspace>") })
+	send("\x1b2")
+	await("editor", func() bool { return strings.Contains(outer.text(), "NVIM") || strings.Contains(outer.text(), "Nvim") })
+	send("iWORKSPACE_UNSAVED 界 é 👩‍💻")
+	await("unsaved editor", func() bool { return strings.Contains(outer.text(), "WORKSPACE_UNSAVED 界 é 👩‍💻") })
+	send("\x1b1")
+	await("agent slot", func() bool { return strings.Contains(outer.text(), "workspace>") })
+	send("\x1bm")
+	await("merge picker", func() bool { return strings.Contains(outer.text(), "Existing") })
+	send("\r")
+	await("live merge", func() bool {
+		text := outer.text()
+		return strings.Contains(text, "WORKSPACE_UNSAVED") && strings.Contains(text, "workspace>")
+	})
+	send("\x1bh")
+	send("printf '__LEFT_FOCUS__\\n'\r")
+	await("left input", func() bool { return strings.Contains(outer.text(), "__LEFT_FOCUS__") })
+	send("\x1bl")
+	send("_SAME_EDITOR")
+	await("right input", func() bool { return strings.Contains(outer.text(), "_SAME_EDITOR") })
+	send("\x1bz")
+	await("zoom", func() bool {
+		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && !strings.Contains(outer.text(), "workspace>")
+	})
+	send("\x1bz")
+	send("\x1br\x1b[D\r")
+	time.Sleep(150 * time.Millisecond)
+	await("resize saved", func() bool { return strings.Contains(outer.text(), "Saved") })
+	send("\x1bu")
+	await("loan returned", func() bool {
+		var d core.Buffers
+		_ = json.Unmarshal(invoke("buffer.inspect", core.InspectArgs{WorkspaceID: wid}), &d)
+		return len(d.Buffers) == 1 && len(d.Buffers[0].Buffer.Loans) == 0
+	})
+	time.Sleep(100 * time.Millisecond)
+	await("return source", func() bool { return !strings.Contains(outer.text(), "WORKSPACE_UNSAVED") })
+	send("\x1b2")
+	await("returned unsaved", func() bool {
+		return strings.Contains(outer.text(), "2 [editor]") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "_SAME_EDITOR")
+	})
+	// Hide and restore the noisy shell using only the action picker. No stop
+	// request is involved and the terminal remains in the host inventory.
+	send("\x1b3")
+	await("noisy shell", func() bool {
+		return strings.Contains(outer.text(), "3 [shell]") && strings.Contains(outer.text(), "NOISE_SCREEN")
+	})
+	send("\x1bo\r")
+	await("shell hidden", func() bool {
+		var b core.Buffers
+		_ = json.Unmarshal(invoke("buffer.inspect", core.InspectArgs{WorkspaceID: wid}), &b)
+		return b.Buffers[0].Buffer.Tabs[2].Root == ""
+	})
+	time.Sleep(100 * time.Millisecond)
+	send("\x1bo")
+	await("restore choice", func() bool { return strings.Contains(outer.text(), "Restore hidden") })
+	send(strings.Repeat("\x1b[B", 7) + "\r")
+	await("shell restored", func() bool {
+		return strings.Contains(outer.text(), "NOISE_SCREEN") && strings.Contains(outer.text(), "3 [shell]")
+	})
+	// Escape cancels a fresh split without starting anything. Choose the shell
+	// recipe next; this creates a new PID while keeping three ordered tabs.
+	send("\x1bv")
+	await("split menu", func() bool { return strings.Contains(outer.text(), "Fresh shell") })
+	send("\x1b")
+	time.Sleep(100 * time.Millisecond)
+	send("\x1bv")
+	await("fresh shell choice", func() bool { return strings.Contains(outer.text(), "Fresh shell") })
+	send("\x1b[B\x1b[B\r")
+	await("fresh shell", func() bool {
+		var d core.NativeSession
+		_ = json.Unmarshal(invoke("native.session", struct{}{}), &d)
+		return len(d.Host.Terminals) == 4 && len(d.Buffers.Buffers[0].Buffer.Tabs) == 3
+	})
+	send("\x1b2")
+	await("editor after fresh split", func() bool {
+		return strings.Contains(outer.text(), "2 [editor]") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED")
+	})
+	// Stop/restart control while the UI and editor keep their host connections.
+	if out, err := command("stop"); err != nil {
+		t.Fatalf("control stop: %v %s", err, out)
+	}
+	send("_CORE_OFFLINE")
+	await("typing without core", func() bool { return strings.Contains(outer.text(), "_CORE_OFFLINE") })
+	if out, err := command("start"); err != nil {
+		t.Fatalf("control restart: %v %s", err, out)
+	}
+	send("\x1bq")
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	state, err := term.GetState(int(outer.slave.Fd()))
+	if err != nil || !reflect.DeepEqual(state, outer.original) {
+		t.Fatal("workspace detach failed to restore termios")
+	}
+	outer.close()
+	outer = startNativeClientPTY(t, binary, args, 92, 28)
+	await("reopen agent", func() bool { return strings.Contains(outer.text(), "workspace>") })
+	send("\x1b2")
+	await("reopen unsaved", func() bool {
+		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "_CORE_OFFLINE")
+	})
+	var session core.NativeSession
+	_ = json.Unmarshal(invoke("native.session", struct{}{}), &session)
+	for _, old := range infos {
+		found := false
+		for _, now := range session.Host.Terminals {
+			if now.TerminalID == old.TerminalID {
+				found = true
+				if now.PID != old.PID || now.Generation != old.Generation {
+					t.Fatal("layout/recovery replaced program")
+				}
+			}
+		}
+		if !found {
+			t.Fatal("program disappeared")
+		}
+	}
+	send("\x1bq")
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+}
+
+func TestConcurrentNativeDaemonStartsAndAssemblyIsolation(t *testing.T) {
+	base := t.TempDir()
+	binary := nativeWorkspaceBinary(t, base)
+	root := filepath.Join(base, "native")
+	args := []string{"native", "daemon", "start", "--native-state", root, "--directory", base, "--worktree-root", filepath.Join(base, "trees")}
+	defer exec.Command(binary, "native", "daemon", "stop", "--native-state", root).Run()
+	var wg sync.WaitGroup
+	results := make(chan rpc.Status, 12)
+	errs := make(chan string, 12)
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out, err := exec.Command(binary, args...).CombinedOutput()
+			if err != nil {
+				errs <- string(out)
+				return
+			}
+			var status rpc.Status
+			if err = json.Unmarshal(out, &status); err != nil {
+				errs <- string(out)
+				return
+			}
+			results <- status
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(results)
+	for err := range errs {
+		t.Error(err)
+	}
+	pid := 0
+	for s := range results {
+		if pid == 0 {
+			pid = s.PID
+		}
+		if s.PID != pid || !s.Running {
+			t.Fatal("native starts did not converge")
+		}
+	}
+	legacy := exec.Command(binary, "daemon", "serve")
+	legacy.Env = append(os.Environ(), "ST_STATE="+root, "ST_NEXT_SOCKET=")
+	if out, err := legacy.CombinedOutput(); err == nil || !strings.Contains(string(out), "native state") {
+		t.Fatal("legacy assembly adopted native state")
+	}
+	unmarked := filepath.Join(base, "unmarked")
+	if err := os.Mkdir(unmarked, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unmarked, "user-data"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(binary, "native", "daemon", "start", "--native-state", unmarked).CombinedOutput(); err == nil || !strings.Contains(string(out), "unmarked") {
+		t.Fatal("native adopted unmarked state")
+	}
+}

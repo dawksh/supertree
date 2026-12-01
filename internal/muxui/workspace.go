@@ -1,0 +1,1208 @@
+package muxui
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/nativeconfig"
+	"github.com/dawksh/supertree/internal/rpc"
+	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/workspace"
+	"golang.org/x/term"
+)
+
+type paneInput struct {
+	key           *uv.Key
+	text          string
+	paste         bool
+	width, height int
+	resizeID      uint64
+	barrier       chan struct{}
+	retire        bool
+}
+type livePane struct {
+	placement                  buffer.Placement
+	binding                    terminal.Binding
+	target                     terminal.Target
+	ctx                        context.Context
+	cancel                     context.CancelFunc
+	queue                      chan paneInput
+	done                       chan struct{}
+	mu                         sync.Mutex
+	snapshot                   *terminal.Snapshot
+	geometry                   uint64
+	desiredResize, ackedResize uint64
+	err                        error
+}
+
+func (p *livePane) read() (*terminal.Snapshot, uint64, error, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.snapshot, p.geometry, p.err, p.ackedResize == p.desiredResize
+}
+func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) {
+	defer close(p.done)
+	defer p.cancel()
+	signal := func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+	fail := func(err error) { p.mu.Lock(); p.err = err; p.mu.Unlock(); signal() }
+	var a *terminal.Attachment
+	var err error
+	// A tab switch may race the previous socket's orderly lease release. Retry
+	// only attachment acquisition, never input or mutations with unknown delivery.
+	for i := 0; i < 120; i++ {
+		a, err = terminal.DialManagedAttachment(p.ctx, dir, p.target, readOnly, view, p.binding.Version)
+		if err == nil {
+			break
+		}
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+	if err != nil {
+		fail(err)
+		return
+	}
+	defer a.Close()
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case <-a.Done():
+			if p.ctx.Err() == nil {
+				fail(a.Err())
+			}
+			return
+		case s, ok := <-a.Snapshots():
+			if !ok {
+				return
+			}
+			p.mu.Lock()
+			p.snapshot = &s
+			p.mu.Unlock()
+			signal()
+		case in := <-p.queue:
+			if p.ctx.Err() != nil {
+				return
+			}
+			if in.retire {
+				return
+			}
+			if in.barrier != nil {
+				close(in.barrier)
+				continue
+			}
+			if in.width != 0 {
+				g, err := a.Resize(p.ctx, in.width, in.height)
+				if err != nil {
+					fail(err)
+					continue
+				}
+				p.mu.Lock()
+				p.geometry = g
+				p.ackedResize = in.resizeID
+				p.err = nil
+				p.mu.Unlock()
+				signal()
+			} else if err = a.SendInput(p.ctx, in.key, in.text, in.paste); err != nil {
+				fail(err)
+				return
+			}
+		}
+	}
+}
+
+func (p *livePane) resize(width, height int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	id := p.desiredResize + 1
+	p.desiredResize = id
+	select {
+	case p.queue <- paneInput{width: max(2, min(width, terminal.MaxColumns)), height: max(2, min(height, terminal.MaxRows)), resizeID: id}:
+		p.desiredResize = id
+		return true
+	default:
+		return false
+	}
+}
+func (p *livePane) retire() {
+	select {
+	case p.queue <- paneInput{retire: true}:
+	default:
+		p.cancel()
+	}
+}
+func (p *livePane) quiesce(ctx context.Context) error {
+	barrier := make(chan struct{})
+	select {
+	case p.queue <- paneInput{barrier: barrier}:
+	case <-p.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-barrier:
+		return nil
+	case <-p.done:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return p.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type menuItem struct {
+	label string
+	run   func()
+}
+type picker struct {
+	title    string
+	items    []menuItem
+	selected int
+}
+type workspaceReply struct {
+	data           core.NativeSession
+	err            error
+	mutation       bool
+	focus          string
+	workspace, tab string
+}
+type viewReply struct {
+	epoch uint64
+	view  *terminal.View
+	err   error
+}
+type workspaceUI struct {
+	ctx                   context.Context
+	outer                 *outer
+	socket, hostDir       string
+	config                nativeconfig.Config
+	data                  core.NativeSession
+	workspaces            map[string]workspace.Workspace
+	workspace, tab, focus string
+	readOnly, zoom        bool
+	view                  *terminal.View
+	viewEpoch             uint64
+	viewReplies           chan viewReply
+	views                 sync.WaitGroup
+	panes                 map[string]*livePane
+	notify                chan struct{}
+	width, height         int
+	geometry              buffer.Geometry
+	menu                  *picker
+	message               string
+	requests              chan func() workspaceReply
+	replies               chan workspaceReply
+	pending               bool
+	draft                 *buffer.Tab
+	resizeChange          buffer.Change
+}
+
+// Workspace composes saved native panes inside the existing terminal. It never
+// creates a default layout or starts programs just because a pane is visible.
+func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bool, configPath string, input, output *os.File) error {
+	config, err := nativeconfig.Load(configPath)
+	if err != nil {
+		return err
+	}
+	data, err := readNativeSession(ctx, socket)
+	if err != nil {
+		return err
+	}
+	snapshotRaw, err := rpc.Call(ctx, socket, "workspace.inspect", json.RawMessage(`{}`), rpc.Meta{})
+	if err != nil {
+		return err
+	}
+	var snapshot workspace.Snapshot
+	if err = json.Unmarshal(snapshotRaw, &snapshot); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(data.Buffers.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == id }) {
+		return fmt.Errorf("native buffer is not saved; configure it with buffer.save before workspace attachment")
+	}
+	o, cleanup, err := openOuter(ctx, input, output)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	life, cancel := context.WithCancel(o.ctx)
+	defer cancel()
+	u := &workspaceUI{ctx: life, outer: o, socket: socket, hostDir: hostDir, config: config, data: data, workspaces: map[string]workspace.Workspace{}, workspace: id, tab: tab, readOnly: readOnly, panes: map[string]*livePane{}, notify: make(chan struct{}, 1), requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2), viewReplies: make(chan viewReply, 8)}
+	for _, w := range snapshot.Workspaces {
+		u.workspaces[w.ID] = w
+	}
+	u.chooseTab(tab)
+	u.claimView()
+	defer func() {
+		cancel()
+		u.closePanes()
+		if u.view != nil {
+			u.view.Close()
+		}
+		u.views.Wait()
+		for {
+			select {
+			case v := <-u.viewReplies:
+				if v.view != nil {
+					v.view.Close()
+				}
+			default:
+				return
+			}
+		}
+	}()
+	go func() {
+		for {
+			select {
+			case <-life.Done():
+				return
+			case task := <-u.requests:
+				r := task()
+				select {
+				case u.replies <- r:
+				case <-life.Done():
+					return
+				}
+			}
+		}
+	}()
+	if err = u.resize(); err != nil {
+		return err
+	}
+	poll := time.NewTicker(time.Second)
+	defer poll.Stop()
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var paint <-chan time.Time
+	dirty := func() {
+		if paint == nil {
+			timer.Reset(time.Second / 60)
+			paint = timer.C
+		}
+	}
+	dirty()
+	for {
+		select {
+		case <-life.Done():
+			return nil
+		case err := <-o.errors:
+			return err
+		case <-o.winch:
+			if err = u.resize(); err != nil {
+				return err
+			}
+			dirty()
+		case <-u.notify:
+			u.reconcile()
+			dirty()
+		case <-paint:
+			paint = nil
+			if err = u.paint(); err != nil {
+				return err
+			}
+		case v := <-u.viewReplies:
+			if v.epoch != u.viewEpoch {
+				if v.view != nil {
+					v.view.Close()
+				}
+				continue
+			}
+			u.view = v.view
+			if v.err != nil {
+				u.message = v.err.Error()
+			} else {
+				u.message = ""
+			}
+			u.reconcile()
+			dirty()
+		case r := <-u.replies:
+			if !r.mutation && r.err == nil && reflect.DeepEqual(u.data, r.data) {
+				continue
+			}
+			if !r.mutation && r.err != nil && u.message == r.err.Error() {
+				continue
+			}
+			if r.mutation {
+				u.pending = false
+			}
+			if r.err != nil {
+				u.message = r.err.Error()
+			} else {
+				u.data = r.data
+				for _, w := range r.data.Workspaces {
+					u.workspaces[w.ID] = w
+				}
+				if r.mutation {
+					u.message = "Saved"
+					if r.workspace == u.workspace && r.tab == u.tab && r.focus != "" {
+						u.focus = r.focus
+					}
+				}
+				u.reconcile()
+			}
+			dirty()
+		case <-poll.C:
+			if u.view != nil {
+				select {
+				case <-u.view.Done():
+					u.closePanes()
+					u.view = nil
+					u.message = "View disconnected; detach and reconnect to reclaim input"
+					dirty()
+				default:
+				}
+			}
+			if !u.pending {
+				select {
+				case u.requests <- func() workspaceReply { d, e := readNativeSession(life, socket); return workspaceReply{data: d, err: e} }:
+				default:
+				}
+			}
+		case e := <-o.events:
+			switch e := e.(type) {
+			case uv.KeyPressEvent:
+				if detachKey(e) {
+					return nil
+				}
+				u.key(e.Key())
+				dirty()
+			case uv.PasteEvent:
+				if u.menu == nil && u.draft == nil {
+					u.send(paneInput{text: e.Content, paste: true})
+				}
+			}
+		}
+	}
+}
+func readNativeSession(ctx context.Context, socket string) (core.NativeSession, error) {
+	var data core.NativeSession
+	raw, err := rpc.Call(ctx, socket, "native.session", json.RawMessage(`{}`), rpc.Meta{})
+	if err == nil {
+		err = json.Unmarshal(raw, &data)
+	}
+	return data, err
+}
+func shaRequest(id string) []byte { s := sha256.Sum256([]byte(id)); return s[:16] }
+func requestID() string           { var b [16]byte; _, _ = rand.Read(b[:]); return hex.EncodeToString(b[:]) }
+func (u *workspaceUI) saved() *core.SavedBuffer {
+	for i := range u.data.Buffers.Buffers {
+		b := &u.data.Buffers.Buffers[i]
+		if b.Buffer.WorkspaceID == u.workspace {
+			return b
+		}
+	}
+	return nil
+}
+func (u *workspaceUI) currentTab() buffer.Tab {
+	if u.draft != nil {
+		return *u.draft
+	}
+	if b := u.saved(); b != nil {
+		for _, t := range b.Buffer.Tabs {
+			if t.ID == u.tab {
+				return t
+			}
+		}
+	}
+	return buffer.Tab{ID: "empty", Name: "Empty"}
+}
+func firstLeaf(t buffer.Tab) string {
+	if t.Root == "" {
+		return ""
+	}
+	id := t.Root
+	for range len(t.Nodes) + 1 {
+		for _, n := range t.Nodes {
+			if n.ID == id {
+				if n.Kind != "split" {
+					return id
+				}
+				id = n.Children[0]
+				break
+			}
+		}
+	}
+	return ""
+}
+func (u *workspaceUI) chooseTab(id string) {
+	u.draft = nil
+	u.zoom = false
+	u.focus = ""
+	b := u.saved()
+	if b == nil {
+		return
+	}
+	if len(b.Buffer.Tabs) == 0 {
+		u.tab = ""
+		return
+	}
+	u.tab = b.Buffer.Tabs[0].ID
+	for _, t := range b.Buffer.Tabs {
+		if t.ID == id {
+			u.tab = id
+		}
+	}
+	u.focus = firstLeaf(u.currentTab())
+}
+func (u *workspaceUI) closePanes() {
+	for _, p := range u.panes {
+		p.retire()
+	}
+	u.panes = map[string]*livePane{}
+}
+func (u *workspaceUI) claimView() {
+	oldPanes := []*livePane{}
+	for _, p := range u.panes {
+		oldPanes = append(oldPanes, p)
+	}
+	u.closePanes()
+	u.viewEpoch++
+	epoch := u.viewEpoch
+	old := u.view
+	u.view = nil
+	wid, readOnly := u.workspace, u.readOnly
+	u.views.Add(1)
+	go func() {
+		defer u.views.Done()
+		for _, p := range oldPanes {
+			select {
+			case <-p.done:
+			case <-u.ctx.Done():
+			}
+		}
+		if old != nil {
+			old.Close()
+		}
+		var v *terminal.View
+		var err error
+		if !readOnly {
+			v, err = terminal.OpenView(u.ctx, u.hostDir, wid)
+		}
+		select {
+		case u.viewReplies <- viewReply{epoch: epoch, view: v, err: err}:
+		case <-u.ctx.Done():
+			if v != nil {
+				v.Close()
+			}
+		}
+	}()
+}
+func (u *workspaceUI) resize() error {
+	w, h, err := term.GetSize(int(u.outer.output.Fd()))
+	if err != nil {
+		return err
+	}
+	// The renderer allocation is independent of untrusted outer geometry.
+	u.width, u.height = max(1, min(w, terminal.MaxColumns*2+1)), max(1, min(h, terminal.MaxRows*2+2))
+	if err = u.outer.screen.Resize(u.width, u.height); err != nil {
+		return err
+	}
+	u.reconcile()
+	return nil
+}
+func (u *workspaceUI) reconcile() {
+	tab := u.currentTab()
+	focus := u.focus
+	if !slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.ID == focus && n.Kind != "split" }) {
+		focus = ""
+	}
+	geometry, err := buffer.Arrange(tab, buffer.Rect{X: 0, Y: 1, Width: u.width, Height: max(0, u.height-2)}, focus, u.zoom, buffer.Size{Width: 24, Height: 6})
+	if err != nil {
+		u.message = err.Error()
+		return
+	}
+	u.geometry = geometry
+	wanted := map[string]bool{}
+	for _, place := range geometry.Panes {
+		if place.Placeholder {
+			continue
+		}
+		var binding terminal.Binding
+		for _, b := range u.data.Bindings {
+			if b.TerminalID == place.TerminalID {
+				binding = b
+			}
+		}
+		if binding.Location != (buffer.Location{WorkspaceID: u.workspace, TabID: u.tab, PaneID: place.PaneID}) {
+			continue
+		}
+		var info terminal.Info
+		for _, i := range u.data.Host.Terminals {
+			if i.TerminalID == place.TerminalID {
+				info = i
+			}
+		}
+		if info.Generation < 1 || info.HostEpoch != u.data.Host.Epoch || (info.State != "running" && info.State != "exited") {
+			continue
+		}
+		if !u.readOnly && u.view == nil {
+			continue
+		}
+		wanted[place.PaneID] = true
+		p := u.panes[place.PaneID]
+		if p != nil && (p.binding != binding || p.target.Generation != info.Generation) {
+			p.cancel()
+			delete(u.panes, place.PaneID)
+			p = nil
+		}
+		if p == nil {
+			ctx, cancel := context.WithCancel(u.ctx)
+			p = &livePane{ctx: ctx, cancel: cancel, queue: make(chan paneInput, 32), done: make(chan struct{}), placement: place, binding: binding, target: terminal.Target{TerminalID: info.TerminalID, Generation: info.Generation}}
+			u.panes[place.PaneID] = p
+			view := ""
+			if u.view != nil {
+				view = u.view.Claim.Token
+			}
+			go p.run(u.hostDir, view, u.readOnly, u.notify)
+			if !u.readOnly && info.State == "running" {
+				p.resize(place.Rect.Width, place.Rect.Height)
+			}
+		} else if p.placement.Rect != place.Rect {
+			oldRect := p.placement.Rect
+			p.placement = place
+			if !u.readOnly && info.State == "running" {
+				if !p.resize(place.Rect.Width, place.Rect.Height) {
+					p.placement.Rect = oldRect
+					u.message = "Pane input queue is full; resize pending"
+				}
+			}
+		}
+	}
+	for id, p := range u.panes {
+		if !wanted[id] {
+			p.retire()
+			delete(u.panes, id)
+		}
+	}
+}
+func (u *workspaceUI) send(in paneInput) {
+	if u.pending {
+		u.message = "Layout change pending; this input was not sent"
+		return
+	}
+	if u.readOnly {
+		return
+	}
+	p := u.panes[u.focus]
+	if p == nil {
+		u.message = "Pane is not ready; this input was not sent"
+		return
+	}
+	select {
+	case p.queue <- in:
+	default:
+		u.message = "Input queue full; this key was not sent"
+	}
+}
+func (u *workspaceUI) args() core.PaneArgs {
+	a := core.PaneArgs{RequestID: requestID(), WorkspaceID: u.workspace, ExpectedRevisions: map[string]int64{}}
+	if b := u.saved(); b != nil {
+		a.ExpectedRevisions[u.workspace] = b.Revision
+	}
+	if u.view != nil {
+		a.View = u.view.Claim.Token
+	}
+	return a
+}
+func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
+	if u.readOnly || u.view == nil {
+		u.message = "Writable view required"
+		return
+	}
+	if u.pending {
+		u.message = "Wait for the pending operation"
+		return
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		u.message = err.Error()
+		return
+	}
+	wid, tab := u.workspace, u.tab
+	panes := []*livePane{}
+	for _, p := range u.panes {
+		panes = append(panes, p)
+	}
+	task := func() workspaceReply {
+		for _, p := range panes {
+			if err := p.quiesce(u.ctx); err != nil {
+				return workspaceReply{err: err, mutation: true}
+			}
+		}
+		_, err := rpc.Call(u.ctx, u.socket, method, raw, rpc.Meta{})
+		var d core.NativeSession
+		if err == nil {
+			d, err = readNativeSession(u.ctx, u.socket)
+		}
+		return workspaceReply{data: d, err: err, mutation: true, focus: focus, workspace: wid, tab: tab}
+	}
+	select {
+	case u.requests <- task:
+		u.pending = true
+		u.message = "Applying…"
+	default:
+		u.message = "Control request pending; try again"
+	}
+}
+
+func (u *workspaceUI) key(k uv.Key) {
+	if u.menu != nil {
+		switch k.Code {
+		case uv.KeyEscape:
+			u.menu = nil
+		case uv.KeyUp:
+			u.menu.selected = max(0, u.menu.selected-1)
+		case uv.KeyDown:
+			u.menu.selected = min(len(u.menu.items)-1, u.menu.selected+1)
+		case uv.KeyEnter:
+			m := u.menu
+			u.menu = nil
+			if len(m.items) > 0 {
+				m.items[m.selected].run()
+			}
+		}
+		return
+	}
+	if u.draft != nil {
+		u.resizeKey(k)
+		return
+	}
+	if k.Mod&uv.ModAlt != 0 && k.Mod&^(uv.ModAlt|uv.ModShift) == 0 {
+		// Legacy Escape-prefixed uppercase Meta keys are decoded as a lowercase
+		// code plus Shift. Treat them like the equivalent enhanced-protocol key.
+		if k.Mod&uv.ModShift != 0 && unicode.IsLower(k.Code) {
+			k.Code = unicode.ToUpper(k.Code)
+		}
+		if k.Code >= '1' && k.Code <= '9' {
+			if b := u.saved(); b != nil {
+				index := int(k.Code - '1')
+				if index < len(b.Buffer.Tabs) {
+					u.chooseTab(b.Buffer.Tabs[index].ID)
+					u.reconcile()
+				}
+			}
+			return
+		}
+		switch k.Code {
+		case 'h', 'j', 'k', 'l':
+			u.focusDirection(k.Code, false)
+		case 'H', 'J', 'K', 'L':
+			u.focusDirection(k.Code+('a'-'A'), true)
+		case 'z':
+			u.zoom = !u.zoom
+			u.reconcile()
+		case 'w':
+			u.bufferPicker()
+		case 'r':
+			if !u.readOnly {
+				t := u.currentTab()
+				u.draft = &t
+				u.resizeChange = buffer.Change{}
+				u.message = "Resize: arrows adjust nearest split · Enter saves · Esc cancels"
+			}
+		case 'o':
+			u.paneMenu()
+		case 'v':
+			u.splitMenu(false, false)
+		case 'V':
+			u.splitMenu(true, false)
+		case 'm':
+			u.splitMenu(false, true)
+		case 'u':
+			u.returnPane()
+		case '/':
+			u.help()
+		default:
+			u.message = "M-/ shows workspace keys"
+		}
+		return
+	}
+	if k.Code == uv.KeyEnter {
+		for _, n := range u.currentTab().Nodes {
+			if n.ID == u.focus && n.Kind == "placeholder" {
+				u.returnPane()
+				return
+			}
+		}
+	}
+	key := k
+	u.send(paneInput{key: &key})
+}
+func (u *workspaceUI) focusDirection(direction rune, move bool) {
+	tab := u.currentTab()
+	g, err := buffer.Arrange(tab, buffer.Rect{Width: 10000, Height: 10000}, u.focus, false, buffer.Size{Width: 1, Height: 1})
+	if err != nil {
+		return
+	}
+	var from buffer.Placement
+	for _, p := range g.Panes {
+		if p.PaneID == u.focus {
+			from = p
+		}
+	}
+	best := ""
+	distance := int64(1 << 62)
+	for _, p := range g.Panes {
+		if p.PaneID == u.focus {
+			continue
+		}
+		dx := (p.Rect.X*2 + p.Rect.Width) - (from.Rect.X*2 + from.Rect.Width)
+		dy := (p.Rect.Y*2 + p.Rect.Height) - (from.Rect.Y*2 + from.Rect.Height)
+		if (direction == 'h' && dx >= 0) || (direction == 'l' && dx <= 0) || (direction == 'j' && dy <= 0) || (direction == 'k' && dy >= 0) {
+			continue
+		}
+		d := int64(dx)*int64(dx) + int64(dy)*int64(dy)
+		if d < distance {
+			best, distance = p.PaneID, d
+		}
+	}
+	if best == "" {
+		return
+	}
+	if !move {
+		u.focus = best
+		u.reconcile()
+		return
+	}
+	a := u.args()
+	axis := "columns"
+	if direction == 'j' || direction == 'k' {
+		axis = "rows"
+	}
+	a.Change = buffer.Change{Operation: "move", TabID: u.tab, PaneID: u.focus, TargetPaneID: best, SplitID: "split_" + a.RequestID, Axis: axis, Ratio: 50, Before: direction == 'h' || direction == 'k'}
+	u.submit("pane.edit", a, u.focus)
+}
+func (u *workspaceUI) resizeKey(k uv.Key) {
+	if k.Code == uv.KeyEscape {
+		u.draft = nil
+		u.reconcile()
+		u.message = "Resize cancelled"
+		return
+	}
+	if k.Code == uv.KeyEnter {
+		change := u.resizeChange
+		u.draft = nil
+		u.reconcile()
+		if change.SplitID != "" {
+			a := u.args()
+			a.Change = change
+			u.submit("pane.edit", a, "")
+		}
+		return
+	}
+	axis := ""
+	delta := 5
+	switch k.Code {
+	case uv.KeyLeft:
+		axis = "columns"
+		delta = -5
+	case uv.KeyRight:
+		axis = "columns"
+	case uv.KeyUp:
+		axis = "rows"
+		delta = -5
+	case uv.KeyDown:
+		axis = "rows"
+	default:
+		return
+	}
+	// Follow parents from the focused leaf, choosing its nearest matching axis.
+	id := u.focus
+	for range len(u.draft.Nodes) {
+		found := false
+		for i, n := range u.draft.Nodes {
+			if n.Kind == "split" && slices.Contains(n.Children, id) {
+				found = true
+				if n.Axis == axis {
+					if u.resizeChange.SplitID != "" && u.resizeChange.SplitID != n.ID {
+						u.message = "Save this split before resizing another axis"
+						return
+					}
+					u.draft.Nodes[i].Ratio = max(5, min(95, n.Ratio+delta))
+					u.resizeChange = buffer.Change{Operation: "resize", TabID: u.tab, SplitID: n.ID, Ratio: u.draft.Nodes[i].Ratio}
+					u.reconcile()
+					return
+				}
+				id = n.ID
+				break
+			}
+		}
+		if !found {
+			return
+		}
+	}
+}
+func (u *workspaceUI) bufferPicker() {
+	items := []menuItem{}
+	for _, b := range u.data.Buffers.Buffers {
+		id := b.Buffer.WorkspaceID
+		label := id
+		if w, ok := u.workspaces[id]; ok {
+			label = w.Path
+		}
+		items = append(items, menuItem{label: label, run: func() {
+			if u.pending {
+				u.message = "Finish the pending operation before switching buffers"
+				return
+			}
+			u.workspace = id
+			u.chooseTab("")
+			u.claimView()
+			u.reconcile()
+		}})
+	}
+	u.menu = &picker{title: "Buffers · ↑/↓ Enter · Esc", items: items}
+}
+func (u *workspaceUI) returnPane() {
+	for _, n := range u.currentTab().Nodes {
+		if n.ID == u.focus && n.LoanID != "" {
+			a := u.args()
+			a.LoanID = n.LoanID
+			for _, b := range u.data.Buffers.Buffers {
+				for _, l := range b.Buffer.Loans {
+					if l.ID == n.LoanID {
+						for _, x := range u.data.Buffers.Buffers {
+							if x.Buffer.WorkspaceID == l.Source.WorkspaceID || x.Buffer.WorkspaceID == l.Destination.WorkspaceID {
+								a.ExpectedRevisions[x.Buffer.WorkspaceID] = x.Revision
+							}
+						}
+					}
+				}
+			}
+			u.submit("terminal.return", a, "")
+			return
+		}
+	}
+	u.message = "Focused pane has no active loan"
+}
+func (u *workspaceUI) placementChange() buffer.Change {
+	change := buffer.Change{TabID: u.tab}
+	if u.currentTab().Root != "" {
+		change.TargetPaneID = u.focus
+		change.SplitID = "split_" + requestID()
+		change.Axis = "columns"
+		change.Ratio = 50
+	}
+	return change
+}
+func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
+	items := []menuItem{}
+	if !crossOnly && !mergeOnly {
+		for _, name := range u.config.Names() {
+			name := name
+			items = append(items, menuItem{label: "Fresh " + name + " · new process", run: func() {
+				w, ok := u.workspaces[u.workspace]
+				if !ok {
+					u.message = "Workspace directory unavailable"
+					return
+				}
+				definition, err := u.config.Resolve(name, u.workspace, w.Path)
+				if err != nil {
+					u.message = err.Error()
+					return
+				}
+				a := u.args()
+				a.Definition = &definition
+				a.Change = u.placementChange()
+				u.submit("pane.split", a, "pane_"+fmt.Sprintf("%x", shaRequest(a.RequestID)))
+			}})
+		}
+	}
+	for _, saved := range u.data.Buffers.Buffers {
+		wid := saved.Buffer.WorkspaceID
+		if crossOnly && wid == u.workspace || mergeOnly && wid != u.workspace {
+			continue
+		}
+		for _, tab := range saved.Buffer.Tabs {
+			for _, node := range tab.Nodes {
+				if node.Kind != "pane" || node.LoanID != "" || wid == u.workspace && tab.ID == u.tab {
+					continue
+				}
+				source := buffer.Location{WorkspaceID: wid, TabID: tab.ID, PaneID: node.ID}
+				revision := saved.Revision
+				state := "not started"
+				for _, info := range u.data.Host.Terminals {
+					if info.TerminalID == node.TerminalID {
+						state = info.State
+					}
+				}
+				availability := "available"
+				if slices.Contains(u.data.Writers, node.TerminalID) {
+					availability = "writer active"
+				}
+				label := "Existing · " + tab.Name + " · " + wid + " · " + state + " · " + availability
+				items = append(items, menuItem{label: label, run: func() {
+					a := u.args()
+					a.Source = source
+					a.Destination = buffer.Location{WorkspaceID: u.workspace, TabID: u.tab, PaneID: "pane_" + a.RequestID}
+					a.ExpectedRevisions[source.WorkspaceID] = revision
+					a.Change = u.placementChange()
+					method := "terminal.borrow"
+					if source.WorkspaceID == u.workspace {
+						method = "tab.merge"
+					}
+					u.submit(method, a, a.Destination.PaneID)
+				}})
+			}
+		}
+	}
+	u.menu = &picker{title: "Split · fresh or move existing · ↑/↓ Enter · Esc", items: items}
+}
+func (u *workspaceUI) paneMenu() {
+	items := []menuItem{{label: "Hide focused pane (keeps program running)", run: func() {
+		a := u.args()
+		a.Change = buffer.Change{Operation: "hide", TabID: u.tab, PaneID: u.focus}
+		u.submit("pane.edit", a, "")
+	}}, {label: "Return borrowed / merged pane", run: u.returnPane}, {label: "Merge an existing local tab here", run: func() { u.splitMenu(false, true) }}, {label: "Move pane left", run: func() { u.focusDirection('h', true) }}, {label: "Move pane right", run: func() { u.focusDirection('l', true) }}, {label: "Stop focused program…", run: func() { u.confirmStop(false) }}, {label: "Force stop focused program…", run: func() { u.confirmStop(true) }}}
+	if b := u.saved(); b != nil {
+		for _, t := range b.Buffer.Terminals {
+			placed := false
+			for _, tab := range b.Buffer.Tabs {
+				for _, n := range tab.Nodes {
+					if n.TerminalID == t.ID {
+						placed = true
+					}
+				}
+			}
+			if !placed {
+				tid := t.ID
+				items = append(items, menuItem{label: "Restore hidden · " + tid, run: func() {
+					a := u.args()
+					a.Change = u.placementChange()
+					a.Change.Operation = "place"
+					a.Change.TerminalID = tid
+					a.Change.PaneID = "pane_" + a.RequestID
+					u.submit("pane.edit", a, a.Change.PaneID)
+				}})
+			}
+		}
+		for i, t := range b.Buffer.Tabs {
+			if t.ID == u.tab {
+				if i > 0 {
+					position := i - 1
+					items = append(items, menuItem{label: "Move this tab left", run: func() { a := u.args(); a.Change.TabID = u.tab; a.Position = position; u.submit("tab.reorder", a, "") }})
+				}
+				if i+1 < len(b.Buffer.Tabs) {
+					position := i + 1
+					items = append(items, menuItem{label: "Move this tab right", run: func() { a := u.args(); a.Change.TabID = u.tab; a.Position = position; u.submit("tab.reorder", a, "") }})
+				}
+			}
+		}
+	}
+	items = append(items, menuItem{label: "Reconnect pane streams (same programs)", run: func() { u.closePanes(); u.reconcile() }})
+	u.menu = &picker{title: "Pane actions · ↑/↓ Enter · Esc", items: items}
+}
+func (u *workspaceUI) confirmStop(force bool) {
+	p := u.panes[u.focus]
+	if p == nil {
+		u.message = "No live focused program"
+		return
+	}
+	target := p.target
+	owner := ""
+	for _, i := range u.data.Host.Terminals {
+		if i.TerminalID == target.TerminalID {
+			owner = i.WorkspaceID
+		}
+	}
+	u.menu = &picker{title: "Stop this program? Unsaved work may be lost", items: []menuItem{{label: "Cancel", run: func() {}}, {label: fmt.Sprintf("Confirm stop (force=%v)", force), run: func() {
+		if u.readOnly || u.pending {
+			return
+		}
+		raw, _ := json.Marshal(core.TerminalActionArgs{WorkspaceID: owner, RequestID: requestID(), Target: target, Force: force})
+		select {
+		case u.requests <- func() workspaceReply {
+			_, err := rpc.Call(u.ctx, u.socket, "terminal.stop", raw, rpc.Meta{})
+			var d core.NativeSession
+			if err == nil {
+				d, err = readNativeSession(u.ctx, u.socket)
+			}
+			return workspaceReply{data: d, err: err, mutation: true}
+		}:
+			u.pending = true
+		default:
+			u.message = "Control request pending"
+		}
+	}}}}
+}
+func (u *workspaceUI) help() {
+	lines := []string{"M-w buffers · M-1…9 tab slots", "M-h/j/k/l focus · M-H/J/K/L move", "M-z zoom · M-r resize · M-o pane actions", "M-v fresh/existing split · M-m merge local tab", "M-V borrow another buffer · M-u return", "Enter on source holder returns its terminal", "M-q detach · Ctrl-a / Ctrl-c go to the program", "Use pane actions if shifted Meta keys are unavailable"}
+	items := []menuItem{}
+	for _, s := range lines {
+		items = append(items, menuItem{label: s, run: func() {}})
+	}
+	u.menu = &picker{title: "Keyboard controls · Esc closes", items: items}
+}
+func (u *workspaceUI) paint() error {
+	screen := u.outer.screen
+	for y := 0; y < u.height; y++ {
+		for x := 0; x < u.width; x++ {
+			screen.SetCell(x, y, &uv.EmptyCell)
+		}
+	}
+	tabs := ""
+	if b := u.saved(); b != nil {
+		for i, t := range b.Buffer.Tabs {
+			name := t.Name
+			if t.ID == u.tab {
+				name = "[" + name + "]"
+			}
+			tabs += fmt.Sprintf(" %d %s ", i+1, name)
+		}
+	}
+	putText(screen, 0, 0, u.width, tabs)
+	_ = screen.HideCursor()
+	for _, place := range u.geometry.Panes {
+		rect := place.Rect
+		p := u.panes[place.PaneID]
+		label := "Not started / unavailable"
+		if !u.readOnly && u.view == nil {
+			label = "Writable view unavailable; inspect the status below"
+		}
+		for _, info := range u.data.Host.Terminals {
+			if info.TerminalID == place.TerminalID && info.State != "running" && info.State != "exited" {
+				label = info.State + " · explicit restart required"
+			}
+		}
+		if place.Placeholder {
+			label = "Borrowed / merged · Enter returns to this source"
+			for _, doc := range u.data.Buffers.Buffers {
+				for _, loan := range doc.Buffer.Loans {
+					if loan.TerminalID == place.TerminalID {
+						label = "At " + loan.Destination.WorkspaceID + " / " + loan.Destination.TabID + " · Enter returns"
+					}
+				}
+			}
+		}
+		if p != nil {
+			frame, want, err, ready := p.read()
+			if err != nil {
+				label = err.Error()
+			} else if frame != nil && ready && frame.Screen.Geometry >= want {
+				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
+				local := uv.NewScreen(w, h)
+				paintScreen(local, frame.Screen, w, h)
+				for y := 0; y < h; y++ {
+					for x := 0; x < w; x++ {
+						if cell := local.CellAt(x, y); cell != nil && cell.Width > 0 {
+							screen.SetCell(rect.X+x, rect.Y+y, cell)
+						}
+					}
+				}
+				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
+					_ = screen.SetCursorPosition(rect.X+frame.Screen.CursorX, rect.Y+frame.Screen.CursorY)
+					_ = screen.SetCursorStyle(uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink)
+					_ = screen.ShowCursor()
+				}
+				if frame.Info.State == "exited" {
+					putText(screen, rect.X, rect.Y+max(0, rect.Height-1), rect.Width, fmt.Sprintf("Exited (%v) · output retained", exitLabel(frame.Info)))
+				}
+				continue
+			} else {
+				label = "Attaching / resizing…"
+			}
+		}
+		if rect.Height > 0 {
+			putText(screen, rect.X, rect.Y, rect.Width, label)
+		}
+	}
+	footer := "M-/ help · M-w buffers · M-o panes · M-q detach"
+	if u.readOnly {
+		footer = "READ ONLY · " + footer
+	}
+	if u.geometry.Narrow {
+		footer = "Narrow: focused pane · " + footer
+	}
+	if u.message != "" {
+		footer = u.message
+	}
+	putText(screen, 0, u.height-1, u.width, footer)
+	if u.menu != nil {
+		height := min(len(u.menu.items)+2, max(1, u.height-2))
+		y := max(1, (u.height-height)/2)
+		width := min(u.width, 100)
+		x := (u.width - width) / 2
+		for row := 0; row < height; row++ {
+			for col := 0; col < width; col++ {
+				screen.SetCell(x+col, y+row, &uv.EmptyCell)
+			}
+		}
+		putText(screen, x, y, width, u.menu.title)
+		start := max(0, u.menu.selected-(height-2))
+		for i := start; i < len(u.menu.items) && i-start < height-1; i++ {
+			prefix := "  "
+			if i == u.menu.selected {
+				prefix = "› "
+			}
+			putText(screen, x, y+1+i-start, width, prefix+u.menu.items[i].label)
+		}
+	}
+	if err := screen.Render(); err != nil {
+		return err
+	}
+	return screen.Flush()
+}
+func putText(screen uv.Screen, x, y, width int, text string) {
+	// Labels can contain Unicode paths, but no terminal controls or arbitrary
+	// multi-cell strings may cross a pane/overlay edge.
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, text)
+	for col := 0; len(text) > 0 && col < width; {
+		cluster, w := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+		if len(cluster) == 0 {
+			break
+		}
+		text = text[len(cluster):]
+		if w < 1 {
+			continue
+		}
+		if len(cluster) > 256 || w > 2 {
+			cluster = "?"
+			w = 1
+		}
+		if col+w > width {
+			break
+		}
+		cell := uv.Cell{Content: cluster, Width: w}
+		screen.SetCell(x+col, y, &cell)
+		col += w
+	}
+}
+
+func exitLabel(info terminal.Info) string {
+	if info.ExitCode != nil {
+		return fmt.Sprint(*info.ExitCode)
+	}
+	if info.Signal != 0 {
+		return fmt.Sprintf("signal %d", info.Signal)
+	}
+	return "unknown status"
+}

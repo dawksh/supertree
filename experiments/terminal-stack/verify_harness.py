@@ -239,6 +239,11 @@ class HarnessCheck:
         self.stop_reader()
         os.close(self.fd)
 
+    def decline_fixture_approval(self):
+        self.send(b"\x1b")  # Decline in the real harness; never auto-approve.
+        self.wait(lambda text: "Yes, proceed" not in text and "esc to interrupt" not in text.lower(),
+                  "declined approval finishes without exiting the harness", timeout=30)
+
     def compose_initial_draft(self):
         for attempt in range(2):
             self.send("Reply with STAGE2 and COMPLETE joined by a hyphen. Do not call tools.", paste=True)
@@ -318,9 +323,7 @@ class HarnessCheck:
         self.send(b"\r")
         self.wait(lambda text: "Yes, proceed" in text and "esc" in text.lower() and ("printf" in text or "approval-marker" in text), "real harness approval prompt")
         self.observe("real_harness_approval_prompt")
-        self.send(b"\x1b")  # Decline the fixture request; never auto-approve it.
-        time.sleep(.3)
-        self.send(b"\x03")
+        self.decline_fixture_approval()
         if self.remote:
             self.run(["test", "!", "-e", marker])
         elif Path(marker).exists():
@@ -440,6 +443,9 @@ class DesktopHarnessCheck(HarnessCheck):
 def main(pty_check=HarnessCheck, desktop_check=DesktopHarnessCheck):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--authenticated", action="store_true")
+    parser.add_argument("--workspace-client", action="store_true", help="exercise the native workspace compositor instead of single-terminal attachment")
+    parser.add_argument("--workspace-scenarios", action="store_true", help="add real fresh/merge/borrow/return acceptance to the native workspace check")
+    parser.add_argument("--workspace-only", action="store_true", help="run workspace scenarios separately from the core eight harness checks")
     parser.add_argument("--codex-home", default="")
     parser.add_argument("--binary", required=True)
     parser.add_argument("--ssh", default="")
@@ -449,12 +455,19 @@ def main(pty_check=HarnessCheck, desktop_check=DesktopHarnessCheck):
     parser.add_argument("--outer", choices=("pty", "wezterm", "kitty"), default="pty")
     parser.add_argument("--outer-bin", default="")
     parser.add_argument("--model", default="", help="explicit model for this disposable session only; default inherits the normal profile")
+    parser.add_argument("--suppress-model-offer", action="store_true", help="suppress optional model-switch reminders in the disposable native fixture; requires explicit remaining-quota/model choice")
     parser.add_argument("--allow-low-quota", action="store_true", help="operator explicitly accepts low-quota notices with the specified test model; choosers/exhaustion still stop input")
     args = parser.parse_args()
     if not args.authenticated or (not args.ssh and not args.codex_home):
         parser.error("explicit --authenticated and existing --codex-home required for a local live-model check")
     if not os.environ.get("SUPERTREE_TEST_SANDBOX"):
         parser.error("run through scripts/test-local.sh")
+    if args.workspace_only and not args.workspace_scenarios:
+        parser.error("--workspace-only requires --workspace-scenarios")
+    if args.workspace_scenarios and not args.workspace_client:
+        parser.error("--workspace-scenarios requires --workspace-client")
+    if args.suppress_model_offer and not (args.allow_low_quota and args.model):
+        parser.error("--suppress-model-offer requires --allow-low-quota and an explicit --model")
     if args.allow_low_quota and not args.model:
         parser.error("--allow-low-quota requires an explicit --model")
     if args.ssh and args.outer != "pty":

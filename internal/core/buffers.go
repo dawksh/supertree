@@ -170,6 +170,22 @@ func (c *Core) saveBuffers(ctx context.Context, args BufferSave) (Buffers, error
 }
 
 func (c *Core) saveBuffersLocked(ctx context.Context, args BufferSave) (Buffers, error) {
+	ids := []string{}
+	for _, e := range args.Edits {
+		ids = append(ids, e.Buffer.WorkspaceID)
+	}
+	if err := c.checkNativeReservations(ctx, ids, ""); err != nil {
+		return Buffers{}, err
+	}
+	if c.native {
+		if err := c.checkManagedBuffers(ctx, ids); err != nil {
+			return Buffers{}, err
+		}
+	}
+	return c.saveBuffersWith(ctx, args, nil)
+}
+
+func (c *Core) saveBuffersWith(ctx context.Context, args BufferSave, extra []store.DocumentUpdate) (Buffers, error) {
 	invalid := func(message string) (Buffers, error) {
 		return Buffers{}, &command.Error{Code: "invalid_arguments", Message: message}
 	}
@@ -221,7 +237,7 @@ func (c *Core) saveBuffersLocked(ctx context.Context, args BufferSave) (Buffers,
 	if err := buffer.ValidateSet(documents); err != nil {
 		return invalid(err.Error())
 	}
-	if _, err := c.store.PutDocuments(ctx, updates); err != nil {
+	if _, err := c.store.PutDocuments(ctx, append(updates, extra...)); err != nil {
 		return Buffers{}, err
 	}
 	c.mu.Lock()

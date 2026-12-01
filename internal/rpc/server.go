@@ -63,14 +63,29 @@ func ServeReady(ctx context.Context, options workspace.Options, socket string, l
 // must select a separate private state/socket namespace from the legacy daemon.
 // No installed CLI entrypoint is enabled by this internal assembly function.
 func ServeNative(ctx context.Context, options workspace.Options, socket string, log io.Writer) error {
-	return serveReady(ctx, options, socket, log, nil, true)
+	return ServeNativeReady(ctx, options, socket, log, nil)
+}
+
+func ServeNativeReady(ctx context.Context, options workspace.Options, socket string, log io.Writer, ready func()) error {
+	return serveReady(ctx, options, socket, log, ready, true)
 }
 
 func serveReady(ctx context.Context, options workspace.Options, socket string, log io.Writer, ready func(), native bool) error {
+	if !native {
+		if err := CheckAssembly(options.StateDir, false, false); err != nil {
+			return err
+		}
+	}
 	options.ControlSocket = socket
 	endpoint, err := Listen(options.StateDir, socket)
 	if err != nil {
 		return err
+	}
+	if !native {
+		if err := CheckAssembly(options.StateDir, false, false); err != nil {
+			endpoint.Close()
+			return err
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -171,7 +186,7 @@ func (s *server) status() Status {
 	tmuxSocket := s.options.TmuxSocket
 	if s.native {
 		tmuxSocket = ""
-		capabilities = append(capabilities, "native-workspace-metadata", "native-buffer-layouts-v1", "native-buffer-edits-v1", "native-terminal-intents-v1")
+		capabilities = append(capabilities, "native-workspace-metadata", "native-buffer-layouts-v1", "native-buffer-edits-v1", "native-terminal-intents-v1", "native-panes-v1", "native-workspace-client-v1")
 	}
 	return Status{command.SchemaVersion, true, os.Getpid(), s.socket, s.options.StateDir,
 		s.options.WorktreeRoot, tmuxSocket, snapshot.Epoch, snapshot.Sequence, capabilities}

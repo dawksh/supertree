@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -28,47 +26,16 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 		return err
 	}
 	defer attachment.Close()
-	state, err := term.MakeRaw(int(input.Fd()))
+	o, cleanup, err := openOuter(ctx, input, output)
 	if err != nil {
 		return err
 	}
-	defer term.Restore(int(input.Fd()), state)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	reader, err := uv.NewCancelReader(input)
-	if err != nil {
-		return err
-	}
-	events := make(chan uv.Event, 16)
-	inputErrors := make(chan error, 1)
-	inputDone := make(chan struct{})
-	go func() {
-		defer close(inputDone)
-		inputErrors <- uv.NewTerminalReader(&pasteReader{r: reader}, os.Getenv("TERM")).StreamEvents(ctx, events)
-	}()
-	defer func() {
-		cancel()
-		reader.Cancel()
-		for {
-			select {
-			case <-inputDone:
-				_ = reader.Close()
-				return
-			case <-events:
-			}
-		}
-	}()
-	screen := uv.NewTerminalScreen(output, os.Environ())
-	defer func() { _ = screen.Reset(); _ = screen.Flush() }()
-	if err = screen.EnterAltScreen(); err != nil {
-		return err
-	}
-	if err = screen.EnableBracketedPaste(); err != nil {
-		return err
-	}
-	winch := make(chan os.Signal, 1)
-	signal.Notify(winch, syscall.SIGWINCH)
-	defer signal.Stop(winch)
+	defer cleanup()
+	ctx = o.ctx
+	screen := o.screen
+	events := o.events
+	inputErrors := o.errors
+	winch := o.winch
 	width, height := 0, 0
 	var desiredGeometry uint64
 	var latest *terminal.Snapshot

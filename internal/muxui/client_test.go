@@ -10,6 +10,9 @@ import (
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/nativeconfig"
 	"github.com/dawksh/supertree/internal/terminal"
 )
 
@@ -93,5 +96,38 @@ func TestPaintClipsWideCellsAndBlocksControlEffects(t *testing.T) {
 	_ = terminalScreen.Flush()
 	if strings.Contains(output.String(), "\x1b]52;") {
 		t.Fatal("clipboard control escaped cell rendering")
+	}
+}
+
+func TestDecodedShiftedMetaMovesAndBorrowsInsteadOfFocusingOrSplitting(t *testing.T) {
+	events := make(chan uv.Event, 8)
+	if err := uv.NewTerminalReader(strings.NewReader("\x1bH\x1bV"), "xterm-256color").StreamEvents(context.Background(), events); err != nil {
+		t.Fatal(err)
+	}
+	doc := buffer.Document{Version: 1, WorkspaceID: "one", Tabs: []buffer.Tab{{ID: "tab", Name: "Agent", Root: "split", Nodes: []buffer.Node{{ID: "left", Kind: "pane", TerminalID: "agent"}, {ID: "right", Kind: "pane", TerminalID: "editor"}, {ID: "split", Kind: "split", Axis: "columns", Ratio: 50, Children: []string{"left", "right"}}}}}}
+	other := buffer.Document{Version: 1, WorkspaceID: "two", Tabs: []buffer.Tab{{ID: "tab", Name: "Other", Root: "other", Nodes: []buffer.Node{{ID: "other", Kind: "pane", TerminalID: "foreign"}}}}}
+	u := &workspaceUI{workspace: "one", tab: "tab", focus: "right", data: core.NativeSession{Buffers: core.Buffers{Buffers: []core.SavedBuffer{{Revision: 1, Buffer: doc}, {Revision: 1, Buffer: other}}}}, requests: make(chan func() workspaceReply, 1), view: &terminal.View{Claim: terminal.ViewClaim{Token: "view"}}, config: nativeconfig.Config{Programs: map[string]nativeconfig.Program{"agent": {Role: "agent", FreshArgv: []string{"codex"}, Cwd: "."}}}}
+	seen := 0
+	for len(events) > 0 {
+		event, ok := (<-events).(uv.KeyPressEvent)
+		if !ok {
+			continue
+		}
+		seen++
+		u.key(event.Key())
+		if seen == 1 {
+			if !u.pending || len(u.requests) != 1 || u.focus != "right" {
+				t.Fatal("shifted move focused a pane instead of requesting its move")
+			}
+			u.pending = false
+		}
+		if seen == 2 {
+			if u.menu == nil || len(u.menu.items) != 1 || strings.Contains(u.menu.items[0].label, "Fresh") {
+				t.Fatal("shifted borrow opened the fresh/local split picker")
+			}
+		}
+	}
+	if seen != 2 {
+		t.Fatal("missing decoded Meta events")
 	}
 }
