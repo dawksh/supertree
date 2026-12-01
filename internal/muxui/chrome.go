@@ -27,7 +27,7 @@ func chromeColor(value string) color.Color {
 
 func (u *workspaceUI) style(kind string) uv.Style {
 	if u.theme == nil {
-		t := uitheme.New()
+		t := uitheme.Named(u.config.ThemeName())
 		u.theme = &t
 	}
 	t := u.theme
@@ -43,11 +43,14 @@ func (u *workspaceUI) style(kind string) uv.Style {
 	case "overlay":
 		bg = p.Raised
 	case "active", "tab-active":
-		fg, bg = fmt.Sprint(t.Accent.GetForeground()), p.Selection
+		fg, bg = p.Accent, p.Selection
+		if p.TerminalDefaults {
+			fg = fmt.Sprint(t.Accent.GetForeground())
+		}
 	case "selection":
 		bg = p.Selection
 	case "repo":
-		fg, bg = fmt.Sprint(t.Repo.GetForeground()), p.Surface
+		fg, bg = p.Text, p.Surface
 	case "border":
 		fg = p.Border
 	case "surface-border":
@@ -401,7 +404,7 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	bottom := u.height - 1 - footer
 	if footer == 8 {
 		for i, line := range []string{"    ╭┬╮", "    ╰┼╯", "     │", " room to branch."} {
-			u.chrome(screen, 0, bottom+i, width, line, "success")
+			u.chrome(screen, 0, bottom+i, width, line, "surface")
 		}
 	}
 	if footer > 0 {

@@ -24,8 +24,8 @@ type Theme struct {
 }
 
 type WorkspacePalette struct {
-	Canvas, Surface, Raised, Selection, Text, Muted, Border string
-	TerminalDefaults                                        bool
+	Canvas, Surface, Raised, Selection, Text, Muted, Border, Accent string
+	TerminalDefaults                                                bool
 }
 
 func New() Theme { return Named(os.Getenv("ST_THEME")) }
@@ -41,9 +41,11 @@ func Named(name string) Theme {
 	if name == "ansi" {
 		dark = []string{"6", "3", "4", "2", "8", "1", "3", "5", "8"}
 	}
-	t.Workspace = WorkspacePalette{Canvas: "#151a19", Surface: "#191f1d", Raised: "#222b27", Selection: "#20363b", Text: "#e4eadf", Muted: "#a0afa3", Border: "#687e70"}
+	// Native chrome uses a nearly neutral ramp and one restrained accent.
+	// Keep these separate from the legacy picker and program colour roles.
+	t.Workspace = WorkspacePalette{Canvas: "#121417", Surface: "#191b1d", Raised: "#222427", Selection: "#262f34", Text: "#dcdee2", Muted: "#9c9ea2", Border: "#6d6f72", Accent: "#8fc3dd"}
 	if name == "light" {
-		t.Workspace = WorkspacePalette{Canvas: "#f5f5ef", Surface: "#ffffff", Raised: "#eaece5", Selection: "#dceef0", Text: "#25332c", Muted: "#58695d", Border: "#718176"}
+		t.Workspace = WorkspacePalette{Canvas: "#f3f5f9", Surface: "#f9fcff", Raised: "#e9ebef", Selection: "#d8e3e9", Text: "#27292c", Muted: "#595b5e", Border: "#6f7275", Accent: "#275970"}
 	}
 	if name == "ansi" || t.Plain {
 		t.Workspace = WorkspacePalette{TerminalDefaults: true}

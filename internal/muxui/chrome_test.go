@@ -233,6 +233,64 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceKeepsDecorationsNeutralAndFocusDistinct(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	for _, name := range []string{"dark", "light"} {
+		u, screen := visualFixture(t, 140, 40, name)
+		if err := u.paint(); err != nil {
+			t.Fatal(err)
+		}
+		p := u.theme.Workspace
+		if !sameColor(screen.CellAt(1, 3).Style.Fg, chromeColor(p.Text)) {
+			t.Errorf("%s: repository heading used a competing accent", name)
+		}
+		if !sameColor(screen.CellAt(4, 31).Style.Fg, chromeColor(p.Muted)) {
+			t.Errorf("%s: decorative tree used a status colour", name)
+		}
+		if !sameColor(screen.CellAt(u.sidebarWidth()+2, u.tabRow()).Style.Fg, chromeColor(p.Accent)) {
+			t.Errorf("%s: active tab lost the workspace focus accent", name)
+		}
+	}
+}
+
+func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
+	t.Setenv("ST_THEME", "")
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	u, screen := visualFixture(t, 140, 40, (nativeconfig.Config{}).ThemeName())
+	u.theme = nil // The lazy workspace theme must follow the same native default.
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	for y := 0; y < u.height; y++ {
+		for x := 0; x < u.width; x++ {
+			child := false
+			for _, place := range u.geometry.Panes {
+				r := paneContentRect(place.Rect)
+				child = child || (x >= r.X && x < r.X+r.Width && y >= r.Y && y < r.Y+r.Height)
+			}
+			if child {
+				continue
+			}
+			style := screen.CellAt(x, y).Style
+			if style.Bg != nil {
+				t.Fatalf("chrome forced a background at %d,%d", x, y)
+			}
+			if style.Fg != nil {
+				if _, ok := style.Fg.(ansi.IndexedColor); !ok {
+					t.Fatalf("chrome forced a foreground outside the terminal palette at %d,%d", x, y)
+				}
+			}
+		}
+	}
+	style := screen.CellAt(u.sidebarWidth()+2, u.tabRow()).Style
+	if style.Attrs&uv.AttrReverse == 0 {
+		t.Fatal("terminal palette mode lost its visible focus treatment")
+	}
+}
+
 func contrast(a, b color.Color) float64 {
 	lum := func(c color.Color) float64 {
 		r, g, b, _ := c.RGBA()
@@ -281,6 +339,7 @@ func TestNativeVisualStates(t *testing.T) {
 		width, height int
 		menu, sidebar bool
 	}{
+		{"terminal", "ansi", 140, 40, false, false}, {"terminal-picker", "ansi", 120, 32, true, false},
 		{"dark", "dark", 140, 40, false, false}, {"light", "light", 140, 40, false, false},
 		{"picker", "dark", 120, 32, true, false}, {"narrow", "dark", 60, 20, false, false},
 		{"sidebar", "dark", 60, 20, false, true}, {"plain", "plain", 100, 28, true, false},
@@ -361,6 +420,9 @@ func TestNativeVisualStates(t *testing.T) {
 				hex := func(c color.Color) string {
 					if c == nil {
 						return ""
+					}
+					if index, ok := c.(ansi.IndexedColor); ok {
+						return fmt.Sprintf("ansi:%d", index)
 					}
 					r, g, b, _ := c.RGBA()
 					return fmt.Sprintf("#%02x%02x%02x", r>>8, g>>8, b>>8)
