@@ -9,6 +9,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/workflow"
 )
 
 type selection struct {
@@ -89,6 +90,7 @@ func (u *workspaceUI) selectBuffer(id string) {
 		u.history = u.history[len(u.history)-64:]
 	}
 	u.workspace = id
+	u.recordAction("workspace.focus", workflow.WorkspaceArgs{WorkspaceID: id}, workflow.TreeResult{WorkspaceID: id, Path: u.workspaces[id].Path})
 	u.saveRecent()
 	u.tab, u.focus = "", ""
 	u.sidebarSelection = id

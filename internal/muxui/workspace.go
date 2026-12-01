@@ -26,6 +26,7 @@ import (
 	"github.com/dawksh/supertree/internal/rpc"
 	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/uitheme"
+	"github.com/dawksh/supertree/internal/workflow"
 	"github.com/dawksh/supertree/internal/workspace"
 	"golang.org/x/term"
 )
@@ -106,6 +107,16 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 			}
 			p.mu.Lock()
 			p.snapshot = &s
+			if s.Info.State == "exited" {
+				// Exited programs retain their last geometry. A resize queued as
+				// the child exited must not hide its final screen indefinitely.
+				var coded *command.Error
+				if p.err == nil || errors.As(p.err, &coded) && (coded.Code == "terminal_exited" || coded.Code == "resize_failed") {
+					p.geometry = s.Screen.Geometry
+					p.ackedResize = p.desiredResize
+					p.err = nil
+				}
+			}
 			p.mu.Unlock()
 			signal()
 		case in := <-p.queue:
@@ -122,6 +133,17 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 			if in.width != 0 {
 				g, err := a.Resize(p.ctx, in.width, in.height)
 				if err != nil {
+					var coded *command.Error
+					if errors.As(err, &coded) && coded.Code == "terminal_exited" {
+						p.mu.Lock()
+						p.geometry = 0
+						p.ackedResize = in.resizeID
+						p.err = nil
+						p.mu.Unlock()
+						_ = a.Resnapshot()
+						signal()
+						continue
+					}
 					fail(err)
 					continue
 				}
@@ -226,6 +248,20 @@ type viewReply struct {
 	err   error
 }
 type workspaceUI struct {
+	recording                      *workflow.Definition
+	lastWorkflow                   workflow.Definition
+	lastRunName                    string
+	recordRefs                     map[string]string
+	recordInhibit                  bool
+	recordStopPending              bool
+	workflowDispatch               bool
+	workflowRun                    *clientWorkflow
+	workflowStep                   *workflowRequest
+	workflowRequests               chan *workflowRequest
+	workflowUpdates                chan workflow.Outcome
+	workflowFinished               chan workflow.Outcome
+	workflowWorkers                sync.WaitGroup
+	lastOutcome                    workflow.Outcome
 	claimCancel                    context.CancelFunc
 	theme                          *uitheme.Theme
 	keys                           *keymap
@@ -330,6 +366,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 		u.workspaces[w.ID] = w
 	}
 	u.keys = keys
+	u.initWorkflows()
 	theme := uitheme.Named(config.ThemeName())
 	u.theme = &theme
 	u.sidebarVisible = config.SidebarVisible()
@@ -339,6 +376,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	u.claimViewWithTakeover(takeover)
 	defer func() {
 		cancel()
+		u.workflowWorkers.Wait()
 		u.closePanes()
 		if u.view != nil {
 			u.view.Close()
@@ -387,7 +425,30 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	}
 	dirty()
 	for {
+		u.advanceWorkflow()
 		select {
+		case req := <-u.workflowRequests:
+			if u.workflowStep != nil {
+				req.done <- workflowResponse{err: fmt.Errorf("another workflow step is pending")}
+			} else {
+				u.workflowStep = req
+			}
+			dirty()
+		case status := <-u.workflowUpdates:
+			if u.workflowRun != nil && status.RunID == u.workflowRun.id {
+				u.workflowRun.status = status
+				dirty()
+			}
+		case result := <-u.workflowFinished:
+			if u.workflowRun != nil && result.RunID == u.workflowRun.id {
+				u.lastOutcome = result
+				u.workflowRun = nil
+				u.message = fmt.Sprintf("Workflow completed %d/%d steps", result.Completed, result.Total)
+				if result.Error != "" {
+					u.message = fmt.Sprintf("Workflow stopped after %d/%d: %s · Macro result has recovery details", result.Completed, result.Total, result.Error)
+				}
+				dirty()
+			}
 		case <-life.Done():
 			return nil
 		case err := <-o.errors:
@@ -465,6 +526,15 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			if r.then != nil {
 				r.then(r.err)
 			}
+			if r.mutation {
+				u.workflowMutationDone(r.err)
+				if u.recordStopPending {
+					u.recordStopPending = false
+					if u.recording != nil {
+						u.stopRecording()
+					}
+				}
+			}
 			dirty()
 		case <-poll.C:
 			if u.view != nil {
@@ -493,10 +563,12 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				dirty()
 			case uv.PasteEvent:
 				if u.copy != nil {
-					// Browsing never sends pasted text to the live program.
+					if u.copy.searching {
+						u.copy.searchText(e.Content)
+					}
 				} else if u.menu != nil {
 					u.pickerQuery(e.Content)
-				} else if u.draft == nil && !u.sidebarFocused && !u.prefixPending {
+				} else if u.workflowRun == nil && u.draft == nil && !u.sidebarFocused && !u.prefixPending {
 					u.send(paneInput{text: e.Content, paste: true})
 				}
 			case uv.FocusEvent:
@@ -785,6 +857,9 @@ func (u *workspaceUI) send(in paneInput) {
 }
 func (u *workspaceUI) args() core.PaneArgs {
 	a := core.PaneArgs{RequestID: requestID(), WorkspaceID: u.workspace, ExpectedRevisions: map[string]int64{}}
+	if u.workflowStep != nil && u.workflowStep.issued {
+		a.RequestID = u.workflowStep.call.ID
+	}
 	if b := u.saved(); b != nil {
 		a.ExpectedRevisions[u.workspace] = b.Revision
 	}
@@ -808,6 +883,7 @@ func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
 		return
 	}
 	wid, tab := u.workspace, u.tab
+	record := u.recordSubmission(method, args)
 	panes := []*livePane{}
 	for _, p := range u.panes {
 		panes = append(panes, p)
@@ -823,7 +899,7 @@ func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
 		if err == nil {
 			d, err = readNativeSession(u.ctx, u.socket)
 		}
-		return workspaceReply{data: d, err: err, mutation: true, focus: focus, workspace: wid, tab: tab}
+		return workspaceReply{data: d, err: err, mutation: true, focus: focus, workspace: wid, tab: tab, then: record}
 	}
 	select {
 	case u.requests <- task:
@@ -841,6 +917,22 @@ func (u *workspaceUI) key(k uv.Key) {
 	name := keyName(k)
 	if id, ok := u.keys.keys[name]; ok && id == "detach" {
 		u.dispatch(id)
+		return
+	}
+	if u.workflowRun != nil {
+		if k.Code == 'g' && k.Mod == uv.ModCtrl || u.keys.keys[name] == "macro.cancel" {
+			u.cancelWorkflow()
+			return
+		}
+		if u.keys.keys[name] == "config.reload" {
+			u.reloadConfig()
+			return
+		}
+		if u.menu != nil {
+			u.pickerKey(k)
+			return
+		}
+		u.message = "Workflow owns workspace keys · C-g cancels queued steps"
 		return
 	}
 	if u.copy != nil {
@@ -1277,7 +1369,13 @@ func (u *workspaceUI) confirmStop(force bool) {
 	if force {
 		label = "Close pane and force stop program"
 	}
-	u.menu = &picker{title: "Close this pane? Unsaved work may be lost", items: []menuItem{{label: "Cancel", run: func() {}}, {label: label, danger: true, run: func() {
+	cancelClose := func() {
+		if u.workflowStep != nil {
+			u.finishWorkflowStep(fmt.Errorf("close cancelled"))
+		}
+	}
+	recordClose := u.recordSubmission("pane.close", a)
+	u.menu = &picker{title: "Close this pane? Unsaved work may be lost", back: cancelClose, items: []menuItem{{label: "Cancel", run: cancelClose}, {label: label, danger: true, run: func() {
 		if u.readOnly || u.view == nil || u.pending {
 			return
 		}
@@ -1292,6 +1390,9 @@ func (u *workspaceUI) confirmStop(force bool) {
 				d, err = readNativeSession(u.ctx, u.socket)
 			}
 			return workspaceReply{data: d, err: err, mutation: true, then: func(err error) {
+				if recordClose != nil {
+					recordClose(err)
+				}
 				if err != nil {
 					// An aborted close may already have fenced this stream. Reattach
 					// its current generation so a refused stop leaves a usable pane.
@@ -1417,6 +1518,15 @@ func (u *workspaceUI) paint() error {
 	}
 	if u.message != "" {
 		footer = u.message
+	}
+	if u.workflowRun != nil {
+		footer = "Workflow " + u.workflowRun.name + " · " + u.workflowRun.status.Current + " · C-g cancel"
+	}
+	if u.recording != nil {
+		footer = fmt.Sprintf("Recording %d steps · %s stop", len(u.recording.Steps), u.keyHint("macro.stop"))
+		if u.recordStopPending {
+			footer = "Finishing recording after the current action"
+		}
 	}
 	if u.readOnly {
 		footer = strings.TrimSuffix("READ ONLY · "+footer, " · ")

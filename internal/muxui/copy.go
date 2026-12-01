@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -14,12 +15,18 @@ import (
 
 type copyPoint struct{ row, col int }
 type copyView struct {
-	history   *terminal.History
-	label     string
-	cursor    copyPoint
-	anchor    *copyPoint
-	top, left int
-	message   string
+	history        *terminal.History
+	label          string
+	cursor         copyPoint
+	anchor         *copyPoint
+	top, left      int
+	message        string
+	query          string
+	searching      bool
+	searchFrom     copyPoint
+	searchOriginal string
+	matches        []copyPoint
+	matchRanges    map[int][][2]int
 }
 type copyReply struct {
 	view    *copyView
@@ -130,6 +137,30 @@ func copyClipboard(w io.Writer, text string) error {
 }
 func (u *workspaceUI) copyKey(k uv.Key) {
 	v := u.copy
+	if v.searching {
+		switch {
+		case k.Code == uv.KeyEscape || k.Code == 'g' && k.Mod == uv.ModCtrl:
+			v.searching = false
+			v.query = v.searchOriginal
+			v.search()
+			v.cursor = v.searchFrom
+		case k.Code == uv.KeyEnter:
+			v.searching = false
+		case k.Code == uv.KeyBackspace:
+			chars := []rune(v.query)
+			if len(chars) > 0 {
+				v.query = string(chars[:len(chars)-1])
+				v.search()
+			}
+		case k.Mod == 0 || k.Mod == uv.ModShift:
+			text := k.Text
+			if text == "" && k.Code >= 32 && k.Code < 0x110000 {
+				text = string(k.Code)
+			}
+			v.searchText(text)
+		}
+		return
+	}
 	if k.Code == uv.KeyEscape || k.Code == 'g' && k.Mod == uv.ModCtrl || k.Code == 'q' && k.Mod == 0 {
 		u.copy = nil
 		return
@@ -141,6 +172,12 @@ func (u *workspaceUI) copyKey(k uv.Key) {
 		return
 	}
 	switch k.Code {
+	case '/':
+		v.searching, v.searchFrom = true, v.cursor
+		v.searchOriginal = v.query
+		v.message = ""
+	case 'n', 'N':
+		v.nextMatch(k.Code == 'N')
 	case uv.KeyUp, 'k':
 		v.cursor.row--
 	case uv.KeyDown, 'j':
@@ -186,6 +223,97 @@ func (u *workspaceUI) copyKey(k uv.Key) {
 	v.cursor.col = max(0, min(v.cursor.col, max(0, len(v.line(v.cursor.row))-1)))
 }
 
+func (v *copyView) searchText(text string) {
+	text = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text)
+	if len(v.query)+len(text) > 256 {
+		v.message = "Search is limited to 256 bytes"
+		return
+	}
+	v.query += text
+	v.search()
+}
+func (v *copyView) search() {
+	v.matches = nil
+	v.matchRanges = map[int][][2]int{}
+	v.message = ""
+	if v.history == nil || v.query == "" {
+		v.cursor = v.searchFrom
+		return
+	}
+	queryWidth := len(copyClusters(v.query))
+	for row, line := range v.history.Lines {
+		// Match only complete grapheme boundaries, so search cannot select
+		// half a combining sequence or a wide continuation cell.
+		clusters := copyClusters(line)
+		boundaries := map[int]bool{0: true}
+		offset := 0
+		for _, g := range clusters {
+			offset += len(g)
+			boundaries[offset] = true
+		}
+		offset = 0
+		for col, g := range clusters {
+			if strings.HasPrefix(line[offset:], v.query) && boundaries[offset+len(v.query)] {
+				v.matches = append(v.matches, copyPoint{row, col})
+				end := col + queryWidth
+				ranges := v.matchRanges[row]
+				if len(ranges) > 0 && col <= ranges[len(ranges)-1][1] {
+					ranges[len(ranges)-1][1] = max(ranges[len(ranges)-1][1], end)
+				} else {
+					ranges = append(ranges, [2]int{col, end})
+				}
+				v.matchRanges[row] = ranges
+				if len(v.matches) == 4096 {
+					break
+				}
+			}
+			offset += len(g)
+		}
+		if len(v.matches) == 4096 {
+			break
+		}
+	}
+	if len(v.matches) == 0 {
+		v.message = "No matches"
+		return
+	}
+	for _, m := range v.matches {
+		if !before(m, v.searchFrom) {
+			v.cursor = m
+			return
+		}
+	}
+	v.cursor = v.matches[0]
+}
+func (v *copyView) nextMatch(reverse bool) {
+	if len(v.matches) == 0 {
+		v.message = "No matches"
+		return
+	}
+	if reverse {
+		for i := len(v.matches) - 1; i >= 0; i-- {
+			if before(v.matches[i], v.cursor) {
+				v.cursor = v.matches[i]
+				return
+			}
+		}
+		v.cursor = v.matches[len(v.matches)-1]
+	} else {
+		for _, m := range v.matches {
+			if before(v.cursor, m) {
+				v.cursor = m
+				return
+			}
+		}
+		v.cursor = v.matches[0]
+	}
+}
+
 func (u *workspaceUI) paintCopy(screen uv.Screen) {
 	v := u.copy
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, u.style("text"))
@@ -194,9 +322,12 @@ func (u *workspaceUI) paintCopy(screen uv.Screen) {
 		label += " · older rows omitted"
 	}
 	u.chrome(screen, 0, 0, u.width, label, "active")
-	hint := "↑↓←→ move · PgUp/Dn · Space select · y copy · Esc live"
+	hint := "↑↓←→ · PgUp/Dn · / search · n/N next/previous · Space select · y copy · Esc live"
 	if v.message != "" {
 		hint = v.message
+	}
+	if v.searching {
+		hint = fmt.Sprintf("/%s · %d matches · Enter keep · Esc back", v.query, len(v.matches))
 	}
 	u.chrome(screen, 0, u.height-1, u.width, hint, "surface")
 	_ = u.outer.screen.HideCursor()
@@ -221,10 +352,17 @@ func (u *workspaceUI) paintCopy(screen uv.Screen) {
 	a, b := v.bounds()
 	for row := v.top; row < min(len(v.history.Lines), v.top+height); row++ {
 		x := 0
+		ranges, rangeIndex := v.matchRanges[row], 0
 		for col, g := range v.line(row) {
 			w := ansi.StringWidth(g)
 			point := copyPoint{row, col}
 			style := u.style("text")
+			for rangeIndex < len(ranges) && col >= ranges[rangeIndex][1] {
+				rangeIndex++
+			}
+			if rangeIndex < len(ranges) && col >= ranges[rangeIndex][0] {
+				style.Underline = uv.UnderlineSingle
+			}
 			if point == v.cursor || v.anchor != nil && !before(point, a) && !before(b, point) {
 				style = u.style("selection")
 			}

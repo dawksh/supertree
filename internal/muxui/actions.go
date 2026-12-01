@@ -11,18 +11,20 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/nativeconfig"
+	"github.com/dawksh/supertree/internal/workflow"
 )
 
 // Actions name user intent. Raw keys/paste never enter this catalog, which is
-// shared by effective bindings, help and the palette (and later recordings).
+// shared by effective bindings, help and the palette. Recordings use typed
+// adapters for completed actions, rather than replaying interactive pickers.
 type actionID string
 type clientAction struct {
 	ID      actionID
 	Title   string
 	Keys    []string
 	Mutates bool
-	// Interactive actions collect typed answers (names, confirmations). A future
-	// macro recorder must not replay them or store their answers.
+	// Interactive actions collect answers (names, confirmations). The recorder
+	// captures only their completed semantic operation, never the raw answers.
 	Interactive bool
 }
 type keymap struct {
@@ -33,6 +35,16 @@ type keymap struct {
 
 func actionCatalog() []clientAction {
 	actions := []clientAction{
+		{ID: "terminal.pick", Title: "Terminals: focus, restore hidden, inspect stopped"},
+		{ID: "macro.record", Title: "Start recording workspace workflow"},
+		{ID: "macro.stop", Title: "Stop recording workspace workflow"},
+		{ID: "macro.replay", Title: "Replay last recorded workflow"},
+		{ID: "macro.end-or-replay", Title: "End recording or replay last workflow"},
+		{ID: "macro.repeat", Title: "Repeat last workflow (bounded count)"},
+		{ID: "macro.run", Title: "Run named workflow / inspect steps"},
+		{ID: "macro.save", Title: "Save last recording to native config"},
+		{ID: "macro.cancel", Title: "Cancel queued workflow steps (keeps issued work)"},
+		{ID: "macro.result", Title: "Inspect last workflow result / recovery details"},
 		{ID: "buffer.pick", Title: "Switch buffer", Keys: []string{"alt+w"}},
 		{ID: "buffer.next", Title: "Next buffer", Keys: []string{"alt+j"}},
 		{ID: "buffer.previous", Title: "Previous buffer", Keys: []string{"alt+k"}},
@@ -127,6 +139,27 @@ func keyName(k uv.Key) string {
 }
 func buildKeymap(config nativeconfig.Config) (*keymap, error) {
 	m := &keymap{actions: actionCatalog(), keys: map[string]actionID{}}
+	if config.Keyboard.Profile == "emacs" {
+		for i := range m.actions {
+			if m.actions[i].ID == "macro.record" {
+				m.actions[i].Keys = []string{"f3"}
+			}
+			if m.actions[i].ID == "macro.end-or-replay" {
+				m.actions[i].Keys = []string{"f4"}
+			}
+		}
+	}
+	names := []string{}
+	for name := range config.Macros {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if err := workflow.Validate(config.Macros[name]); err != nil {
+			return nil, err
+		}
+		m.actions = append(m.actions, clientAction{ID: actionID("workflow." + name), Title: "Workflow: " + name, Interactive: true})
+	}
 	for id := range config.Bindings {
 		known := false
 		for _, a := range m.actions {
@@ -179,6 +212,48 @@ func buildKeymap(config nativeconfig.Config) (*keymap, error) {
 	return m, nil
 }
 func (u *workspaceUI) dispatch(id actionID) {
+	if u.recording != nil && (id == "buffer.remove" || id == "pane.restart" || id == "pane.force-stop") {
+		u.stopRecording()
+		u.message = "Recording stopped: this operation has no safe recording adapter"
+	}
+	if u.workflowRun != nil && !u.workflowDispatch && id != "detach" && id != "macro.cancel" && id != "config.reload" {
+		u.message = "A workflow is running · C-g cancels"
+		return
+	}
+	if strings.HasPrefix(string(id), "workflow.") {
+		name := strings.TrimPrefix(string(id), "workflow.")
+		if def, ok := u.config.Macros[name]; ok {
+			u.promptWorkflow(name, def, 1)
+		}
+		return
+	}
+	if strings.HasPrefix(string(id), "macro.") {
+		u.dispatchMacro(id)
+		return
+	}
+	if u.recording != nil && !strings.HasPrefix(string(id), "buffer.") {
+		mutates := false
+		for _, a := range u.keys.actions {
+			if a.ID == id {
+				mutates = a.Mutates
+			}
+		}
+		if !mutates {
+			for _, d := range workflow.Registry(nil).Definitions() {
+				if d.Name == string(id) && len(d.ArgumentSchema["properties"].(map[string]any)) == 0 {
+					defer func() {
+						if !u.pending && u.menu == nil && u.draft == nil {
+							u.recordAction(string(id), struct{}{}, workflow.LocalResult{WorkspaceID: u.workspace})
+						}
+					}()
+					break
+				}
+			}
+		}
+	}
+	if id == "detach" && u.workflowRun != nil {
+		u.cancelWorkflow()
+	}
 	if u.sidebarFocused && (strings.HasPrefix(string(id), "pane.") || strings.HasPrefix(string(id), "tab.move-")) {
 		u.message = "Enter selects the sidebar buffer; Escape returns to its pane"
 		return
@@ -199,6 +274,8 @@ func (u *workspaceUI) dispatch(id actionID) {
 		}
 	}
 	switch id {
+	case "terminal.pick":
+		u.terminalPicker()
 	case "pane.copy":
 		u.startCopy()
 	case "detach":

@@ -412,8 +412,94 @@ or q returns to live output. These keys and paste never reach the program while
 browsing. The view includes up to 256 primary scrollback rows plus the visible
 screen, with a 1 MiB text budget that drops whole oldest rows when exceeded.
 Alternate-screen applications expose their visible screen without mixing in
-shell history. Rows retain terminal wrapping; this foundation does not yet
-search or reconstruct logical unwrapped lines.
+shell history. Rows retain terminal wrapping without reconstructing logical
+unwrapped lines. `/` searches literal text at whole-grapheme boundaries; Enter
+keeps the match and n/N goes forward/backward with wrapping. Escape/Ctrl-g while
+editing the query returns to its starting position; Escape again returns live.
+Queries are bounded to 256 bytes and 4,096 matches, with pasted queries treated
+as search text. The Terminals action lists visible, hidden, away and stopped
+programs; Enter focuses a placed pane or explicitly restores a hidden one.
+
+Native workflow macros are client-owned workspace actions, available in the
+palette: Start recording, Stop recording, Replay last, Repeat last, Save last,
+Run named workflow, Cancel, and Macro result. Recording includes acknowledged
+layout changes, navigation, worktree creation/open and named program recipes.
+It never stores terminal keystrokes, pasted prompts, clipboard contents, writer
+tokens, argv/environment captures or approval responses. Starting a new program
+records its recipe name. Stop recording waits for the current action's reply.
+Unsupported operations stop recording instead of inventing a replay step.
+
+Set `keyboard.profile = "emacs"` to opt into F3 (start) and F4 (end recording,
+then replay on subsequent presses). Function keys remain child input by default.
+Bindings can override the profile, including `macro.record`, `macro.stop`,
+`macro.replay`, `macro.repeat`, `macro.run`, `macro.save`, `macro.cancel`,
+`macro.result`, and `workflow.<name>` for a particular configured workflow.
+Help and the action palette show the effective bindings.
+
+Save last appends a new `[macros.<name>]` definition to the native TOML file,
+preserving existing recipes, comments and formatting. Existing names are never
+replaced. Edit steps/parameters or delete the table (and its binding) in that
+same file, then Reload config. Invalid actions, arguments, selectors, recursive
+macro calls and binding collisions keep the last good configuration. Symlinked
+configuration is edited through its target rather than replaced by Save last.
+
+For an existing configuration with agent/editor/shell recipes, define a trusted
+`tests` program recipe such as `fresh_argv = ["go", "test", "./..."]`, then add:
+
+```toml
+[macros.feature]
+version = 1
+[macros.feature.parameters.branch]
+type = "branch"
+
+[[macros.feature.steps]]
+action = "workspace.create"
+as = "tree"
+[macros.feature.steps.args]
+repository = "/absolute/path/to/repository"
+branch = "${params.branch}"
+base = "main"
+
+[[macros.feature.steps]]
+action = "workspace.open"
+[macros.feature.steps.args]
+workspace_id = "${steps.tree.workspace_id}"
+
+[[macros.feature.steps]]
+action = "pane.merge"
+[macros.feature.steps.args]
+program = "editor"
+
+[[macros.feature.steps]]
+action = "tab.3"
+[[macros.feature.steps]]
+action = "pane.hide"
+[[macros.feature.steps]]
+action = "tab.1"
+[[macros.feature.steps]]
+action = "program.start"
+[macros.feature.steps.args]
+program = "tests"
+```
+
+Parameters have string, branch, repository, base, program or integer types, with
+optional defaults. Selectors occupy a complete argument value and reference a
+parameter or an earlier named step's declared result; they never evaluate shell
+text. The run freezes its definition, recipes and answers before starting.
+There are at most 32 named workflows, 64 steps each and 16 repeats. Each step
+waits for acknowledgement; native mutations use run/step request IDs through
+existing receipt paths. Repeat uses the same parameter answers each time;
+creation still refuses an existing branch. Unknown delivery stops the run
+without automatic replay.
+
+Normal creation review, trust/setup and stop confirmations remain in force.
+A new run colliding with an existing branch fails instead of adopting it.
+While running, workspace keys belong to the workflow; Ctrl-g or Cancel stops
+queued steps. Detach also cancels queued steps. Issued work may finish, and
+created worktrees/programs remain; there is no rollback or background scheduler.
+Macro result shows completed/failed steps, request IDs, parameters and returned
+identities for recovery. These focus/navigation actions stay private to the
+human client; optional agent collaboration remains a later milestone.
 
 Copy explicitly sends an OSC 52 clipboard-write request, limited to 64 KiB, to
 the outer terminal. It works over SSH when that terminal permits clipboard writes;
