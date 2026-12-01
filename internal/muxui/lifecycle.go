@@ -366,7 +366,7 @@ func (u *workspaceUI) restartMenu() {
 		items = append(items, menuItem{label: "Restart " + name + " fresh (current recipe)", run: restart(false, true, name)})
 	}
 	items = append(items, menuItem{label: "Restart the previous command unchanged", run: restart(false, false, "")})
-	u.menu = &picker{title: "Restart stopped program (" + state + ") | Enter | Esc", items: items}
+	u.menu = &picker{title: "Restart stopped program (" + state + ")", items: items}
 }
 
 type createAnswers struct {
@@ -414,11 +414,11 @@ func (u *workspaceUI) createRoot() {
 			u.createBranch()
 		}})
 	}
-	u.menu = &picker{title: "New worktree 1/5: repository | Enter | Esc/Ctrl-G cancel", items: items, selected: selected}
+	u.menu = &picker{title: "New worktree 1/5: repository", items: items, selected: selected}
 }
 
 func (u *workspaceUI) createBranch() {
-	p := &picker{title: "New worktree 2/5: branch name in " + u.create.repoLabel + " | type, Enter | Esc back", query: u.create.branch, back: u.createRoot}
+	p := &picker{title: "New worktree 2/5: branch name in " + u.create.repoLabel, query: u.create.branch, back: u.createRoot}
 	p.free = func(text string) {
 		text = strings.TrimSpace(text)
 		if text == "" || strings.ContainsAny(text, " \t") || strings.HasPrefix(text, "-") {
@@ -443,7 +443,7 @@ func (u *workspaceUI) createBase() {
 		}
 	}
 	slices.SortStableFunc(items[1:], func(a, b menuItem) int { return strings.Compare(a.label, b.label) })
-	p := &picker{title: "New worktree 3/5: base for " + u.create.branch + " | type a ref and Enter, or arrows to pick | Esc back", items: items, back: u.createBranch}
+	p := &picker{title: "New worktree 3/5: base for " + u.create.branch, items: items, back: u.createBranch}
 	// Coming back keeps the earlier answer: select its row, or refill typed text.
 	if index := slices.IndexFunc(items, func(i menuItem) bool { return i.label == u.create.base }); u.create.base != "" && index > 0 {
 		p.selected = index
@@ -488,7 +488,7 @@ func (u *workspaceUI) createTabsAt(selected int) {
 	if selected < 0 || selected >= len(items) {
 		selected = len(items) - 1
 	}
-	u.menu = &picker{title: "New worktree 4/5: starting tabs | Enter toggles | Esc back", items: items, selected: selected, back: u.createBase}
+	u.menu = &picker{title: "New worktree 4/5: starting tabs · Enter toggles", items: items, selected: selected, back: u.createBase}
 }
 
 func (u *workspaceUI) createReview() {
@@ -496,7 +496,7 @@ func (u *workspaceUI) createReview() {
 	if base == "" {
 		base = "repository default"
 	}
-	title := fmt.Sprintf("New worktree 5/5: %s / %s from %s with %s | Esc back", u.create.repoLabel, u.create.branch, base, strings.Join(u.create.tabs, ", "))
+	title := fmt.Sprintf("New worktree 5/5: %s / %s from %s with %s", u.create.repoLabel, u.create.branch, base, strings.Join(u.create.tabs, ", "))
 	u.menu = &picker{title: title, back: u.createTabs, items: []menuItem{
 		{label: "Create worktree, run setup and open it", run: u.runCreate},
 		{label: "Cancel (nothing is created)", run: func() { u.create = nil }},

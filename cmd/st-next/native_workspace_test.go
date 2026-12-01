@@ -134,7 +134,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	}
 	await("shell", func() bool { return strings.Contains(outer.text(), "workspace>") })
 	frame, err := terminal.Call(ctx, dir, terminal.Request{Op: "screen", Epoch: infos[0].HostEpoch, Target: &terminal.Target{TerminalID: infos[0].TerminalID, Generation: infos[0].Generation}, Rows: 1})
-	if err != nil || frame.Screen == nil || frame.Screen.Columns != 92 || frame.Screen.Height != 27 {
+	if err != nil || frame.Screen == nil || frame.Screen.Columns != 92 || frame.Screen.Height != 28 {
 		t.Fatalf("120x32 workspace must reserve sidebar, workbench and pane header rows outside its PTY: %+v %v", frame.Screen, err)
 	}
 	send("\x1b2")

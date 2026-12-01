@@ -94,6 +94,32 @@ func TestPickerSearchAndCancellationNeverSendChildInput(t *testing.T) {
 		t.Fatal("path typeahead did not select buffer")
 	}
 }
+
+func TestBufferPickerShowsRepositoryOnlyWhenNeeded(t *testing.T) {
+	u := navigationFixture()
+	u.bufferPicker()
+	for _, item := range u.menu.items {
+		if strings.Contains(item.meta, "repo") || item.meta == "available" {
+			t.Fatal("single-repository picker repeats routine metadata")
+		}
+	}
+	w := u.workspaces["b"]
+	w.RepositoryPath = "/other-project"
+	u.workspaces["b"] = w
+	u.bufferPicker()
+	foundCurrent, foundOther := false, false
+	for _, item := range u.menu.items {
+		if strings.Contains(item.search, "/repo/main") {
+			foundCurrent = strings.Contains(item.meta, "repo")
+		}
+		if strings.Contains(item.search, "/repo/second") {
+			foundOther = strings.Contains(item.meta, "other-project") && strings.Contains(item.meta, "missing")
+		}
+	}
+	if !foundCurrent || !foundOther {
+		t.Fatal("compact picker hid repository identity or missing-worktree state")
+	}
+}
 func TestDefaultKeysPreserveControlInputAndUnboundMeta(t *testing.T) {
 	u := navigationFixture()
 	p := &livePane{queue: make(chan paneInput, 8)}
@@ -351,7 +377,7 @@ func TestFocusedNarrowSidebarOverlaysChildCells(t *testing.T) {
 	for x := 0; x < 27; x++ {
 		row += screen.CellAt(x, u.headerRows()).Content
 	}
-	if !strings.Contains(row, "repo") {
+	if !strings.Contains(row, "main") {
 		t.Fatalf("focused narrow sidebar is overwritten by child cells: %q", row)
 	}
 }
