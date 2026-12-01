@@ -75,6 +75,7 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	wid := flags.String("workspace", "", "existing native buffer ID")
 	tab := flags.String("tab", "", "existing tab ID")
 	readOnly := flags.Bool("read-only", false, "view without claiming input")
+	takeover := flags.Bool("takeover", false, "explicitly disconnect this buffer's other writer without stopping programs")
 	config := flags.String("native-config", "", "trusted user TOML recipes")
 	method := flags.String("method", "", "typed native command; arguments are read from stdin")
 	from := flags.String("from", "", "base for a new branch")
@@ -85,6 +86,9 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("native takes no positional arguments")
+	}
+	if *takeover && (*readOnly || (action != "open" && action != "workspace")) {
+		return fmt.Errorf("--takeover requires a writable native open or workspace attachment")
 	}
 	legacyState := options.StateDir
 	if *root == "" {
@@ -162,6 +166,11 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	if status.Running && !slices.Contains(status.Capabilities, "native-workspace-metadata") {
 		return fmt.Errorf("state is served by a legacy daemon; select a separate native state root")
 	}
+	if action == "open" || action == "workspace" || action == "new" {
+		if err = rpc.CheckNativeClient(status); err != nil {
+			return err
+		}
+	}
 	switch action {
 	case "status":
 		return json.NewEncoder(out).Encode(status)
@@ -187,7 +196,7 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		}
 		return json.NewEncoder(out).Encode(map[string]bool{"stopped": true})
 	case "open":
-		return nativeOpen(ctx, options, socket, *wid, *tab, *readOnly, *config)
+		return nativeOpen(ctx, options, socket, *wid, *tab, *readOnly, *takeover, *config)
 	case "new":
 		directory, err := muxui.CreateWorktree(ctx, options.Directory, branch, *from, *repository, os.Stderr)
 		if errors.Is(err, muxui.ErrSetupFailed) {
@@ -197,12 +206,12 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 			return err
 		}
 		options.Directory = directory
-		return nativeOpen(ctx, options, socket, "", *tab, false, *config)
+		return nativeOpen(ctx, options, socket, "", *tab, false, false, *config)
 	case "workspace":
 		if *wid == "" {
 			return fmt.Errorf("native workspace requires --workspace")
 		}
-		return muxui.Workspace(ctx, socket, filepath.Join(options.StateDir, "native-host"), *wid, *tab, *readOnly, *config, os.Stdin, os.Stdout)
+		return muxui.Workspace(ctx, socket, filepath.Join(options.StateDir, "native-host"), *wid, *tab, *readOnly, *takeover, *config, os.Stdin, os.Stdout)
 	case "invoke":
 		explicitRoot := false
 		flags.Visit(func(f *flag.Flag) {
@@ -244,13 +253,21 @@ func nativeStateRoot(legacyState string) string {
 
 // nativeOpen starts the host, starts the configured tabs the first time a
 // worktree is opened, and attaches. Reopening never launches a second set.
-func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab string, readOnly bool, configPath string) error {
+func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab string, readOnly, takeover bool, configPath string) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	hostDir := filepath.Join(options.StateDir, "native-host")
-	if _, err = terminal.StartHost(ctx, hostDir, executable); err != nil {
+	host, err := terminal.StartHost(ctx, hostDir, executable)
+	if err != nil {
+		return err
+	}
+	capabilities := []string{"native-placement-v1", "native-view-v1", "screen-stream-v1", "single-writer-input-v1"}
+	if takeover {
+		capabilities = append(capabilities, "native-view-takeover-v1")
+	}
+	if err = terminal.RequireCapabilities(host, capabilities...); err != nil {
 		return err
 	}
 	raw, err := rpc.Call(ctx, socket, "workspace.inspect", json.RawMessage(`{}`), clientMeta(options))
@@ -274,7 +291,7 @@ func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab 
 			return err
 		}
 	}
-	return muxui.Workspace(ctx, socket, hostDir, target.ID, tab, readOnly, configPath, os.Stdin, os.Stdout)
+	return muxui.Workspace(ctx, socket, hostDir, target.ID, tab, readOnly, takeover, configPath, os.Stdin, os.Stdout)
 }
 
 func openTarget(workspaces []workspace.Workspace, id, directory string) (workspace.Workspace, bool) {

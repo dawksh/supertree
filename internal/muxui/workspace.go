@@ -256,7 +256,30 @@ type workspaceUI struct {
 
 // Workspace composes saved native panes inside the existing terminal. It never
 // creates a default layout or starts programs just because a pane is visible.
-func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bool, configPath string, input, output *os.File) error {
+func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, takeover bool, configPath string, input, output *os.File) error {
+	if readOnly && takeover {
+		return fmt.Errorf("read-only attachment cannot take over a writer")
+	}
+	statusRaw, err := rpc.Call(ctx, socket, "daemon.status", json.RawMessage(`{}`), rpc.Meta{})
+	if err != nil {
+		return err
+	}
+	var status rpc.Status
+	if err = json.Unmarshal(statusRaw, &status); err != nil {
+		return err
+	}
+	if err = rpc.CheckNativeClient(status); err != nil {
+		return err
+	}
+	if takeover {
+		hello, err := terminal.Call(ctx, hostDir, terminal.Request{Op: "hello"})
+		if err != nil {
+			return err
+		}
+		if err = terminal.RequireCapabilities(*hello.Status, "native-view-takeover-v1"); err != nil {
+			return err
+		}
+	}
 	config, err := nativeconfig.Load(configPath)
 	if err != nil {
 		return err
@@ -298,7 +321,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 	u.sidebarSelection = id
 	u.loadRecent()
 	u.chooseTab(tab)
-	u.claimView()
+	u.claimViewWithTakeover(takeover)
 	defer func() {
 		cancel()
 		u.closePanes()
@@ -541,6 +564,9 @@ func (u *workspaceUI) closePanes() {
 	u.panes = map[string]*livePane{}
 }
 func (u *workspaceUI) claimView() {
+	u.claimViewWithTakeover(false)
+}
+func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 	oldPanes := []*livePane{}
 	for _, p := range u.panes {
 		oldPanes = append(oldPanes, p)
@@ -576,7 +602,11 @@ func (u *workspaceUI) claimView() {
 		var err error
 		if !readOnly {
 			for attempt := 0; attempt < 20; attempt++ {
-				v, err = terminal.OpenView(claimCtx, u.hostDir, wid)
+				if takeover {
+					v, err = terminal.TakeoverView(claimCtx, u.hostDir, wid)
+				} else {
+					v, err = terminal.OpenView(claimCtx, u.hostDir, wid)
+				}
 				if err == nil {
 					break
 				}
@@ -1141,6 +1171,9 @@ func (u *workspaceUI) paneMenu() {
 		}
 	}
 	items = append(items, menuItem{label: "Reconnect pane streams (same programs)", action: "view.reconnect"})
+	if !u.readOnly {
+		items = append(items, menuItem{label: "Take over writable view (confirm)", action: "view.takeover"})
+	}
 	for i := range items {
 		mutates := items[i].mutates
 		for _, a := range u.keys.actions {

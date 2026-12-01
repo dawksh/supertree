@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -118,7 +119,7 @@ func ServeReady(ctx context.Context, dir string, ready func()) error {
 					return
 				}
 				if req.Version != ProtocolVersion || req.Namespace != namespace(dir) || (!hello && req.Op != "hello") {
-					_ = writeFrame(conn, responseError(failure("protocol_mismatch", "terminal host version, namespace or handshake differs")))
+					_ = writeFrame(conn, responseError(failure("protocol_mismatch", "terminal host version, namespace or handshake differs; preserve its programs and use its matching client binary")))
 					return
 				}
 				hello = true
@@ -163,6 +164,11 @@ func Call(ctx context.Context, dir string, req Request) (Response, error) {
 	defer stop()
 	if req.Op == "hello" {
 		return Response{Status: hello}, nil
+	}
+	if capability := operationCapability(req.Op); capability != "" {
+		if err = RequireCapabilities(*hello, capability); err != nil {
+			return Response{}, err
+		}
 	}
 	req.Version, req.Namespace = ProtocolVersion, hello.Namespace
 	if err = writeFrame(conn, req); err != nil {
@@ -214,9 +220,45 @@ func dialHost(ctx context.Context, dir string) (net.Conn, *Status, error) {
 	if hello.Error != nil {
 		return nil, nil, hello.Error
 	}
-	if hello.Status == nil || hello.Status.Version != ProtocolVersion || hello.Status.Namespace != ns {
-		return nil, nil, failure("protocol_mismatch", "terminal host handshake is invalid")
+	if hello.Status == nil || hello.Status.Version != ProtocolVersion || hello.Status.Namespace != ns || !identifier(hello.Status.Epoch) {
+		return nil, nil, failure("protocol_mismatch", "terminal host handshake differs; preserve its programs and use the client binary matching the loaded host")
 	}
 	ok = true
 	return conn, hello.Status, nil
+}
+
+// Capabilities extend a frozen wire version. Check before sending an operation
+// so an older loaded host remains usable without a forced stop or replacement.
+func RequireCapabilities(status Status, capabilities ...string) error {
+	if status.Version != ProtocolVersion {
+		return failure("protocol_mismatch", "native protocol differs; keep the loaded host and use its matching client binary")
+	}
+	for _, capability := range capabilities {
+		if !slices.Contains(status.Capabilities, capability) {
+			return failure("protocol_mismatch", "loaded host lacks "+capability+"; preserve its programs and use its matching client binary, or explicitly stop jobs before upgrading the host")
+		}
+	}
+	return nil
+}
+
+func operationCapability(op string) string {
+	switch op {
+	case "ensure", "restart":
+		return "launch-receipts-v1"
+	case "screen":
+		return "screen-inspect-v1"
+	case "placement", "placement.prepare", "placement.finish", "placement.abort":
+		return "native-placement-v1"
+	case "view.check":
+		return "native-view-v1"
+	case "retire":
+		return "terminal-retire-v1"
+	case "activity":
+		return "session-activity-v1"
+	case "diagnostics":
+		return "host-diagnostics-v1"
+	case "drain", "resume":
+		return "host-drain-v1"
+	}
+	return ""
 }

@@ -69,6 +69,20 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	if _, err = terminal.StartHost(ctx, dir, binary); err != nil {
 		t.Fatal(err)
 	}
+	// Stop this fixture before t.TempDir removes its lock/receipt directory.
+	// The runner cannot contact a host after that directory/socket is removed.
+	t.Cleanup(func() {
+		hello, err := terminal.Call(ctx, dir, terminal.Request{Op: "hello"})
+		if err != nil {
+			t.Error("fixture host inspection:", err)
+			return
+		}
+		if _, err = terminal.Call(ctx, dir, terminal.Request{Op: "shutdown", Epoch: hello.Status.Epoch, Force: true}); err != nil {
+			t.Error("fixture host shutdown:", err)
+			return
+		}
+		nativeAwait(t, func() bool { running, err := terminal.Running(dir); return err == nil && !running })
+	})
 	socket := rpc.SocketPath(root)
 	invoke := func(method string, args any) json.RawMessage {
 		t.Helper()

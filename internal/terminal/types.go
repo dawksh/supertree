@@ -166,17 +166,18 @@ type Ack struct {
 }
 
 type Response struct {
-	Active   []Info         `json:"active,omitempty"`
-	Writers  []string       `json:"writers,omitempty"`
-	Bindings []Binding      `json:"bindings,omitempty"`
-	View     *ViewClaim     `json:"view,omitempty"`
-	Event    string         `json:"event,omitempty"`
-	Attached *Attached      `json:"attached,omitempty"`
-	Ack      *Ack           `json:"ack,omitempty"`
-	Status   *Status        `json:"status,omitempty"`
-	Info     *Info          `json:"info,omitempty"`
-	Screen   *Screen        `json:"screen,omitempty"`
-	Error    *command.Error `json:"error,omitempty"`
+	Diagnostics *Diagnostics   `json:"diagnostics,omitempty"`
+	Active      []Info         `json:"active,omitempty"`
+	Writers     []string       `json:"writers,omitempty"`
+	Bindings    []Binding      `json:"bindings,omitempty"`
+	View        *ViewClaim     `json:"view,omitempty"`
+	Event       string         `json:"event,omitempty"`
+	Attached    *Attached      `json:"attached,omitempty"`
+	Ack         *Ack           `json:"ack,omitempty"`
+	Status      *Status        `json:"status,omitempty"`
+	Info        *Info          `json:"info,omitempty"`
+	Screen      *Screen        `json:"screen,omitempty"`
+	Error       *command.Error `json:"error,omitempty"`
 }
 
 func failure(code, message string) error { return &command.Error{Code: code, Message: message} }

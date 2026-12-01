@@ -10,12 +10,27 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/dawksh/supertree/internal/command"
 )
 
 const MaxFrame = 8 << 20
+
+// CheckNativeClient is a preflight, before opening PTYs or reconciling layout
+// metadata. New clients must not guess an older daemon's mutation semantics.
+func CheckNativeClient(status Status) error {
+	if status.SchemaVersion != command.SchemaVersion {
+		return &command.Error{Code: "protocol_mismatch", Message: "native control schema differs; use its matching client or explicitly restart only the control daemon; terminal programs remain owned by the separate host"}
+	}
+	for _, capability := range []string{"native-workspace-metadata", "native-buffer-layouts-v1", "native-terminal-intents-v1", "native-panes-v1", "native-workspace-client-v1"} {
+		if !slices.Contains(status.Capabilities, capability) {
+			return &command.Error{Code: "protocol_mismatch", Message: "native control daemon lacks " + capability + "; use its matching client or restart only the control daemon, preserving the terminal host"}
+		}
+	}
+	return nil
+}
 
 type Meta struct {
 	Directory    string `json:"directory,omitempty"`

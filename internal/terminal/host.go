@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -35,11 +36,14 @@ type host struct {
 	current       map[string]string // terminal ID -> most recent request ID
 	processes     map[string]*process
 	stopping      bool
+	draining      bool
 	workers       sync.WaitGroup
 	bindings      map[string]Binding
 	prepared      map[string]Placement
 	fences        map[string]chan struct{}
 	viewClaims    map[string]ViewClaim
+	viewHandles   map[string]net.Conn
+	viewChanges   map[string]bool
 	writerHandles map[string]*writerHandle
 	writers       map[string]string
 	// Private failure-injection seam: production always uses atomicJournal.
@@ -47,50 +51,27 @@ type host struct {
 }
 
 func loadHost(dir string) (*host, error) {
-	h := &host{dir: dir, current: map[string]string{}, processes: map[string]*process{}, writers: map[string]string{}, bindings: map[string]Binding{}, prepared: map[string]Placement{}, fences: map[string]chan struct{}{}, viewClaims: map[string]ViewClaim{}, writerHandles: map[string]*writerHandle{}, save: atomicJournal}
+	h := &host{dir: dir, current: map[string]string{}, processes: map[string]*process{}, writers: map[string]string{}, bindings: map[string]Binding{}, prepared: map[string]Placement{}, fences: map[string]chan struct{}{}, viewClaims: map[string]ViewClaim{}, viewHandles: map[string]net.Conn{}, viewChanges: map[string]bool{}, writerHandles: map[string]*writerHandle{}, save: atomicJournal}
 	h.journal = journal{Version: 1, Epoch: token(), Receipts: map[string]receipt{}}
-	f, err := openPrivate(filepath.Join(dir, "receipts.json"), unix.O_RDONLY)
-	if err == nil {
-		defer f.Close()
-		b, err := io.ReadAll(io.LimitReader(f, MaxMessage+1))
-		if err != nil {
-			return nil, err
-		}
-		if len(b) > MaxMessage {
-			return nil, failure("invalid_state", "terminal receipt journal exceeds bound")
-		}
-		dec := json.NewDecoder(bytes.NewReader(b))
-		dec.DisallowUnknownFields()
-		var old journal
-		if dec.Decode(&old) != nil || dec.Decode(new(any)) != io.EOF || old.Version != 1 || !identifier(old.Epoch) || len(old.Receipts) > MaxReceipts || old.Receipts == nil {
-			return nil, failure("invalid_state", "terminal receipt journal is invalid; preserve it for explicit recovery")
-		}
-		for id, r := range old.Receipts {
-			if !validLaunch(r.Launch) || r.Launch.RequestID != id || r.Info.TerminalID != r.Launch.TerminalID || r.Info.Generation != r.Launch.Generation || r.Info.RequestID != id || r.Launch.Definition.Validate() != nil || fingerprint(r.Launch) != r.Fingerprint {
-				return nil, failure("invalid_state", "terminal receipt identity/definition is invalid")
-			}
-			switch r.Info.State {
-			case "running", "starting":
-				r.Info.State = "lost"
-				r.Info.Error = "previous host was lost; inspect before an explicit restart"
-			case "exited", "failed-to-start", "lost":
-			default:
-				return nil, failure("invalid_state", "terminal receipt state is invalid")
-			}
-			r.Info.PID = 0 // never adopt/signal a historical PID.
-			h.journal.Receipts[id] = r
-			if r.Retired {
-				continue
-			}
-			previous, ok := h.current[r.Info.TerminalID]
-			if !ok || h.journal.Receipts[previous].Info.Generation < r.Info.Generation {
-				h.current[r.Info.TerminalID] = id
-			} else if h.journal.Receipts[previous].Info.Generation == r.Info.Generation {
-				return nil, failure("invalid_state", "duplicate terminal generation in journal")
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	old, err := readJournal(dir)
+	if err != nil {
 		return nil, err
+	}
+	for id, r := range old.Receipts {
+		switch r.Info.State {
+		case "running", "starting":
+			r.Info.State = "lost"
+			r.Info.Error = "previous host was lost; inspect before an explicit restart"
+		}
+		r.Info.PID = 0 // never adopt/signal a historical PID.
+		h.journal.Receipts[id] = r
+		if r.Retired {
+			continue
+		}
+		previous, ok := h.current[r.Info.TerminalID]
+		if !ok || h.journal.Receipts[previous].Info.Generation < r.Info.Generation {
+			h.current[r.Info.TerminalID] = id
+		}
 	}
 	if len(h.current) > MaxTerminals {
 		return nil, failure("invalid_state", "terminal inventory exceeds namespace bound")
@@ -99,6 +80,49 @@ func loadHost(dir string) (*host, error) {
 		return nil, err
 	}
 	return h, nil
+}
+
+// readJournal validates without advancing the epoch or rewriting private state.
+// Diagnostics and endpoint repair must never adopt receipts by loading a host.
+func readJournal(dir string) (journal, error) {
+	var old journal
+	f, err := openPrivate(filepath.Join(dir, "receipts.json"), unix.O_RDONLY)
+	if err == nil {
+		defer f.Close()
+		b, err := io.ReadAll(io.LimitReader(f, MaxMessage+1))
+		if err != nil {
+			return old, err
+		}
+		if len(b) > MaxMessage {
+			return old, failure("invalid_state", "terminal receipt journal exceeds bound")
+		}
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&old) != nil || dec.Decode(new(any)) != io.EOF || old.Version != 1 || !identifier(old.Epoch) || len(old.Receipts) > MaxReceipts || old.Receipts == nil {
+			return old, failure("invalid_state", "terminal receipt journal is invalid; preserve it for explicit recovery")
+		}
+		generations := map[string]map[int64]bool{}
+		for id, r := range old.Receipts {
+			if !validLaunch(r.Launch) || r.Launch.RequestID != id || r.Info.TerminalID != r.Launch.TerminalID || r.Info.Generation != r.Launch.Generation || r.Info.RequestID != id || r.Info.WorkspaceID != r.Launch.Definition.WorkspaceID || !identifier(r.Info.HostEpoch) || r.Launch.Definition.Validate() != nil || fingerprint(r.Launch) != r.Fingerprint {
+				return old, failure("invalid_state", "terminal receipt identity/definition is invalid")
+			}
+			switch r.Info.State {
+			case "running", "starting", "exited", "failed-to-start", "lost":
+			default:
+				return old, failure("invalid_state", "terminal receipt state is invalid")
+			}
+			if generations[r.Info.TerminalID] == nil {
+				generations[r.Info.TerminalID] = map[int64]bool{}
+			}
+			if generations[r.Info.TerminalID][r.Info.Generation] {
+				return old, failure("invalid_state", "duplicate terminal generation in journal")
+			}
+			generations[r.Info.TerminalID][r.Info.Generation] = true
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return old, err
+	}
+	return old, nil
 }
 
 func atomicJournal(dir string, j journal) error {
@@ -150,6 +174,7 @@ func (h *host) inventory() Status {
 	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.processes)) * ReservationBytes}
 	result.Directory = h.dir
 	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1", "terminal-retire-v1", "session-activity-v1")
+	result.Capabilities = append(result.Capabilities, "native-view-takeover-v1", "host-drain-v1", "host-diagnostics-v1")
 	for _, id := range h.current {
 		result.Terminals = append(result.Terminals, h.info(h.journal.Receipts[id]))
 	}
@@ -180,6 +205,9 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 			return Info{}, failure("terminal_retired", "this launch was explicitly retired; it cannot run again")
 		}
 		return h.info(old), nil
+	}
+	if h.draining {
+		return Info{}, failure("host_draining", "host is drained; existing programs remain usable; explicitly resume admission before a new launch or restart")
 	}
 	for _, old := range h.journal.Receipts {
 		if old.Retired && old.Info.TerminalID == l.TerminalID {
@@ -300,6 +328,12 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 		return responseError(failure("stale_epoch", "host epoch changed; reconcile inventory without replaying input or launches")), false
 	}
 	switch req.Op {
+	case "diagnostics", "drain", "resume":
+		if req.Op != "diagnostics" {
+			h.draining = req.Op == "drain"
+		}
+		d := h.diagnostics()
+		return Response{Diagnostics: &d}, false
 	case "activity":
 		active := []Info{}
 		for id, request := range h.current {

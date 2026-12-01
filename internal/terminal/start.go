@@ -67,6 +67,8 @@ func StartHost(ctx context.Context, dir, executable string) (Status, error) {
 	}
 	if response, err := Call(ctx, dir, Request{Op: "hello"}); err == nil {
 		return *response.Status, nil
+	} else if coded := responseError(err).Error; coded.Code == "protocol_mismatch" {
+		return Status{}, err
 	}
 	if live, err := Running(dir); err != nil {
 		return Status{}, err
