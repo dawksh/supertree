@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -26,7 +27,8 @@ import (
 // A real outer PTY observes the actual client's ANSI, cursor and raw-mode
 // cleanup. It is not a replacement editor or fake agent transcript.
 type nativePTY struct {
-	clipboard                       string // observed inside the fixture emulator only.
+	outputBytes                     atomic.Uint64 // observed ANSI bytes, not logical frames.
+	clipboard                       string        // observed inside the fixture emulator only.
 	focusReporting                  bool
 	mu, writeMu                     sync.Mutex
 	cmd                             *exec.Cmd
@@ -120,6 +122,7 @@ func startNativeClientPTY(t *testing.T, binary string, args []string, columns, r
 		for {
 			n, err := master.Read(buf)
 			if n > 0 {
+				p.outputBytes.Add(uint64(n))
 				p.mu.Lock()
 				_, _ = p.vt.Write(buf[:n])
 				p.mu.Unlock()

@@ -21,7 +21,7 @@ import (
 	"github.com/dawksh/supertree/internal/uitheme"
 )
 
-func visualFixture(t *testing.T, width, height int, name string) (*workspaceUI, *uv.TerminalScreen) {
+func visualFixture(t testing.TB, width, height int, name string) (*workspaceUI, *uv.TerminalScreen) {
 	t.Helper()
 	u := navigationFixture()
 	u.width, u.height = width, height
