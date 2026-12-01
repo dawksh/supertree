@@ -379,7 +379,7 @@ print(json.dumps(sorted(result)))
         data = self.await_native(lambda d: len(d["host"]["terminals"]) == 7, "fresh independent harness")
         original_terms = {t["terminal_id"] for t in before["host"]["terminals"]}
         fresh_id = next(t["terminal_id"] for t in data["host"]["terminals"] if t["terminal_id"] not in original_terms)
-        text = self.wait_terminal(fresh_id, lambda t: "Trust this folder?" in t or "context left" in t or "? for shortcuts" in t, "fresh harness startup")
+        text = self.wait_terminal(fresh_id, lambda t: "Trust this folder?" in t or self.has_composer(t), "fresh harness startup")
         if "Trust this folder?" in text:
             self.trust_fixture(text)
             self.wait_terminal(fresh_id, lambda t: "Trust this folder?" not in t, "fresh folder access")
