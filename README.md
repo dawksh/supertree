@@ -83,6 +83,12 @@ platforms and with releases that predate the Go assets.
 
 ### From source
 
+The separate [native terminal-stack experiment](experiments/terminal-stack/README.md)
+tests the feasibility of a native Go terminal multiplexer.
+It has its own Go module and explicit launcher; ordinary `st` and `./dev open`
+continue using the released workflow below. Its dependency and terminal acceptance
+gates remain separate from passing the existing product tests.
+
 Try this checkout through the usual worktree, agent, Neovim, and shell workflow.
 The Go controls are an optional addition to that workspace.
 
