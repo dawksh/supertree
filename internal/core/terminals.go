@@ -263,6 +263,9 @@ func (c *Core) restartTerminal(ctx context.Context, args TerminalActionArgs) (te
 	if _, err := c.workspace(args.WorkspaceID); err != nil {
 		return terminal.Info{}, err
 	}
+	if err := c.checkNativeReservations(ctx, []string{args.WorkspaceID}, ""); err != nil {
+		return terminal.Info{}, err
+	}
 	intents, _, err := c.terminalIntents(ctx)
 	if err != nil {
 		return terminal.Info{}, err

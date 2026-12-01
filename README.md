@@ -223,7 +223,8 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-z | Zoom the focused pane |
 | Option-r | New worktree (repository → name → base → tabs → review) |
 | Option-Shift-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
-| Option-o | Restart a stopped program, hide, restore, move, tab reorder, and separately confirmed stop/force stop |
+| Option-o | Restart a stopped program, hide, restore, move, tab reorder, and confirmed close/force close |
+| Option-x | Confirm stopping the focused program and removing its pane |
 | Option-v | Fresh recipe or existing terminal beside the current pane |
 | Option-m | Merge another local tab into this tab |
 | Option-Shift-v | Borrow a terminal from another buffer |
@@ -359,8 +360,16 @@ history slot.
 
 The native workbench uses distinct canvas, sidebar, selected-row and popup
 surfaces, with a worktree breadcrumb, numbered tabs and compact pane headers.
-Headers show the program, actual process state and loan origin; they reserve
-their own row outside the PTY screen. Stopped programs keep their final output.
+Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
+sidebar lists each worktree on one row. Pane headers show the program, actual
+process state and loan origin; they reserve their own row outside the PTY screen.
+Programs that exit on their own keep their final output. Option-x confirms a
+stop and removes the pane after its jobs exit; if graceful stop fails, the pane
+stays and force close is a separate confirmation in Option-o. A merged or
+borrowed pane returns stopped to its source, preserving terminal ownership.
+Closing the last pane selects another populated tab; the empty tab remains
+available for Option-v. Closed terminals remain available through Restore hidden
+terminal and Restart, and retain their host slot and launch history.
 On short terminals the header collapses; below 72 columns the sidebar stays
 out of the content until you focus it with Option-s. Empty tabs offer the keys
 to start or restore a program.
