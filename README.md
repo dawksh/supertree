@@ -129,31 +129,41 @@ editor, at the new terminal size. Only one attachment owns input and geometry;
 their last screen and exit status until an explicit restart. The client restores
 terminal modes and the alternate screen on normal exit; after a forced client
 kill the outer terminal may need `reset`.
-The experimental workspace client composes saved native tabs and split panes:
+The experimental workspace client composes native tabs and split panes. Run it
+inside a checkout:
 
 ```sh
-native_root="$PWD/.dev/native-core"
-st native daemon start --native-state "$native_root" --directory "$PWD"
-st next terminal host start --state "$native_root/native-host"
-printf '{}\n' | st native invoke --native-state "$native_root" --method command.list
-st native workspace --native-state "$native_root" --workspace <workspace-id>
+st native
 # Stop control only; programs remain in the independent terminal host:
-st native daemon stop --native-state "$native_root"
+st native daemon stop
 ```
 
-Use a new private root for native control; legacy and unmarked nonempty roots
-are rejected. Native mode ignores the legacy socket override and never starts
-its host implicitly. This stage requires explicitly saved buffers: inspect
-`workspace.inspect`, launch programs with `terminal.launch`, then seed their
-ordered tabs and terminal IDs with `buffer.save`. Send arguments as JSON on stdin
-to `native invoke --method <command>`; `command.list` supplies the exact schemas.
-One-command setup, worktree creation and automatic tab recipes come later.
+`st native` (or `st native open`) starts the native control daemon and terminal
+host when they are not running, selects the worktree containing the current
+directory (`--workspace <id>` chooses one explicitly), and attaches. The first
+open of a worktree starts one tab per configured program, in the configured tab
+order, and saves them as its buffer. Later opens reattach to the same programs
+and never start a second set, even after detaching, closing the terminal or
+restarting the control daemon. An interrupted first open resumes with the
+programs it originally recorded. `--read-only` attaches without starting anything.
+
+Native state lives in `$ST_STATE-native` (default
+`~/.local/state/supertree-native`), beside rather than inside the legacy state;
+override it with `--native-state` or `ST_NATIVE_STATE`. Legacy and unmarked
+nonempty roots are rejected. Native mode ignores the legacy socket override and
+never invokes tmux or fzf. Ordinary `st`, `st open`, `st go` and `st new` are
+unchanged. Lower-level commands remain available: send JSON arguments on stdin
+to `st native invoke --method <command>`; `command.list` supplies the schemas.
+Worktree creation from the native client comes later.
 
 | Workspace key | Action |
 |---|---|
 | Option-w | Buffer picker; arrows, Enter, Escape |
 | Option-1…9 | Ordered tab slots |
-| Option-h/j/k/l | Focus left/down/up/right |
+| Option-j/k / Option-Tab | Next/previous buffer / return to last buffer |
+| Option-B / Option-s | Toggle sidebar / focus sidebar; Escape returns to the pane |
+| Option-n/p / Option-e | Next/previous tab / toggle the first two slots |
+| Option-h/l or Option-arrows | Focus a pane |
 | Option-Shift-h/j/k/l | Move the focused pane |
 | Option-z | Zoom the focused pane |
 | Option-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
@@ -162,7 +172,7 @@ One-command setup, worktree creation and automatic tab recipes come later.
 | Option-m | Merge another local tab into this tab |
 | Option-Shift-v | Borrow a terminal from another buffer |
 | Option-u / Enter on a source holder | Return a merged or borrowed terminal |
-| Option-/ | Help, including alternatives for unavailable shifted Meta keys |
+| Option-/ / Option-Space | Effective keys / searchable action palette |
 | Option-q | Detach |
 
 A buffer has one writable view; add `--read-only` for another viewer. Hidden
@@ -189,6 +199,7 @@ Override with `--native-config` or `ST_NATIVE_CONFIG`. The minimal format is:
 
 ```toml
 version = 1
+tabs = ["agent", "editor", "shell"]  # Optional: programs a new buffer opens, in order
 [programs.agent]
 role = "agent"
 fresh_argv = ["codex", "--no-daemon"]
@@ -206,9 +217,38 @@ cwd = "."
 Arguments are literal argv; cwd must resolve inside the owning worktree. A fresh
 recipe starts a new process; application-defined resume arguments can still
 resume application state. Missing configuration uses the recipes above (with
-`$SHELL`, falling back to `/bin/sh`). Unknown fields, duplicate TOML keys and
-oversized files are rejected. Full key remapping and live configuration reload
-remain later stages. The host currently retains at most eight terminal IDs,
+`$SHELL`, falling back to `/bin/sh`). Without `tabs`, a new buffer opens agent,
+editor and shell (those that are configured), then other programs by name.
+`tabs` must name distinct configured programs; it affects only a worktree's
+first open. Unknown fields, duplicate TOML keys and oversized files are rejected. Native key overrides and an optional prefix use
+the same versioned file:
+
+```toml
+[bindings]
+"buffer.pick" = "ctrl+b"
+# An empty string unbinds an action. Help lists every stable action name.
+[keyboard]
+prefix = "ctrl+x"  # Optional; no prefix is enabled by default.
+```
+
+After an explicitly configured prefix, press the usual Meta shortcut without
+Meta (for example Ctrl-x then n for the next tab). Repeat the prefix to send it
+once to the program; Escape cancels it. Unknown sequences pass
+through to the same pane. Conflicting keys and unknown actions fail before raw
+mode starts. Ctrl-a and Ctrl-c remain child input unless explicitly rebound.
+Configuration is read once when opening the client; live reload comes later.
+
+The sidebar groups saved buffers by repository in a stable order. Its arrows
+change the highlighted row; Enter switches, and Escape returns to the same
+program. The buffer picker searches cached labels, branches and paths; ordinary
+keys and pasted text filter it, while Escape/Ctrl-g cancel. Tab and pane focus
+are remembered per buffer for this client. Navigation works while the control
+daemon is offline and never runs Git or saves a layout. New-tree setup remains
+unavailable in this native preview; its picker entry states that limit.
+Chrome uses the shared Supertree theme and textual focus/status cues;
+`ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation uses
+instant changes, without animation timers. The host currently retains at most
+eight terminal IDs,
 including stopped programs, and 128 launch receipts. Placement history retains
 128 request outcomes; hiding a pane does not free a terminal or history slot.
 
@@ -219,7 +259,8 @@ Screen updates use bounded, complete snapshots with geometry revisions; slow
 viewers coalesce updates while the host continues reading every PTY. Input has
 per-attachment leases, sequence numbers and acknowledgements. Unacknowledged
 input is never automatically replayed. Paste is limited to 64 KiB; an oversized
-bracketed paste is drained and rejected before sending it to the program. Mouse forwarding and advanced graphics are not implemented. Use the workspace
+bracketed paste is drained and rejected before sending it to the program. Mouse
+forwarding and advanced graphics are not implemented. Use the workspace
 client for multi-pane composition. Child clipboard, title and hyperlink escapes
 cannot pass through to the outer terminal.
 

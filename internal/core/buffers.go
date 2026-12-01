@@ -2,17 +2,38 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/command"
 	"github.com/dawksh/supertree/internal/store"
+	"github.com/dawksh/supertree/internal/terminal"
 )
 
 const nativeBufferKind = "native-buffer-v1"
+const nativeOpenKind = "native-open-v1"
+
+type OpenTab struct {
+	Name       string              `json:"name"`
+	Definition terminal.Definition `json:"definition"`
+}
+
+// BufferOpen starts a workspace's first tabs once. Later calls return the saved
+// buffer; the first call's definitions are kept so a retry cannot change them.
+type BufferOpen struct {
+	WorkspaceID string    `json:"workspace_id"`
+	Tabs        []OpenTab `json:"tabs"`
+}
+
+type openIntent struct {
+	Version int       `json:"version"`
+	Tabs    []OpenTab `json:"tabs"`
+}
 
 type BufferReference struct {
 	WorkspaceID string `json:"workspace_id"`
@@ -55,6 +76,9 @@ func (c *Core) registerBuffers(r *command.Registry) error {
 	if err := command.Register(r, command.Definition{Name: "buffer.save", Version: 1, Description: "Atomically save revision-checked native arrangements; never launch or resize a terminal.", Effects: []string{"buffer.save"}}, c.saveBuffers); err != nil {
 		return err
 	}
+	if err := command.Register(r, command.Definition{Name: "buffer.open", Version: 1, Description: "Start a workspace's configured tabs once and save them as its buffer; an existing buffer is returned without launching anything.", Effects: []string{"terminal.launch", "buffer.save"}, SensitiveArguments: []string{"tabs"}}, c.openBuffer); err != nil {
+		return err
+	}
 	return command.Register(r, command.Definition{Name: "buffer.edit", Version: 1, Description: "Revision-check a native tab placement, hide, move, split resize or reversal; preserve terminal lifetime and client focus.", Effects: []string{"buffer.save"}}, c.editBuffer)
 }
 
@@ -85,6 +109,79 @@ func (c *Core) editBuffer(ctx context.Context, args BufferChange) (Buffers, erro
 		return c.saveBuffersLocked(ctx, BufferSave{Edits: []BufferEdit{{ExpectedRevision: args.ExpectedRevision, Buffer: next}}})
 	}
 	return Buffers{}, &command.Error{Code: "not_found", Message: "native buffer is not saved; configure its tabs before editing"}
+}
+
+func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error) {
+	c.refresh.Lock()
+	defer c.refresh.Unlock()
+	if args.WorkspaceID == "" || len(args.Tabs) == 0 || len(args.Tabs) > buffer.MaxTabs {
+		return Buffers{}, &command.Error{Code: "invalid_arguments", Message: "buffer open requires a workspace and 1 through 32 tabs"}
+	}
+	if _, err := c.workspace(args.WorkspaceID); err != nil {
+		return Buffers{}, err
+	}
+	saved, err := c.loadBuffers(ctx)
+	if err != nil {
+		return Buffers{}, err
+	}
+	if slices.ContainsFunc(saved, func(s SavedBuffer) bool { return s.Buffer.WorkspaceID == args.WorkspaceID }) {
+		return c.inspectBuffers(ctx, args.WorkspaceID)
+	}
+	intent, revision, err := c.openIntent(ctx, args)
+	if err != nil {
+		return Buffers{}, err
+	}
+	doc := buffer.Document{Version: buffer.Version, WorkspaceID: args.WorkspaceID, Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}
+	for i, tab := range intent.Tabs {
+		id := intentID(args.WorkspaceID, "open:"+tab.Name)
+		launch := terminal.Launch{RequestID: id, TerminalID: "term_" + strings.TrimPrefix(id, "launch_"), Generation: 1, Definition: tab.Definition}
+		if _, err := c.ensureTerminal(ctx, id, launch, "ensure"); err != nil {
+			return Buffers{}, err
+		}
+		pane := fmt.Sprintf("pane_open_%d", i)
+		doc.Terminals = append(doc.Terminals, buffer.Terminal{ID: launch.TerminalID})
+		doc.Tabs = append(doc.Tabs, buffer.Tab{ID: fmt.Sprintf("tab_open_%d", i), Name: tab.Name, Root: pane, Nodes: []buffer.Node{{ID: pane, Kind: "pane", TerminalID: launch.TerminalID}}})
+	}
+	complete := store.DocumentUpdate{Kind: nativeOpenKind, ID: args.WorkspaceID, Value: openIntent{Version: 1}, ExpectedRevision: revision}
+	if _, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, []store.DocumentUpdate{complete}); err != nil {
+		return Buffers{}, err
+	}
+	return c.inspectBuffers(ctx, args.WorkspaceID)
+}
+
+// openIntent records the tabs before any launch. A pending intent from an
+// interrupted open wins over new arguments, whose environment may differ.
+func (c *Core) openIntent(ctx context.Context, args BufferOpen) (openIntent, int64, error) {
+	docs, err := c.store.Documents(ctx, nativeOpenKind)
+	if err != nil {
+		return openIntent{}, 0, err
+	}
+	for _, doc := range docs {
+		if doc.ID != args.WorkspaceID {
+			continue
+		}
+		var intent openIntent
+		if json.Unmarshal(doc.Data, &intent) != nil || intent.Version != 1 || len(intent.Tabs) == 0 {
+			return openIntent{}, 0, &command.Error{Code: "invalid_state", Message: "native open was already completed for this workspace; its buffer is missing"}
+		}
+		return intent, doc.Revision, nil
+	}
+	names := map[string]bool{}
+	for _, tab := range args.Tabs {
+		if tab.Name == "" || len(tab.Name) > 64 || names[tab.Name] || tab.Definition.WorkspaceID != args.WorkspaceID {
+			return openIntent{}, 0, &command.Error{Code: "invalid_arguments", Message: "open tabs need distinct bounded names and definitions for this workspace"}
+		}
+		if err := tab.Definition.Validate(); err != nil {
+			return openIntent{}, 0, err
+		}
+		if err := c.validateTerminalDirectory(ctx, tab.Definition); err != nil {
+			return openIntent{}, 0, err
+		}
+		names[tab.Name] = true
+	}
+	intent := openIntent{Version: 1, Tabs: args.Tabs}
+	revision, err := c.store.PutDocument(ctx, nativeOpenKind, args.WorkspaceID, intent, 0)
+	return intent, revision, err
 }
 
 func (c *Core) loadBuffers(ctx context.Context) ([]SavedBuffer, error) {

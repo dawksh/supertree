@@ -11,11 +11,15 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/dawksh/supertree/internal/command"
+	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/muxui"
+	"github.com/dawksh/supertree/internal/nativeconfig"
 	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/workspace"
 )
 
 func nativeCommand(ctx context.Context, args []string) error {
@@ -68,8 +72,11 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	if err = flags.Parse(args[offset:]); err != nil {
 		return err
 	}
-	if *root == "" || flags.NArg() != 0 {
-		return fmt.Errorf("native requires an explicit --native-state and no positional arguments")
+	if flags.NArg() != 0 {
+		return fmt.Errorf("native takes no positional arguments")
+	}
+	if *root == "" {
+		*root = nativeStateRoot(options.StateDir)
 	}
 	options.StateDir, err = filepath.Abs(*root)
 	if err != nil {
@@ -99,15 +106,18 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		}
 		return rpc.ServeNativeReady(ctx, options, socket, os.Stderr, ready)
 	}
-	if err = rpc.CheckAssembly(options.StateDir, true, action == "start"); err != nil {
+	starts := action == "start" || action == "open"
+	if err = rpc.CheckAssembly(options.StateDir, true, starts); err != nil {
 		return err
 	}
-	if action == "start" {
+	if starts {
 		status, err := startDaemonMode(ctx, options, socket, true)
 		if err != nil {
 			return err
 		}
-		return json.NewEncoder(out).Encode(status)
+		if action == "start" {
+			return json.NewEncoder(out).Encode(status)
+		}
 	}
 	status, err := daemonStatus(ctx, options, socket)
 	if err != nil {
@@ -140,6 +150,8 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 			}
 		}
 		return json.NewEncoder(out).Encode(map[string]bool{"stopped": true})
+	case "open":
+		return nativeOpen(ctx, options, socket, *wid, *tab, *readOnly, *config)
 	case "workspace":
 		if *wid == "" {
 			return fmt.Errorf("native workspace requires --workspace")
@@ -173,4 +185,97 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	default:
 		return fmt.Errorf("unknown native action %q", action)
 	}
+}
+
+// nativeStateRoot sits beside the legacy state directory rather than inside
+// it: uninstall removes ST_STATE, which would orphan a running native host.
+func nativeStateRoot(legacyState string) string {
+	if root := os.Getenv("ST_NATIVE_STATE"); root != "" {
+		return root
+	}
+	return filepath.Clean(legacyState) + "-native"
+}
+
+// nativeOpen starts the host, starts the configured tabs the first time a
+// worktree is opened, and attaches. Reopening never launches a second set.
+func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab string, readOnly bool, configPath string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	hostDir := filepath.Join(options.StateDir, "native-host")
+	if _, err = terminal.StartHost(ctx, hostDir, executable); err != nil {
+		return err
+	}
+	raw, err := rpc.Call(ctx, socket, "workspace.inspect", json.RawMessage(`{}`), clientMeta(options))
+	if err != nil {
+		return err
+	}
+	var snapshot workspace.Snapshot
+	if err = json.Unmarshal(raw, &snapshot); err != nil {
+		return err
+	}
+	target, ok := openTarget(snapshot.Workspaces, id, options.Directory)
+	if !ok {
+		return &command.Error{Code: "not_found", Message: "no known worktree contains " + options.Directory + "; run st native inside a checkout or pass --workspace"}
+	}
+	if !readOnly {
+		if err = ensureNativeBuffer(ctx, options, socket, target, configPath); err != nil {
+			return err
+		}
+	}
+	return muxui.Workspace(ctx, socket, hostDir, target.ID, tab, readOnly, configPath, os.Stdin, os.Stdout)
+}
+
+func openTarget(workspaces []workspace.Workspace, id, directory string) (workspace.Workspace, bool) {
+	directory = workspace.CanonicalPath(directory)
+	var best workspace.Workspace
+	for _, w := range workspaces {
+		if id != "" {
+			if w.ID == id {
+				return w, true
+			}
+			continue
+		}
+		if w.State == "missing" || len(w.Path) <= len(best.Path) {
+			continue
+		}
+		if directory == w.Path || strings.HasPrefix(directory, w.Path+string(filepath.Separator)) {
+			best = w
+		}
+	}
+	return best, best.ID != ""
+}
+
+// Recipes resolve only for a worktree without a saved buffer, so an
+// uninstalled program cannot block reattaching to running ones. buffer.inspect
+// returns an unsaved workspace as an empty revision-0 placeholder.
+func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, configPath string) error {
+	raw, _ := json.Marshal(core.InspectArgs{WorkspaceID: target.ID})
+	out, err := rpc.Call(ctx, socket, "buffer.inspect", raw, clientMeta(options))
+	if err != nil {
+		return err
+	}
+	var saved core.Buffers
+	if err = json.Unmarshal(out, &saved); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(saved.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == target.ID && b.Revision > 0 }) {
+		return nil
+	}
+	config, err := nativeconfig.Load(configPath)
+	if err != nil {
+		return err
+	}
+	open := core.BufferOpen{WorkspaceID: target.ID}
+	for _, name := range config.TabOrder() {
+		definition, err := config.Resolve(name, target.ID, target.Path)
+		if err != nil {
+			return fmt.Errorf("native program %q: %w", name, err)
+		}
+		open.Tabs = append(open.Tabs, core.OpenTab{Name: name, Definition: definition})
+	}
+	raw, _ = json.Marshal(open)
+	_, err = rpc.Call(ctx, socket, "buffer.open", raw, clientMeta(options))
+	return err
 }

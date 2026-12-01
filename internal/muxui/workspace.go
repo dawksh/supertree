@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,10 +20,12 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/command"
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/nativeconfig"
 	"github.com/dawksh/supertree/internal/rpc"
 	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/uitheme"
 	"github.com/dawksh/supertree/internal/workspace"
 	"golang.org/x/term"
 )
@@ -175,10 +179,15 @@ func (p *livePane) quiesce(ctx context.Context) error {
 }
 
 type menuItem struct {
-	label string
-	run   func()
+	mutates  bool
+	search   string
+	action   actionID
+	disabled string
+	label    string
+	run      func()
 }
 type picker struct {
+	query    string
 	title    string
 	items    []menuItem
 	selected int
@@ -196,35 +205,50 @@ type viewReply struct {
 	err   error
 }
 type workspaceUI struct {
-	ctx                   context.Context
-	outer                 *outer
-	socket, hostDir       string
-	config                nativeconfig.Config
-	data                  core.NativeSession
-	workspaces            map[string]workspace.Workspace
-	workspace, tab, focus string
-	readOnly, zoom        bool
-	view                  *terminal.View
-	viewEpoch             uint64
-	viewReplies           chan viewReply
-	views                 sync.WaitGroup
-	panes                 map[string]*livePane
-	notify                chan struct{}
-	width, height         int
-	geometry              buffer.Geometry
-	menu                  *picker
-	message               string
-	requests              chan func() workspaceReply
-	replies               chan workspaceReply
-	pending               bool
-	draft                 *buffer.Tab
-	resizeChange          buffer.Change
+	claimCancel                    context.CancelFunc
+	theme                          *uitheme.Theme
+	keys                           *keymap
+	selections                     map[string]*selection
+	history                        []string
+	sidebarVisible, sidebarFocused bool
+	sidebarSelection               string
+	prefixPending                  bool
+	prefixKey                      uv.Key
+	prefixPane                     *livePane
+	wantDetach                     bool
+	ctx                            context.Context
+	outer                          *outer
+	socket, hostDir                string
+	config                         nativeconfig.Config
+	data                           core.NativeSession
+	workspaces                     map[string]workspace.Workspace
+	workspace, tab, focus          string
+	readOnly, zoom                 bool
+	view                           *terminal.View
+	viewEpoch                      uint64
+	viewReplies                    chan viewReply
+	views                          sync.WaitGroup
+	panes                          map[string]*livePane
+	notify                         chan struct{}
+	width, height                  int
+	geometry                       buffer.Geometry
+	menu                           *picker
+	message                        string
+	requests                       chan func() workspaceReply
+	replies                        chan workspaceReply
+	pending                        bool
+	draft                          *buffer.Tab
+	resizeChange                   buffer.Change
 }
 
 // Workspace composes saved native panes inside the existing terminal. It never
 // creates a default layout or starts programs just because a pane is visible.
 func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bool, configPath string, input, output *os.File) error {
 	config, err := nativeconfig.Load(configPath)
+	if err != nil {
+		return err
+	}
+	keys, err := buildKeymap(config)
 	if err != nil {
 		return err
 	}
@@ -254,6 +278,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 	for _, w := range snapshot.Workspaces {
 		u.workspaces[w.ID] = w
 	}
+	u.keys = keys
+	u.sidebarVisible = true
+	u.sidebarSelection = id
 	u.chooseTab(tab)
 	u.claimView()
 	defer func() {
@@ -385,13 +412,15 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly bo
 		case e := <-o.events:
 			switch e := e.(type) {
 			case uv.KeyPressEvent:
-				if detachKey(e) {
+				u.key(e.Key())
+				if u.wantDetach {
 					return nil
 				}
-				u.key(e.Key())
 				dirty()
 			case uv.PasteEvent:
-				if u.menu == nil && u.draft == nil {
+				if u.menu != nil {
+					u.pickerQuery(e.Content)
+				} else if u.draft == nil && !u.sidebarFocused && !u.prefixPending {
 					u.send(paneInput{text: e.Content, paste: true})
 				}
 			}
@@ -449,15 +478,20 @@ func firstLeaf(t buffer.Tab) string {
 	return ""
 }
 func (u *workspaceUI) chooseTab(id string) {
+	u.sidebarFocused = false
+	if u.tab != "" && u.focus != "" {
+		u.rememberSelection()
+	}
 	u.draft = nil
 	u.zoom = false
-	u.focus = ""
+	u.prefixPending = false
 	b := u.saved()
 	if b == nil {
 		return
 	}
 	if len(b.Buffer.Tabs) == 0 {
 		u.tab = ""
+		u.focus = ""
 		return
 	}
 	u.tab = b.Buffer.Tabs[0].ID
@@ -467,7 +501,14 @@ func (u *workspaceUI) chooseTab(id string) {
 		}
 	}
 	u.focus = firstLeaf(u.currentTab())
+	if state := u.selections[u.workspace]; state != nil {
+		focus := state.Focus[u.tab]
+		if slices.ContainsFunc(u.currentTab().Nodes, func(n buffer.Node) bool { return n.ID == focus && n.Kind != "split" }) {
+			u.focus = focus
+		}
+	}
 }
+
 func (u *workspaceUI) closePanes() {
 	for _, p := range u.panes {
 		p.retire()
@@ -483,7 +524,13 @@ func (u *workspaceUI) claimView() {
 	u.viewEpoch++
 	epoch := u.viewEpoch
 	old := u.view
+	oldCancel := u.claimCancel
+	if old == nil && oldCancel != nil {
+		oldCancel()
+	}
 	u.view = nil
+	claimCtx, claimCancel := context.WithCancel(u.ctx)
+	u.claimCancel = claimCancel
 	wid, readOnly := u.workspace, u.readOnly
 	u.views.Add(1)
 	go func() {
@@ -497,10 +544,31 @@ func (u *workspaceUI) claimView() {
 		if old != nil {
 			old.Close()
 		}
+		if oldCancel != nil {
+			oldCancel()
+		}
 		var v *terminal.View
 		var err error
 		if !readOnly {
-			v, err = terminal.OpenView(u.ctx, u.hostDir, wid)
+			for attempt := 0; attempt < 20; attempt++ {
+				v, err = terminal.OpenView(claimCtx, u.hostDir, wid)
+				if err == nil {
+					break
+				}
+				var coded *command.Error
+				if !errors.As(err, &coded) || coded.Code != "writer_busy" {
+					break
+				}
+				select {
+				case <-claimCtx.Done():
+					err = claimCtx.Err()
+					attempt = 20
+				case <-time.After(50 * time.Millisecond):
+				}
+			}
+		}
+		if err != nil {
+			claimCancel()
 		}
 		select {
 		case u.viewReplies <- viewReply{epoch: epoch, view: v, err: err}:
@@ -530,7 +598,7 @@ func (u *workspaceUI) reconcile() {
 	if !slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.ID == focus && n.Kind != "split" }) {
 		focus = ""
 	}
-	geometry, err := buffer.Arrange(tab, buffer.Rect{X: 0, Y: 1, Width: u.width, Height: max(0, u.height-2)}, focus, u.zoom, buffer.Size{Width: 24, Height: 6})
+	geometry, err := buffer.Arrange(tab, u.contentArea(), focus, u.zoom, buffer.Size{Width: 24, Height: 6})
 	if err != nil {
 		u.message = err.Error()
 		return
@@ -613,6 +681,12 @@ func (u *workspaceUI) send(in paneInput) {
 		return
 	}
 	select {
+	case <-p.done:
+		u.message = "Pane connection closed; reconnect through pane actions"
+		return
+	default:
+	}
+	select {
 	case p.queue <- in:
 	default:
 		u.message = "Input queue full; this key was not sent"
@@ -670,75 +744,54 @@ func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
 }
 
 func (u *workspaceUI) key(k uv.Key) {
+	if u.keys == nil {
+		u.keys, _ = buildKeymap(u.config)
+	}
+	name := keyName(k)
+	if id, ok := u.keys.keys[name]; ok && id == "detach" {
+		u.dispatch(id)
+		return
+	}
 	if u.menu != nil {
-		switch k.Code {
-		case uv.KeyEscape:
-			u.menu = nil
-		case uv.KeyUp:
-			u.menu.selected = max(0, u.menu.selected-1)
-		case uv.KeyDown:
-			u.menu.selected = min(len(u.menu.items)-1, u.menu.selected+1)
-		case uv.KeyEnter:
-			m := u.menu
-			u.menu = nil
-			if len(m.items) > 0 {
-				m.items[m.selected].run()
-			}
-		}
+		u.pickerKey(k)
 		return
 	}
 	if u.draft != nil {
 		u.resizeKey(k)
 		return
 	}
-	if k.Mod&uv.ModAlt != 0 && k.Mod&^(uv.ModAlt|uv.ModShift) == 0 {
-		// Legacy Escape-prefixed uppercase Meta keys are decoded as a lowercase
-		// code plus Shift. Treat them like the equivalent enhanced-protocol key.
-		if k.Mod&uv.ModShift != 0 && unicode.IsLower(k.Code) {
-			k.Code = unicode.ToUpper(k.Code)
-		}
-		if k.Code >= '1' && k.Code <= '9' {
-			if b := u.saved(); b != nil {
-				index := int(k.Code - '1')
-				if index < len(b.Buffer.Tabs) {
-					u.chooseTab(b.Buffer.Tabs[index].ID)
-					u.reconcile()
-				}
-			}
+	if u.prefixPending {
+		u.prefixPending = false
+		if k.Code == uv.KeyEscape {
 			return
 		}
-		switch k.Code {
-		case 'h', 'j', 'k', 'l':
-			u.focusDirection(k.Code, false)
-		case 'H', 'J', 'K', 'L':
-			u.focusDirection(k.Code+('a'-'A'), true)
-		case 'z':
-			u.zoom = !u.zoom
-			u.reconcile()
-		case 'w':
-			u.bufferPicker()
-		case 'r':
-			if !u.readOnly {
-				t := u.currentTab()
-				u.draft = &t
-				u.resizeChange = buffer.Change{}
-				u.message = "Resize: arrows adjust nearest split · Enter saves · Esc cancels"
-			}
-		case 'o':
-			u.paneMenu()
-		case 'v':
-			u.splitMenu(false, false)
-		case 'V':
-			u.splitMenu(true, false)
-		case 'm':
-			u.splitMenu(false, true)
-		case 'u':
-			u.returnPane()
-		case '/':
-			u.help()
-		default:
-			u.message = "M-/ shows workspace keys"
+		if name == u.keys.prefix {
+			u.sendPrefixInput(u.prefixKey)
+			return
 		}
+		candidate := k
+		candidate.Mod |= uv.ModAlt
+		if id, ok := u.keys.keys[keyName(candidate)]; ok {
+			u.dispatch(id)
+			return
+		}
+		u.sendPrefixInput(u.prefixKey)
+		u.sendPrefixInput(k)
+		return
+	}
+	if u.keys.prefix != "" && name == u.keys.prefix {
+		u.prefixPending = true
+		u.prefixKey = k
+		u.prefixPane = u.panes[u.focus]
+		u.message = ""
+		return
+	}
+	if id, ok := u.keys.keys[name]; ok {
+		u.dispatch(id)
+		return
+	}
+	if u.sidebarFocused {
+		u.sidebarKey(k)
 		return
 	}
 	if k.Code == uv.KeyEnter {
@@ -752,8 +805,36 @@ func (u *workspaceUI) key(k uv.Key) {
 	key := k
 	u.send(paneInput{key: &key})
 }
+func (u *workspaceUI) sendPrefixInput(k uv.Key) {
+	p := u.prefixPane
+	if p == nil || p != u.panes[u.focus] || u.pending || u.readOnly {
+		u.message = "Prefix input cancelled after focus changed"
+		return
+	}
+	select {
+	case <-p.done:
+		u.message = "Prefix input cancelled; pane connection closed"
+		return
+	default:
+	}
+	select {
+	case p.queue <- paneInput{key: &k}:
+	default:
+		u.message = "Input queue full; prefix input was not sent"
+	}
+}
+
 func (u *workspaceUI) focusDirection(direction rune, move bool) {
 	tab := u.currentTab()
+	if !slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.ID == u.focus && n.Kind != "split" }) {
+		if !move {
+			u.focus = firstLeaf(tab)
+			u.reconcile()
+		} else {
+			u.message = "Choose a pane before moving it"
+		}
+		return
+	}
 	g, err := buffer.Arrange(tab, buffer.Rect{Width: 10000, Height: 10000}, u.focus, false, buffer.Size{Width: 1, Height: 1})
 	if err != nil {
 		return
@@ -858,25 +939,15 @@ func (u *workspaceUI) resizeKey(k uv.Key) {
 }
 func (u *workspaceUI) bufferPicker() {
 	items := []menuItem{}
-	for _, b := range u.data.Buffers.Buffers {
-		id := b.Buffer.WorkspaceID
-		label := id
-		if w, ok := u.workspaces[id]; ok {
-			label = w.Path
-		}
-		items = append(items, menuItem{label: label, run: func() {
-			if u.pending {
-				u.message = "Finish the pending operation before switching buffers"
-				return
-			}
-			u.workspace = id
-			u.chooseTab("")
-			u.claimView()
-			u.reconcile()
-		}})
+	for _, entry := range u.bufferEntries() {
+		entry := entry
+		label := entry.Label + "  " + entry.Branch + "  " + entry.State
+		items = append(items, menuItem{label: label, search: entry.Path + " " + entry.Repo + " " + entry.ID, run: func() { u.selectBuffer(entry.ID) }})
 	}
-	u.menu = &picker{title: "Buffers · ↑/↓ Enter · Esc", items: items}
+	items = append(items, menuItem{label: "New worktree...", action: "buffer.new"})
+	u.menu = &picker{title: "Buffers - type to filter; arrows, Enter, Esc", items: items}
 }
+
 func (u *workspaceUI) returnPane() {
 	for _, n := range u.currentTab().Nodes {
 		if n.ID == u.focus && n.LoanID != "" {
@@ -914,7 +985,7 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 	if !crossOnly && !mergeOnly {
 		for _, name := range u.config.Names() {
 			name := name
-			items = append(items, menuItem{label: "Fresh " + name + " · new process", run: func() {
+			items = append(items, menuItem{label: "Start new " + name + " (" + filepath.Base(u.config.Programs[name].FreshArgv[0]) + ") process", run: func() {
 				w, ok := u.workspaces[u.workspace]
 				if !ok {
 					u.message = "Workspace directory unavailable"
@@ -954,8 +1025,21 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 				if slices.Contains(u.data.Writers, node.TerminalID) {
 					availability = "writer active"
 				}
-				label := "Existing · " + tab.Name + " · " + wid + " · " + state + " · " + availability
-				items = append(items, menuItem{label: label, run: func() {
+				verb := "Borrow "
+				if wid == u.workspace {
+					verb = "Merge "
+				}
+				owner := wid
+				search := wid + " " + node.TerminalID + " " + u.programLabel(node.TerminalID)
+				if w, ok := u.workspaces[wid]; ok {
+					owner = w.Label
+					if w.Branch != "" {
+						owner = w.Branch
+					}
+					search += " " + w.Path + " " + w.RepositoryPath + " " + w.Branch
+				}
+				label := verb + tab.Name + " " + u.programLabel(node.TerminalID) + " from " + owner + " / " + state + " / " + availability
+				items = append(items, menuItem{label: label, search: search, run: func() {
 					a := u.args()
 					a.Source = source
 					a.Destination = buffer.Location{WorkspaceID: u.workspace, TabID: u.tab, PaneID: "pane_" + a.RequestID}
@@ -970,14 +1054,18 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 			}
 		}
 	}
-	u.menu = &picker{title: "Split · fresh or move existing · ↑/↓ Enter · Esc", items: items}
+	title := "Split - start new, merge or borrow; type to filter"
+	if crossOnly {
+		title = "Borrow from another buffer - type to filter"
+	}
+	if mergeOnly {
+		title = "Merge an existing local tab - type to filter"
+	}
+	u.menu = &picker{title: title, items: items}
 }
 func (u *workspaceUI) paneMenu() {
-	items := []menuItem{{label: "Hide focused pane (keeps program running)", run: func() {
-		a := u.args()
-		a.Change = buffer.Change{Operation: "hide", TabID: u.tab, PaneID: u.focus}
-		u.submit("pane.edit", a, "")
-	}}, {label: "Return borrowed / merged pane", run: u.returnPane}, {label: "Merge an existing local tab here", run: func() { u.splitMenu(false, true) }}, {label: "Move pane left", run: func() { u.focusDirection('h', true) }}, {label: "Move pane right", run: func() { u.focusDirection('l', true) }}, {label: "Stop focused program…", run: func() { u.confirmStop(false) }}, {label: "Force stop focused program…", run: func() { u.confirmStop(true) }}}
+	items := []menuItem{{label: "Hide focused pane (keeps program running)", action: "pane.hide"}, {label: "Return borrowed / merged pane", action: "pane.return"}, {label: "Merge an existing local tab here", action: "pane.merge"}, {label: "Move pane left", action: "pane.move-left"}, {label: "Move pane right", action: "pane.move-right"}, {label: "Stop focused program...", action: "pane.stop"}, {label: "Force stop focused program...", action: "pane.force-stop"}}
+
 	if b := u.saved(); b != nil {
 		for _, t := range b.Buffer.Terminals {
 			placed := false
@@ -990,7 +1078,7 @@ func (u *workspaceUI) paneMenu() {
 			}
 			if !placed {
 				tid := t.ID
-				items = append(items, menuItem{label: "Restore hidden · " + tid, run: func() {
+				items = append(items, menuItem{label: "Restore hidden | " + tid, mutates: true, run: func() {
 					a := u.args()
 					a.Change = u.placementChange()
 					a.Change.Operation = "place"
@@ -1004,17 +1092,29 @@ func (u *workspaceUI) paneMenu() {
 			if t.ID == u.tab {
 				if i > 0 {
 					position := i - 1
-					items = append(items, menuItem{label: "Move this tab left", run: func() { a := u.args(); a.Change.TabID = u.tab; a.Position = position; u.submit("tab.reorder", a, "") }})
+					items = append(items, menuItem{label: "Move this tab left", mutates: true, run: func() { a := u.args(); a.Change.TabID = u.tab; a.Position = position; u.submit("tab.reorder", a, "") }})
 				}
 				if i+1 < len(b.Buffer.Tabs) {
 					position := i + 1
-					items = append(items, menuItem{label: "Move this tab right", run: func() { a := u.args(); a.Change.TabID = u.tab; a.Position = position; u.submit("tab.reorder", a, "") }})
+					items = append(items, menuItem{label: "Move this tab right", mutates: true, run: func() { a := u.args(); a.Change.TabID = u.tab; a.Position = position; u.submit("tab.reorder", a, "") }})
 				}
 			}
 		}
 	}
-	items = append(items, menuItem{label: "Reconnect pane streams (same programs)", run: func() { u.closePanes(); u.reconcile() }})
-	u.menu = &picker{title: "Pane actions · ↑/↓ Enter · Esc", items: items}
+	items = append(items, menuItem{label: "Reconnect pane streams (same programs)", action: "view.reconnect"})
+	for i := range items {
+		mutates := items[i].mutates
+		for _, a := range u.keys.actions {
+			if a.ID == items[i].action {
+				mutates = a.Mutates
+			}
+		}
+		if mutates && (u.readOnly || u.view == nil) {
+			items[i].disabled = "Writable view required"
+			items[i].label += " (read only)"
+		}
+	}
+	u.menu = &picker{title: "Pane actions | ↑/↓ Enter | Esc", items: items}
 }
 func (u *workspaceUI) confirmStop(force bool) {
 	p := u.panes[u.focus]
@@ -1049,14 +1149,8 @@ func (u *workspaceUI) confirmStop(force bool) {
 		}
 	}}}}
 }
-func (u *workspaceUI) help() {
-	lines := []string{"M-w buffers · M-1…9 tab slots", "M-h/j/k/l focus · M-H/J/K/L move", "M-z zoom · M-r resize · M-o pane actions", "M-v fresh/existing split · M-m merge local tab", "M-V borrow another buffer · M-u return", "Enter on source holder returns its terminal", "M-q detach · Ctrl-a / Ctrl-c go to the program", "Use pane actions if shifted Meta keys are unavailable"}
-	items := []menuItem{}
-	for _, s := range lines {
-		items = append(items, menuItem{label: s, run: func() {}})
-	}
-	u.menu = &picker{title: "Keyboard controls · Esc closes", items: items}
-}
+func (u *workspaceUI) help() { u.actionHelp() }
+
 func (u *workspaceUI) paint() error {
 	screen := u.outer.screen
 	for y := 0; y < u.height; y++ {
@@ -1064,17 +1158,7 @@ func (u *workspaceUI) paint() error {
 			screen.SetCell(x, y, &uv.EmptyCell)
 		}
 	}
-	tabs := ""
-	if b := u.saved(); b != nil {
-		for i, t := range b.Buffer.Tabs {
-			name := t.Name
-			if t.ID == u.tab {
-				name = "[" + name + "]"
-			}
-			tabs += fmt.Sprintf(" %d %s ", i+1, name)
-		}
-	}
-	putText(screen, 0, 0, u.width, tabs)
+	u.paintChrome(screen)
 	_ = screen.HideCursor()
 	for _, place := range u.geometry.Panes {
 		rect := place.Rect
@@ -1085,15 +1169,15 @@ func (u *workspaceUI) paint() error {
 		}
 		for _, info := range u.data.Host.Terminals {
 			if info.TerminalID == place.TerminalID && info.State != "running" && info.State != "exited" {
-				label = info.State + " · explicit restart required"
+				label = info.State + " | explicit restart required"
 			}
 		}
 		if place.Placeholder {
-			label = "Borrowed / merged · Enter returns to this source"
+			label = "Borrowed / merged | Enter returns to this source"
 			for _, doc := range u.data.Buffers.Buffers {
 				for _, loan := range doc.Buffer.Loans {
 					if loan.TerminalID == place.TerminalID {
-						label = "At " + loan.Destination.WorkspaceID + " / " + loan.Destination.TabID + " · Enter returns"
+						label = "At " + loan.Destination.WorkspaceID + " / " + loan.Destination.TabID + " | Enter returns"
 					}
 				}
 			}
@@ -1113,13 +1197,13 @@ func (u *workspaceUI) paint() error {
 						}
 					}
 				}
-				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
+				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.sidebarFocused && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
 					_ = screen.SetCursorPosition(rect.X+frame.Screen.CursorX, rect.Y+frame.Screen.CursorY)
 					_ = screen.SetCursorStyle(uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink)
 					_ = screen.ShowCursor()
 				}
 				if frame.Info.State == "exited" {
-					putText(screen, rect.X, rect.Y+max(0, rect.Height-1), rect.Width, fmt.Sprintf("Exited (%v) · output retained", exitLabel(frame.Info)))
+					putText(screen, rect.X, rect.Y+max(0, rect.Height-1), rect.Width, fmt.Sprintf("Exited (%v) | output retained", exitLabel(frame.Info)))
 				}
 				continue
 			} else {
@@ -1130,43 +1214,45 @@ func (u *workspaceUI) paint() error {
 			putText(screen, rect.X, rect.Y, rect.Width, label)
 		}
 	}
-	footer := "M-/ help · M-w buffers · M-o panes · M-q detach"
+	footer := fmt.Sprintf("%s actions | %s buffers | %s sidebar | %s detach", u.keyHint("help"), u.keyHint("buffer.pick"), u.keyHint("sidebar.focus"), u.keyHint("detach"))
+	if len(u.geometry.Panes) > 1 {
+		for i, pane := range u.geometry.Panes {
+			if pane.PaneID == u.focus {
+				footer = fmt.Sprintf("Pane %d/%d | %s", i+1, len(u.geometry.Panes), footer)
+			}
+		}
+	}
+	if u.sidebarFocused {
+		footer = "Sidebar: arrows select, Enter opens, Escape returns"
+	}
+	if u.prefixPending {
+		footer = "Prefix active; repeat to pass through; Escape cancels"
+	}
 	if u.readOnly {
-		footer = "READ ONLY · " + footer
+		footer = "READ ONLY | " + footer
 	}
 	if u.geometry.Narrow {
-		footer = "Narrow: focused pane · " + footer
+		footer = "Narrow: focused pane | " + footer
 	}
 	if u.message != "" {
 		footer = u.message
 	}
-	putText(screen, 0, u.height-1, u.width, footer)
-	if u.menu != nil {
-		height := min(len(u.menu.items)+2, max(1, u.height-2))
-		y := max(1, (u.height-height)/2)
-		width := min(u.width, 100)
-		x := (u.width - width) / 2
-		for row := 0; row < height; row++ {
-			for col := 0; col < width; col++ {
-				screen.SetCell(x+col, y+row, &uv.EmptyCell)
-			}
-		}
-		putText(screen, x, y, width, u.menu.title)
-		start := max(0, u.menu.selected-(height-2))
-		for i := start; i < len(u.menu.items) && i-start < height-1; i++ {
-			prefix := "  "
-			if i == u.menu.selected {
-				prefix = "› "
-			}
-			putText(screen, x, y+1+i-start, width, prefix+u.menu.items[i].label)
-		}
+	u.chrome(screen, 0, u.height-1, u.width, footer, "muted")
+	if u.sidebarFocused {
+		_ = screen.HideCursor()
 	}
+	u.paintPicker(screen)
+
 	if err := screen.Render(); err != nil {
 		return err
 	}
 	return screen.Flush()
 }
 func putText(screen uv.Screen, x, y, width int, text string) {
+	putStyledText(screen, x, y, width, text, uv.Style{})
+}
+
+func putStyledText(screen uv.Screen, x, y, width int, text string, style uv.Style) {
 	// Labels can contain Unicode paths, but no terminal controls or arbitrary
 	// multi-cell strings may cross a pane/overlay edge.
 	text = strings.Map(func(r rune) rune {
@@ -1191,7 +1277,7 @@ func putText(screen uv.Screen, x, y, width int, text string) {
 		if col+w > width {
 			break
 		}
-		cell := uv.Cell{Content: cluster, Width: w}
+		cell := uv.Cell{Content: cluster, Width: w, Style: style}
 		screen.SetCell(x+col, y, &cell)
 		col += w
 	}
