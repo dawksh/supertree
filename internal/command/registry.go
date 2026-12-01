@@ -119,6 +119,21 @@ func (r *Registry) Invoke(ctx context.Context, name string, args json.RawMessage
 	return a.invoke(ctx, args)
 }
 
+// ValidateArguments checks a declarative invocation without executing it. Macro
+// compilation uses the same schemas and validator as ordinary command calls.
+func ValidateArguments(args json.RawMessage, schema map[string]any) error {
+	decoder := json.NewDecoder(bytes.NewReader(args))
+	decoder.UseNumber()
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("expected one JSON object")
+	}
+	return validate(value, schema)
+}
+
 func validate(value any, s map[string]any) error {
 	switch s["type"] {
 	case "object":

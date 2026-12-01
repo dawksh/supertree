@@ -15,6 +15,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/workflow"
 )
 
 type Program struct {
@@ -25,7 +26,8 @@ type Program struct {
 	Env        map[string]string `toml:"env,omitempty"`
 }
 type Keyboard struct {
-	Prefix string `toml:"prefix,omitempty"`
+	Prefix  string `toml:"prefix,omitempty"`
+	Profile string `toml:"profile,omitempty"`
 }
 type Theme struct {
 	Name string `toml:"name,omitempty"`
@@ -36,13 +38,14 @@ type Sidebar struct {
 }
 
 type Config struct {
-	Version  int                `toml:"version"`
-	Tabs     []string           `toml:"tabs,omitempty"`
-	Bindings map[string]string  `toml:"bindings,omitempty"`
-	Keyboard Keyboard           `toml:"keyboard,omitempty"`
-	Theme    Theme              `toml:"theme,omitempty"`
-	Sidebar  Sidebar            `toml:"sidebar,omitempty"`
-	Programs map[string]Program `toml:"programs"`
+	Macros   map[string]workflow.Definition `toml:"macros,omitempty"`
+	Version  int                            `toml:"version"`
+	Tabs     []string                       `toml:"tabs,omitempty"`
+	Bindings map[string]string              `toml:"bindings,omitempty"`
+	Keyboard Keyboard                       `toml:"keyboard,omitempty"`
+	Theme    Theme                          `toml:"theme,omitempty"`
+	Sidebar  Sidebar                        `toml:"sidebar,omitempty"`
+	Programs map[string]Program             `toml:"programs"`
 	// Source is the file the values came from, or empty for built-in defaults.
 	Source string `toml:"-"`
 	// Defaulted lists top-level keys that were filled from built-in defaults.
@@ -120,6 +123,20 @@ func Decode(r io.Reader) (Config, error) {
 	if c.Version != 1 || len(c.Programs) > 32 || len(c.Bindings) > 128 || len(c.Keyboard.Prefix) > 64 {
 		return Config{}, fmt.Errorf("native config requires version 1, at most 32 programs/128 bindings and known fields")
 	}
+	if c.Keyboard.Profile != "" && c.Keyboard.Profile != "default" && c.Keyboard.Profile != "emacs" {
+		return Config{}, fmt.Errorf("keyboard.profile: use default or emacs")
+	}
+	if len(c.Macros) > workflow.MaxMacros {
+		return Config{}, fmt.Errorf("macros: at most 32 definitions")
+	}
+	for name, def := range c.Macros {
+		if !workflow.ValidName(name) {
+			return Config{}, fmt.Errorf("macros: invalid name %q", name)
+		}
+		if err := workflow.Validate(def); err != nil {
+			return Config{}, fmt.Errorf("macros.%s: %w", name, err)
+		}
+	}
 	if len(c.Programs) == 0 {
 		defaults, err := defaultConfig()
 		if err != nil {
@@ -155,6 +172,15 @@ func Decode(r io.Reader) (Config, error) {
 	for name, p := range c.Programs {
 		if err := validProgram(name, p); err != nil {
 			return Config{}, fmt.Errorf("programs.%s: %w", name, err)
+		}
+	}
+	for name, def := range c.Macros {
+		for _, step := range def.Steps {
+			if program, ok := step.Args["program"].(string); ok && !strings.Contains(program, "${") {
+				if _, ok := c.Programs[program]; !ok {
+					return Config{}, fmt.Errorf("macros.%s: unknown program recipe %q", name, program)
+				}
+			}
 		}
 	}
 	return c, nil

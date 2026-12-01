@@ -28,10 +28,16 @@ cmd_new() {
 
 # Resolves and creates (or reuses) the branch's worktree without bootstrapping
 # or opening it. Results are in created_main, created_repo, created_dir, created_idx.
-create_tree() { # branch base repo bare
-  local branch=$1 base=$2 repo_arg=$3 bare=$4
+create_tree() { # branch base repo bare [new-only]
+  local branch=$1 base=$2 repo_arg=$3 bare=$4 new_only=${5:-0}
   local main repo slug dir idx existing stale
   main=$(require_repo "${repo_arg:-.}")
+  if [ "$new_only" = 1 ]; then
+    git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "invalid branch: $branch"
+    if git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
+      die "branch already exists: $branch; inspect it instead of replaying creation"
+    fi
+  fi
   repo=$(repo_key "$main")
   slug=$(branch_key "$branch")
   dir=$(short_tree_dir "$repo" "$slug")
@@ -43,6 +49,7 @@ create_tree() { # branch base repo bare
   fi
   existing=$(branch_worktree "$main" "$branch" || true)
   if [ -n "$existing" ]; then
+    [ "$new_only" = 0 ] || die "worktree already exists: $branch"
     [ "$existing" != "$main" ] || die "$branch is the main checkout ($main); use 'st go'"
     managed_tree "$main" "$branch" "$existing" ||
       die "$branch is already checked out outside supertree: $existing"
@@ -59,6 +66,7 @@ create_tree() { # branch base repo bare
     [ ! -e "$dir" ] && [ ! -L "$dir" ] || die "path already exists: $dir"
     mkdir -p "$(dirname "$dir")"
     if git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
+      [ "$new_only" = 0 ] || die "branch already exists: $branch"
       git -C "$main" worktree add -q "$dir" "$branch"
     else
       base=$(pre_create "$main" "$branch" "$base") || die "pre-create hook failed; no worktree created"
@@ -83,10 +91,11 @@ create_tree() { # branch base repo bare
 # carries only the worktree path, printed once it exists; a non-zero exit with
 # a path means setup failed and the worktree was kept.
 cmd_create() {
-  local branch="" base="" repo_arg=""
+  local branch="" base="" repo_arg="" new_only=0
   exec 3>&1 1>&2 </dev/null
   while [ $# -gt 0 ]; do
     case $1 in
+      --new-only) new_only=1; shift;;
       --from) base=$2; shift 2;;
       --repo) repo_arg=$2; shift 2;;
       -*) die "unknown flag: $1";;
@@ -94,7 +103,7 @@ cmd_create() {
     esac
   done
   [ -n "$branch" ] || die "usage: st _create <branch> [--from <base>] [--repo <path>]"
-  create_tree "$branch" "$base" "$repo_arg" 0
+  create_tree "$branch" "$base" "$repo_arg" 0 "$new_only"
   printf '%s\n' "$created_dir" >&3
   # Setup and hooks must not inherit the path channel; a background job that
   # kept it open would make the caller wait forever.

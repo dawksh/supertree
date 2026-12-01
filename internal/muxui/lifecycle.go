@@ -20,6 +20,7 @@ import (
 	"github.com/dawksh/supertree/internal/rpc"
 	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/uitheme"
+	"github.com/dawksh/supertree/internal/workflow"
 	"github.com/dawksh/supertree/internal/workspace"
 )
 
@@ -30,11 +31,23 @@ var ErrSetupFailed = errors.New("setup failed")
 // guards stay in one implementation. The shell prints only the path on stdout;
 // a path with a failed exit means the worktree was kept after setup failed.
 func CreateWorktree(ctx context.Context, directory, branch, from, repository string, stderr io.Writer) (string, error) {
+	return createWorktree(ctx, directory, branch, from, repository, stderr, false)
+}
+
+// CreateNewWorktree shares the ordinary trust/setup path but refuses adoption of
+// an existing branch. A new macro run is never recovery of an earlier create.
+func CreateNewWorktree(ctx context.Context, directory, branch, from, repository string, stderr io.Writer) (string, error) {
+	return createWorktree(ctx, directory, branch, from, repository, stderr, true)
+}
+func createWorktree(ctx context.Context, directory, branch, from, repository string, stderr io.Writer, newOnly bool) (string, error) {
 	entry, err := entrypoint()
 	if err != nil {
 		return "", err
 	}
 	args := []string{"_create", branch}
+	if newOnly {
+		args = append(args, "--new-only")
+	}
 	if from != "" {
 		args = append(args, "--from", from)
 	}
@@ -538,7 +551,11 @@ func (u *workspaceUI) runCreate() {
 			return
 		}
 		u.workspaces[created.ID] = created
+		u.recordInhibit = true
 		u.selectBuffer(created.ID)
+		u.recordInhibit = false
+		u.recordAction("workspace.create", workflow.CreateArgs{Repository: answers.repo, Branch: answers.branch, Base: answers.base}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
+		u.recordAction("workspace.open", workflow.WorkspaceArgs{WorkspaceID: created.ID}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
 		u.message = "Opened " + created.Label
 		if partial != "" {
 			u.message = partial
@@ -553,6 +570,9 @@ func (u *workspaceUI) runCreate() {
 		// A successful reply replaces the client's session data.
 		return readNativeSession(ctx, socket)
 	}, func(err error) {
+		if err != nil && u.recording != nil {
+			u.stopRecording()
+		}
 		switch {
 		case errors.Is(err, ErrSetupFailed):
 			u.create = nil

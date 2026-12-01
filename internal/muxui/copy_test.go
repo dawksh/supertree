@@ -31,6 +31,39 @@ func TestCopySelectionPreservesWholeGraphemesInEitherDirection(t *testing.T) {
 	}
 }
 
+func TestFrozenSearchUsesGraphemeBoundariesAndDoesNotSendInput(t *testing.T) {
+	u := navigationFixture()
+	p := &livePane{queue: make(chan paneInput, 16)}
+	u.panes[u.focus] = p
+	v := &copyView{}
+	v.loaded(&terminal.History{Lines: []string{"first 界é", "again 界é", "last"}})
+	u.copy = v
+	u.key(uv.Key{Code: '/'})
+	v.searchText("界é")
+	if len(v.matches) != 2 || v.cursor.row != 0 {
+		t.Fatal("Unicode search failed", v.matches, v.cursor)
+	}
+	u.key(uv.Key{Code: uv.KeyEnter})
+	u.key(uv.Key{Code: 'n'})
+	if v.cursor.row != 1 {
+		t.Fatal("next match")
+	}
+	u.key(uv.Key{Code: 'N'})
+	if v.cursor.row != 0 {
+		t.Fatal("previous match")
+	}
+	u.key(uv.Key{Code: '/'})
+	v.query = "e"
+	v.search()
+	if len(v.matches) != 0 {
+		t.Fatal("matched half a combining grapheme")
+	}
+	u.key(uv.Key{Code: uv.KeyEscape})
+	if u.copy == nil || v.cursor.row != 0 || len(p.queue) != 0 {
+		t.Fatal("search cancel exited copy or sent input")
+	}
+}
+
 func TestCopyKeyboardNeverSendsToLiveProgramAndRemainsEscapable(t *testing.T) {
 	u := navigationFixture()
 	p := &livePane{queue: make(chan paneInput, 16)}
