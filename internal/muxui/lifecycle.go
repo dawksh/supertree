@@ -667,10 +667,10 @@ func (u *workspaceUI) startRemove() {
 		title := "Remove " + w.Label + "? " + programs + "; deletes the checkout; merged branch is deleted"
 		items := []menuItem{{label: "Cancel", run: func() {}}}
 		if !dirty {
-			items = append(items, menuItem{label: "Confirm removal", run: remove(false)})
+			items = append(items, menuItem{label: "Confirm removal", danger: true, run: remove(false)})
 		} else {
 			title = w.Label + " has uncommitted or unpushed work (" + reason + ")"
-			items = append(items, menuItem{label: "Force remove, losing that work... (type the branch name)", run: func() {
+			items = append(items, menuItem{label: "Force remove, losing that work... (type the branch name)", danger: true, run: func() {
 				p := &picker{title: "Type " + w.Branch + " to force-remove; unsaved work is lost | Esc cancels"}
 				p.free = func(text string) {
 					if text != w.Branch {

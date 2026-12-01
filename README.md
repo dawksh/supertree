@@ -357,6 +357,29 @@ for new starts while existing programs remain usable. Placement
 history retains 128 request outcomes; hiding a pane does not free a terminal or
 history slot.
 
+The native workbench uses distinct canvas, sidebar, selected-row and popup
+surfaces, with a worktree breadcrumb, numbered tabs and compact pane headers.
+Headers show the program, actual process state and loan origin; they reserve
+their own row outside the PTY screen. Stopped programs keep their final output.
+On short terminals the header collapses; below 72 columns the sidebar stays
+out of the content until you focus it with Option-s. Empty tabs offer the keys
+to start or restore a program.
+
+Pickers share a framed layout with the query, highlighted choice, metadata and
+keyboard hints. Tab opens the complete selected label/path/action details;
+arrows or Page Up/Down scroll, and Tab/Escape returns to the same query and
+selection. Enter never executes an action while inspecting details. Ctrl-G
+cancels the picker. Long queries keep the insertion end visible. The action
+palette shows human-readable names and effective bindings; stable action IDs
+remain searchable and appear in details.
+
+Dark and light themes supply workspace chrome surfaces. Program cells retain
+both their explicit colours and terminal-default inheritance. ANSI/plain modes
+leave chrome backgrounds to the terminal; plain/`NO_COLOR` removes owned chrome colours
+and retains text markers and inverse selection. The terminal application still
+controls fonts and line spacing. These visual changes do not change the host,
+saved layouts, program definitions or existing workspace shortcuts.
+
 The provisional binary still imports the legacy UI's startup color probe;
 terminals that ignore that query can add about five seconds before attachment.
 

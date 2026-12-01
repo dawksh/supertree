@@ -140,7 +140,7 @@ func TestEffectiveBindingsAndExplicitPrefixPassThrough(t *testing.T) {
 	found := false
 	for _, item := range u.menu.items {
 		if item.action == "buffer.pick" {
-			found = strings.Contains(item.label, "ctrl+b") && !strings.Contains(item.label, "alt+w")
+			found = strings.Contains(item.meta, "ctrl+b") && !strings.Contains(item.meta, "alt+w")
 		}
 	}
 	if !found || u.keyHint("buffer.pick") != "C-b" {
@@ -183,7 +183,7 @@ func TestChromeClipsAndWorksWithoutColorsOrUnicodeDecorations(t *testing.T) {
 	t.Setenv("ST_ASCII", "1")
 	for _, size := range [][2]int{{1, 1}, {20, 4}, {70, 12}, {120, 40}, {481, 202}} {
 		u := navigationFixture()
-		if text := u.ownedText("Actions · ↑/↓"); text != "Actions | up/down" {
+		if text := u.ownedText("Actions · ↑/↓"); text != "Actions | ^/v" {
 			t.Fatal("ASCII mode retained Unicode decorations", text)
 		}
 		u.width, u.height = size[0], size[1]
@@ -226,9 +226,9 @@ func TestTabStripKeepsSelectedSlotVisibleAndPickerFitsTinyScreen(t *testing.T) {
 	u.paintChrome(screen)
 	line := ""
 	for x := 0; x < u.width; x++ {
-		line += screen.CellAt(x, 0).Content
+		line += screen.CellAt(x, u.tabRow()).Content
 	}
-	if !strings.Contains(line, "32 [program32]") {
+	if !strings.Contains(line, "32 program32") {
 		t.Fatal("selected tab was scrolled out of view", line)
 	}
 	for _, size := range [][2]int{{1, 1}, {2, 2}, {20, 4}} {
@@ -349,7 +349,7 @@ func TestFocusedNarrowSidebarOverlaysChildCells(t *testing.T) {
 	}
 	row := ""
 	for x := 0; x < 27; x++ {
-		row += screen.CellAt(x, 1).Content
+		row += screen.CellAt(x, u.headerRows()).Content
 	}
 	if !strings.Contains(row, "repo") {
 		t.Fatalf("focused narrow sidebar is overwritten by child cells: %q", row)

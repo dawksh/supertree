@@ -1,5 +1,6 @@
 // Package uitheme applies Supertree's terminal design grammar. The palette
-// mirrors 05-ui.sh; fonts and terminal backgrounds remain the user's choice.
+// mirrors 05-ui.sh; native workspace surfaces are separate from legacy/program
+// colours. Fonts and terminal profiles remain the user's choice.
 package uitheme
 
 import (
@@ -17,6 +18,14 @@ type Theme struct {
 	Pointer, Main, Ellipsis, Prompt                              string
 	ASCII, Plain                                                 bool
 	border                                                       lipgloss.Color
+	// Workspace surfaces belong to the native compositor. Legacy pickers and
+	// program themes retain their existing colour roles and backgrounds.
+	Workspace WorkspacePalette
+}
+
+type WorkspacePalette struct {
+	Canvas, Surface, Raised, Selection, Text, Muted, Border string
+	TerminalDefaults                                        bool
 }
 
 func New() Theme { return Named(os.Getenv("ST_THEME")) }
@@ -31,6 +40,13 @@ func Named(name string) Theme {
 	}
 	if name == "ansi" {
 		dark = []string{"6", "3", "4", "2", "8", "1", "3", "5", "8"}
+	}
+	t.Workspace = WorkspacePalette{Canvas: "#151a19", Surface: "#191f1d", Raised: "#222b27", Selection: "#20363b", Text: "#e4eadf", Muted: "#a0afa3", Border: "#687e70"}
+	if name == "light" {
+		t.Workspace = WorkspacePalette{Canvas: "#f5f5ef", Surface: "#ffffff", Raised: "#eaece5", Selection: "#dceef0", Text: "#25332c", Muted: "#58695d", Border: "#718176"}
+	}
+	if name == "ansi" || t.Plain {
+		t.Workspace = WorkspacePalette{TerminalDefaults: true}
 	}
 	styles := []*lipgloss.Style{&t.Accent, &t.Input, &t.Running, &t.Success, &t.Muted, &t.Error, &t.Warning, &t.Repo}
 	for i, s := range styles {

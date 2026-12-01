@@ -184,6 +184,9 @@ type menuItem struct {
 	action   actionID
 	disabled string
 	label    string
+	detail   string
+	meta     string
+	danger   bool
 	run      func()
 }
 type picker struct {
@@ -196,7 +199,9 @@ type picker struct {
 	back func()
 	free func(string)
 	// moved records arrow movement since the query last changed.
-	moved bool
+	moved         bool
+	inspect       bool
+	inspectScroll int
 }
 type workspaceReply struct {
 	data           core.NativeSession
@@ -702,13 +707,15 @@ func (u *workspaceUI) reconcile() {
 			}
 			go p.run(u.hostDir, view, u.readOnly, u.notify)
 			if !u.readOnly && info.State == "running" {
-				p.resize(place.Rect.Width, place.Rect.Height)
+				content := paneContentRect(place.Rect)
+				p.resize(content.Width, content.Height)
 			}
 		} else if p.placement.Rect != place.Rect {
 			oldRect := p.placement.Rect
 			p.placement = place
 			if !u.readOnly && info.State == "running" {
-				if !p.resize(place.Rect.Width, place.Rect.Height) {
+				content := paneContentRect(place.Rect)
+				if !p.resize(content.Width, content.Height) {
 					p.placement.Rect = oldRect
 					u.message = "Pane input queue is full; resize pending"
 				}
@@ -996,14 +1003,14 @@ func (u *workspaceUI) bufferPicker() {
 	items := []menuItem{}
 	for _, entry := range u.recentEntries() {
 		entry := entry
-		label := entry.Label + "  " + entry.Branch + "  " + entry.State
+		label := entry.Label
 		if entry.ID == u.workspace {
 			label += "  (current)"
 		}
-		items = append(items, menuItem{label: label, search: entry.Path + " " + entry.Repo + " " + entry.ID, run: func() { u.selectBuffer(entry.ID) }})
+		items = append(items, menuItem{label: label, meta: entry.State, detail: entry.Path, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.selectBuffer(entry.ID) }})
 	}
 	items = append(items, menuItem{label: "New worktree...", action: "buffer.new"})
-	u.menu = &picker{title: "Buffers - type to filter; arrows, Enter, Esc", items: items}
+	u.menu = &picker{title: "Switch buffer", items: items}
 }
 
 func (u *workspaceUI) returnPane() {
@@ -1201,7 +1208,7 @@ func (u *workspaceUI) confirmStop(force bool) {
 			owner = i.WorkspaceID
 		}
 	}
-	u.menu = &picker{title: "Stop this program? Unsaved work may be lost", items: []menuItem{{label: "Cancel", run: func() {}}, {label: fmt.Sprintf("Confirm stop (force=%v)", force), run: func() {
+	u.menu = &picker{title: "Stop this program? Unsaved work may be lost", items: []menuItem{{label: "Cancel", run: func() {}}, {label: fmt.Sprintf("Confirm stop (force=%v)", force), danger: true, run: func() {
 		if u.readOnly || u.pending {
 			return
 		}
@@ -1225,17 +1232,16 @@ func (u *workspaceUI) help() { u.actionHelp() }
 
 func (u *workspaceUI) paint() error {
 	screen := u.outer.screen
-	for y := 0; y < u.height; y++ {
-		for x := 0; x < u.width; x++ {
-			screen.SetCell(x, y, &uv.EmptyCell)
-		}
-	}
+	defaults := u.style("text")
+	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, defaults)
 	u.paintChrome(screen)
 	_ = screen.HideCursor()
 	for _, place := range u.geometry.Panes {
-		rect := place.Rect
+		u.paintPaneHeader(screen, place)
+		rect := paneContentRect(place.Rect)
 		p := u.panes[place.PaneID]
 		label := "Not started / unavailable"
+		noticeKind := "muted"
 		if !u.readOnly && u.view == nil {
 			label = "Writable view unavailable; inspect the status below"
 		}
@@ -1245,19 +1251,15 @@ func (u *workspaceUI) paint() error {
 			}
 		}
 		if place.Placeholder {
-			label = "Borrowed / merged | Enter returns to this source"
-			for _, doc := range u.data.Buffers.Buffers {
-				for _, loan := range doc.Buffer.Loans {
-					if loan.TerminalID == place.TerminalID {
-						label = "At " + loan.Destination.WorkspaceID + " / " + loan.Destination.TabID + " | Enter returns"
-					}
-				}
-			}
+			title, detail := u.placeholderText(place.TerminalID)
+			u.paintEmptyPane(screen, rect, title, detail)
+			continue
 		}
 		if p != nil {
 			frame, want, err, ready := p.read()
 			if err != nil {
 				label = err.Error()
+				noticeKind = "error"
 			} else if frame != nil && ready && frame.Screen.Geometry >= want {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
 				local := uv.NewScreen(w, h)
@@ -1265,6 +1267,8 @@ func (u *workspaceUI) paint() error {
 				for y := 0; y < h; y++ {
 					for x := 0; x < w; x++ {
 						if cell := local.CellAt(x, y); cell != nil && cell.Width > 0 {
+							// Preserve both explicit colours and terminal-default
+							// inheritance; chrome never reinterprets a program theme.
 							screen.SetCell(rect.X+x, rect.Y+y, cell)
 						}
 					}
@@ -1274,17 +1278,22 @@ func (u *workspaceUI) paint() error {
 					_ = screen.SetCursorStyle(uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink)
 					_ = screen.ShowCursor()
 				}
-				if frame.Info.State == "exited" {
-					putText(screen, rect.X, rect.Y+max(0, rect.Height-1), rect.Width, fmt.Sprintf("Exited (%v) | output retained | %s then Restart", exitLabel(frame.Info), u.keyHint("pane.actions")))
-				}
 				continue
 			} else {
 				label = "Attaching / resizing…"
 			}
 		}
 		if rect.Height > 0 {
-			putText(screen, rect.X, rect.Y, rect.Width, label)
+			u.paintPaneNotice(screen, rect, label, u.keyHint("pane.actions")+" pane actions · "+u.keyHint("detach")+" detach", noticeKind)
 		}
+	}
+	if len(u.geometry.Panes) == 0 {
+		title, detail := "A little room to branch.", u.keyHint("pane.split")+" start a program · "+u.keyHint("pane.actions")+" restore a hidden pane"
+		if u.readOnly {
+			title = "No panes in this tab · read only"
+			detail = u.keyHint("buffer.pick") + " switch buffers · " + u.keyHint("detach") + " detach"
+		}
+		u.paintEmptyPane(screen, u.contentArea(), title, detail)
 	}
 	footer := fmt.Sprintf("%s actions | %s buffers | %s sidebar | %s detach", u.keyHint("help"), u.keyHint("buffer.pick"), u.keyHint("sidebar.focus"), u.keyHint("detach"))
 	if len(u.geometry.Panes) > 1 {
@@ -1309,7 +1318,7 @@ func (u *workspaceUI) paint() error {
 	if u.message != "" {
 		footer = u.message
 	}
-	u.chrome(screen, 0, u.height-1, u.width, footer, "muted")
+	u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, fmt.Sprintf("%d terminals ", u.terminalCount()), "surface")
 	if u.sidebarFocused {
 		_ = screen.HideCursor()
 	}
