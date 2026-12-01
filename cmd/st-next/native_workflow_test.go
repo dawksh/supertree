@@ -69,6 +69,7 @@ func TestNativeRecordedWorkflowCreatesTwoTreesAndPreservesPrograms(t *testing.T)
 		_, _ = exec.Command(binary, "native", "daemon", "stop").CombinedOutput()
 		if h, e := terminal.Call(ctx, dir, terminal.Request{Op: "hello"}); e == nil {
 			_, _ = terminal.Call(ctx, dir, terminal.Request{Op: "shutdown", Epoch: h.Status.Epoch, Force: true})
+			nativeAwait(t, func() bool { running, err := terminal.Running(dir); return err == nil && !running })
 		}
 	})
 	outer := startNativeClientPTY(t, binary, []string{"native", "--directory", repo, "--worktree-root", trees}, 120, 36)
