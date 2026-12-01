@@ -57,6 +57,7 @@ const usage = `st next — experimental workspace core
   st next terminal <ensure|inventory|inspect|screen|stop|restart> --state <private-dir>
   st native daemon <start|serve|status|stop> --native-state <private-root>
   st native workspace --native-state <root> --workspace <id> [--read-only]
+  st native [open] [--workspace <id>] [--native-state <root>] [--native-config <file>]
   st native invoke --native-state <root> --method <command> < arguments.json
   st native attach --state <host-dir> --terminal <id> --generation <n>
   st next events [--workspace <id>] [--epoch <epoch> --after <sequence>] [--json]
@@ -123,10 +124,14 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			return fail(&command.Error{Code: "invalid_arguments", Message: "native attachment requires its explicit host namespace"})
 		}
 		var err error
-		if len(args) > 1 && args[1] != "attach" {
-			err = nativeWorkspaceCommand(ctx, args[1:], stdout)
+		rest := args[1:]
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			rest = append([]string{"open"}, rest...)
+		}
+		if rest[0] != "attach" {
+			err = nativeWorkspaceCommand(ctx, rest, stdout)
 		} else {
-			err = nativeCommand(ctx, args[1:])
+			err = nativeCommand(ctx, rest)
 		}
 		if err != nil {
 			return fail(err)

@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/command"
@@ -41,7 +44,13 @@ type placementOperation struct {
 	Placement   terminal.Placement `json:"placement"`
 	Launch      *terminal.Launch   `json:"launch,omitempty"`
 }
+type NativeProgram struct {
+	TerminalID string `json:"terminal_id"`
+	Label      string `json:"label"`
+}
+
 type NativeSession struct {
+	Programs   []NativeProgram       `json:"programs,omitempty"`
 	Workspaces []workspace.Workspace `json:"workspaces"`
 	Writers    []string              `json:"writers"`
 	Buffers    Buffers               `json:"buffers"`
@@ -208,7 +217,31 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 	}
 	inspected, err := c.inspectBuffers(ctx, "")
 	snapshot, _ := c.Snapshot("")
-	return NativeSession{Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
+	programs := []NativeProgram{}
+	intents, loadErr := c.store.Documents(ctx, terminalIntentKind)
+	if loadErr == nil {
+		for _, doc := range intents {
+			var intent terminalIntent
+			if json.Unmarshal(doc.Data, &intent) != nil {
+				continue
+			}
+			for _, info := range response.Status.Terminals {
+				if info.TerminalID == intent.Launch.TerminalID && info.Generation == intent.Launch.Generation && info.WorkspaceID == intent.Launch.Definition.WorkspaceID {
+					label := strings.Map(func(r rune) rune {
+						if unicode.IsControl(r) {
+							return -1
+						}
+						return r
+					}, filepath.Base(intent.Launch.Definition.Executable))
+					if len(label) > 64 {
+						label = "program"
+					}
+					programs = append(programs, NativeProgram{TerminalID: info.TerminalID, Label: label})
+				}
+			}
+		}
+	}
+	return NativeSession{Programs: programs, Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
 }
 
 func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (Buffers, error) {
