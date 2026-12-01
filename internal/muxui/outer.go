@@ -40,7 +40,7 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		o.errors <- uv.NewTerminalReader(&pasteReader{r: reader}, os.Getenv("TERM")).StreamEvents(ctx, o.events)
+		o.errors <- uv.NewTerminalReader(&pasteReader{r: reader, fastMeta: true}, os.Getenv("TERM")).StreamEvents(ctx, o.events)
 	}()
 	signal.Notify(o.winch, syscall.SIGWINCH)
 	cleanup := func() {
