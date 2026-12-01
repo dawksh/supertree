@@ -2,6 +2,7 @@ package muxui
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -89,6 +90,7 @@ func (u *workspaceUI) selectBuffer(id string) {
 		u.history = u.history[len(u.history)-64:]
 	}
 	u.workspace = id
+	u.saveRecent()
 	u.tab, u.focus = "", ""
 	u.sidebarSelection = id
 	u.sidebarFocused = false
@@ -143,6 +145,9 @@ func (u *workspaceUI) sidebarKey(k uv.Key) {
 		u.moveSidebar(1)
 	case uv.KeyEnter:
 		u.selectBuffer(u.sidebarSelection)
+	case '+':
+		u.sidebarFocused = false
+		u.dispatch("buffer.new")
 	default:
 		if k.Mod == uv.ModCtrl && (k.Code == 'g' || k.Code == 'c') {
 			u.sidebarFocused = false
@@ -168,6 +173,9 @@ func (u *workspaceUI) sidebarWidth() int {
 		}
 		return 0
 	}
+	if u.config.Sidebar.Width > 0 {
+		return min(u.config.Sidebar.Width, u.width/2)
+	}
 	return 27
 }
 func (u *workspaceUI) contentArea() buffer.Rect {
@@ -176,9 +184,6 @@ func (u *workspaceUI) contentArea() buffer.Rect {
 		x = u.sidebarWidth() + 1
 	}
 	return buffer.Rect{X: x, Y: 1, Width: max(0, u.width-x), Height: max(0, u.height-2)}
-}
-func (u *workspaceUI) newTreeHelp() {
-	u.menu = &picker{title: "New worktree", items: []menuItem{{label: "Creation and launch setup are not available in this native preview yet.", run: func() {}}, {label: "Return to existing buffers", run: u.bufferPicker}}}
 }
 
 // Picker rows are cached when opened. Filtering never discovers worktrees,
@@ -238,12 +243,25 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 	switch k.Code {
 	case uv.KeyEscape:
 		u.menu = nil
+		if p.back != nil {
+			p.back()
+		}
 	case uv.KeyUp:
 		p.selected = max(0, p.selected-1)
+		p.moved = true
 	case uv.KeyDown:
 		p.selected = min(max(0, len(p.visible())-1), p.selected+1)
+		p.moved = true
 	case uv.KeyEnter:
 		visible := p.visible()
+		// Typed text wins over a loose match unless the user arrowed to a row
+		// or typed a row's exact label.
+		exact := slices.ContainsFunc(p.items, func(i menuItem) bool { return i.label == p.query })
+		if p.free != nil && (len(visible) == 0 || p.query != "" && !p.moved && !exact) {
+			u.menu = nil
+			p.free(p.query)
+			return
+		}
 		if len(visible) > 0 && p.selected >= 0 && p.selected < len(visible) {
 			item := p.items[visible[p.selected]]
 			if item.disabled != "" {
@@ -262,6 +280,7 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 			_, n := utf8.DecodeLastRuneInString(p.query)
 			p.query = p.query[:len(p.query)-n]
 			p.selected = 0
+			p.moved = false
 		}
 	default:
 		if k.Mod == uv.ModCtrl {
@@ -271,10 +290,13 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 			case 'u':
 				p.query = ""
 				p.selected = 0
+				p.moved = false
 			case 'n':
 				p.selected = min(max(0, len(p.visible())-1), p.selected+1)
+				p.moved = true
 			case 'p':
 				p.selected = max(0, p.selected-1)
+				p.moved = true
 			}
 		} else if k.Mod&^(uv.ModShift) == 0 && k.Text != "" {
 			u.pickerQuery(k.Text)
@@ -297,6 +319,7 @@ func (u *workspaceUI) pickerQuery(text string) {
 	}
 	u.menu.query += text
 	u.menu.selected = 0
+	u.menu.moved = false
 }
 func (u *workspaceUI) actionHelp() {
 	items := []menuItem{}
@@ -362,5 +385,77 @@ func (u *workspaceUI) reorderTab(delta int) {
 			a.Position = target
 			u.submit("tab.reorder", a, "")
 		}
+	}
+}
+
+// recentEntries orders the picker for switching back: the buffer used just
+// before this one first, then older ones, then never-used buffers in sidebar
+// order, and the current buffer last. The sidebar keeps its stable order.
+func (u *workspaceUI) recentEntries() []bufferEntry {
+	entries := u.bufferEntries()
+	rank := map[string]int{}
+	for i, id := range u.history {
+		rank[id] = len(u.history) - i
+	}
+	position := func(e bufferEntry) int {
+		switch {
+		case e.ID == u.workspace:
+			return 1 << 30
+		case rank[e.ID] > 0:
+			return rank[e.ID]
+		}
+		return 1 << 20
+	}
+	slices.SortStableFunc(entries, func(a, b bufferEntry) int { return position(a) - position(b) })
+	return entries
+}
+
+// The recent order lives beside the host namespace, so it survives detach and
+// reopen. It is only a convenience: a missing or unreadable file starts empty.
+func (u *workspaceUI) recentPath() string {
+	if u.hostDir == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(u.hostDir), "recent-buffers")
+}
+
+func (u *workspaceUI) loadRecent() {
+	path := u.recentPath()
+	if path == "" {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		for _, id := range strings.Fields(string(data)) {
+			if id != u.workspace && !slices.Contains(u.history, id) && len(u.history) < 64 {
+				u.history = append(u.history, id)
+			}
+		}
+	}
+	u.saveRecent()
+}
+
+func (u *workspaceUI) saveRecent() {
+	path := u.recentPath()
+	if path == "" {
+		return
+	}
+	ids := append(slices.Clone(u.history), u.workspace)
+	// A private temp file per write keeps two clients from mixing their lists.
+	temp, err := os.CreateTemp(filepath.Dir(path), ".recent-buffers-*")
+	if err == nil {
+		_, err = temp.WriteString(strings.Join(ids, "\n") + "\n")
+		if closeErr := temp.Close(); err == nil {
+			err = closeErr
+		}
+		if err == nil {
+			err = os.Rename(temp.Name(), path)
+		}
+		if err != nil {
+			os.Remove(temp.Name())
+		}
+	}
+	if err != nil {
+		u.message = "Could not save recent buffers: " + err.Error()
 	}
 }

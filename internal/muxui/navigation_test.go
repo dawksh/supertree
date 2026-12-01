@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -243,5 +244,111 @@ func TestAsyncLayoutChangeNeverRedirectsTypingAndExplicitFocusRecovers(t *testin
 	u.dispatch("pane.left")
 	if u.focus != "left" {
 		t.Fatal("explicit focus action could not recover")
+	}
+}
+
+func TestPickerListsRecentFirstAndRemembersItAcrossOpens(t *testing.T) {
+	u := navigationFixture()
+	extra := u.data.Buffers.Buffers[0]
+	extra.Buffer.WorkspaceID = "c"
+	u.data.Buffers.Buffers = append(u.data.Buffers.Buffers, extra)
+	u.workspaces["c"] = workspace.Workspace{ID: "c", RepositoryPath: "/repo", Path: "/repo/third", Label: "third", Branch: "third", State: "available"}
+	u.hostDir = filepath.Join(t.TempDir(), "native-host")
+	u.loadRecent()
+	u.selectBuffer("c")
+	u.selectBuffer("b")
+	u.selectBuffer("a")
+	u.bufferPicker()
+	order := []string{}
+	for _, item := range u.menu.items[:3] {
+		order = append(order, strings.Fields(item.label)[0])
+	}
+	if strings.Join(order, ",") != "second,third,main" || !strings.Contains(u.menu.items[2].label, "(current)") || u.menu.selected != 0 {
+		t.Fatalf("picker order = %v (selected %d)", order, u.menu.selected)
+	}
+	press := uv.Key{Code: uv.KeyEnter}
+	u.key(press)
+	if u.workspace != "b" {
+		t.Fatal("Enter did not switch back to the previous buffer")
+	}
+	reopened := navigationFixture()
+	reopened.data = u.data
+	reopened.workspaces = u.workspaces
+	reopened.hostDir = u.hostDir
+	reopened.workspace = "c"
+	reopened.loadRecent()
+	reopened.bufferPicker()
+	if first := strings.Fields(reopened.menu.items[0].label)[0]; first != "second" {
+		t.Fatalf("recent order lost across opens; first = %s", first)
+	}
+}
+
+func TestResizeCancellationPreservesCachedLayout(t *testing.T) {
+	u := navigationFixture()
+	u.view = &terminal.View{Claim: terminal.ViewClaim{Token: "review-view"}}
+	u.dispatch("pane.resize")
+	u.resizeKey(uv.Key{Code: uv.KeyRight})
+	u.resizeKey(uv.Key{Code: uv.KeyEscape})
+	for _, n := range u.currentTab().Nodes {
+		if n.ID == "split" && n.Ratio != 50 {
+			t.Fatalf("cancelled resize changed cached ratio from 50 to %d", n.Ratio)
+		}
+	}
+}
+func TestLetterFBindingsAreValid(t *testing.T) {
+	for _, key := range []string{"alt+f", "ctrl+f", "f"} {
+		_, err := buildKeymap(nativeconfig.Config{Bindings: map[string]string{"buffer.pick": key}})
+		if err != nil {
+			t.Errorf("valid letter binding %s rejected: %v", key, err)
+		}
+	}
+}
+
+func TestFocusedNarrowSidebarOverlaysChildCells(t *testing.T) {
+	u := navigationFixture()
+	u.width, u.height = 60, 12
+	u.sidebarVisible, u.sidebarFocused = true, true
+	u.sidebarSelection = "b"
+	u.reconcile()
+	for _, place := range u.geometry.Panes {
+		cells := make([]terminal.Cell, place.Rect.Width*place.Rect.Height)
+		for i := range cells {
+			cells[i] = terminal.Cell{Text: "X", Width: 1}
+		}
+		u.panes[place.PaneID] = &livePane{snapshot: &terminal.Snapshot{Screen: terminal.Screen{Columns: place.Rect.Width, Height: place.Rect.Height, Cells: cells}}}
+	}
+	var output bytes.Buffer
+	screen := uv.NewTerminalScreen(&output, uv.Environ{"TERM=xterm-256color"})
+	if err := screen.Resize(u.width, u.height); err != nil {
+		t.Fatal(err)
+	}
+	u.outer = &outer{screen: screen}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	row := ""
+	for x := 0; x < 27; x++ {
+		row += screen.CellAt(x, 1).Content
+	}
+	if !strings.Contains(row, "repo") {
+		t.Fatalf("focused narrow sidebar is overwritten by child cells: %q", row)
+	}
+}
+
+func TestSidebarOwnsUnknownPrefixInput(t *testing.T) {
+	u := navigationFixture()
+	keys, err := buildKeymap(nativeconfig.Config{Keyboard: nativeconfig.Keyboard{Prefix: "ctrl+x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.keys = keys
+	u.sidebarVisible = true
+	u.sidebarFocused = true
+	p := &livePane{queue: make(chan paneInput, 8)}
+	u.panes[u.focus] = p
+	u.key(uv.Key{Code: 'x', Mod: uv.ModCtrl})
+	u.key(uv.Key{Code: 'f', Mod: uv.ModCtrl})
+	if len(p.queue) != 0 {
+		t.Fatalf("sidebar leaked %d keys into the hidden child", len(p.queue))
 	}
 }

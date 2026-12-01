@@ -21,6 +21,10 @@ spec.loader.exec_module(harness)
 
 
 class NativeCheck(harness.HarnessCheck):
+    def remote_env(self):
+        return ["env", "SUPERTREE_TEST_SANDBOX=" + self.base,
+                "ST_STATE=" + str(PurePosixPath(self.base) / "legacy-state")]
+
     def fixture_parent(self):
         return str(Path(os.environ["SUPERTREE_TEST_SANDBOX"]) / "tmp")
 
@@ -31,12 +35,12 @@ class NativeCheck(harness.HarnessCheck):
             if hasattr(self, "recipe_path"):
                 command += ["--native-config", self.recipe_path]
             if self.remote:
-                command = ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command]
+                command = [*self.remote_env(), *command]
             return command
         command = [self.binary, "native", "attach", "--state", self.state,
                    "--terminal", "codex", "--generation", "1"]
         if self.remote:
-            command = ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command]
+            command = [*self.remote_env(), *command]
         return command
 
     def prepare_view(self):
@@ -73,14 +77,14 @@ class NativeCheck(harness.HarnessCheck):
 
     def run(self, command):
         if self.remote:
-            command = ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command]
+            command = [*self.remote_env(), *command]
         return super().run(command)
 
     def request(self, operation, value):
         command = [self.binary, "terminal", operation, "--state", self.state]
         if self.remote:
             command = self.ssh + ["--", self.args.ssh, shlex.join(
-                ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command])]
+                [*self.remote_env(), *command])]
         return json.loads(subprocess.check_output(command, input=json.dumps(value),
                           env=self.env, text=True, stderr=subprocess.PIPE, timeout=20))
 
@@ -89,7 +93,7 @@ class NativeCheck(harness.HarnessCheck):
                    "--directory", self.workspace, "--method", method]
         if self.remote:
             command = self.ssh + ["--", self.args.ssh, shlex.join(
-                ["env", "SUPERTREE_TEST_SANDBOX=" + self.base, *command])]
+                [*self.remote_env(), *command])]
         return json.loads(subprocess.check_output(command, input=json.dumps(value),
                           env=self.env, text=True, stderr=subprocess.PIPE, timeout=20))
 
@@ -339,7 +343,7 @@ print(json.dumps(sorted(result)))
         self.await_native(lambda d: len(self.saved(d, original_workspace)["loans"]) == 1 and "editor" in d["writers"], "local merge")
         self.send(b"\x1bH")
         self.await_native(lambda d: self.saved(d, original_workspace)["tabs"][0]["nodes"][-1].get("children", [None])[0] != "codex-pane", "move unsaved editor left")
-        self.send(b"\x1br\x1b[C\r")
+        self.send(b"\x1bR\x1b[C\r")
         self.await_native(lambda d: any(n.get("ratio") == 55 for n in self.saved(d, original_workspace)["tabs"][0]["nodes"]), "resize merged panes")
         self.send(b"\x1bz")
         self.await_native(lambda d: "editor" in d["writers"] and "codex" not in d["writers"], "zoom editor")
@@ -375,7 +379,7 @@ print(json.dumps(sorted(result)))
         data = self.await_native(lambda d: len(d["host"]["terminals"]) == 7, "fresh independent harness")
         original_terms = {t["terminal_id"] for t in before["host"]["terminals"]}
         fresh_id = next(t["terminal_id"] for t in data["host"]["terminals"] if t["terminal_id"] not in original_terms)
-        text = self.wait_terminal(fresh_id, lambda t: "Trust this folder?" in t or "context left" in t or "? for shortcuts" in t, "fresh harness startup")
+        text = self.wait_terminal(fresh_id, lambda t: "Trust this folder?" in t or self.has_composer(t), "fresh harness startup")
         if "Trust this folder?" in text:
             self.trust_fixture(text)
             self.wait_terminal(fresh_id, lambda t: "Trust this folder?" not in t, "fresh folder access")

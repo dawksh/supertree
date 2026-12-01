@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -33,6 +35,15 @@ type BufferOpen struct {
 type openIntent struct {
 	Version int       `json:"version"`
 	Tabs    []OpenTab `json:"tabs"`
+	// Nonce separates request IDs when a removed worktree's path is reused.
+	Nonce string `json:"nonce,omitempty"`
+}
+
+func (i openIntent) request(name string) string {
+	if i.Nonce == "" {
+		return "open:" + name
+	}
+	return "open:" + i.Nonce + ":" + name
 }
 
 type BufferReference struct {
@@ -79,7 +90,114 @@ func (c *Core) registerBuffers(r *command.Registry) error {
 	if err := command.Register(r, command.Definition{Name: "buffer.open", Version: 1, Description: "Start a workspace's configured tabs once and save them as its buffer; an existing buffer is returned without launching anything.", Effects: []string{"terminal.launch", "buffer.save"}, SensitiveArguments: []string{"tabs"}}, c.openBuffer); err != nil {
 		return err
 	}
+	if err := command.Register(r, command.Definition{Name: "buffer.close", Version: 1, Description: "Forget the saved native buffer of a removed worktree once none of its programs run and no loan involves it.", Effects: []string{"buffer.save"}}, c.closeBuffer); err != nil {
+		return err
+	}
 	return command.Register(r, command.Definition{Name: "buffer.edit", Version: 1, Description: "Revision-check a native tab placement, hide, move, split resize or reversal; preserve terminal lifetime and client focus.", Effects: []string{"buffer.save"}}, c.editBuffer)
+}
+
+type BufferClose struct {
+	WorkspaceID      string `json:"workspace_id"`
+	ExpectedRevision int64  `json:"expected_revision"`
+}
+
+// closeBuffer only forgets layout metadata. It never stops a program, and it
+// refuses while the worktree still exists so removal stays with the Git guards.
+func (c *Core) closeBuffer(ctx context.Context, args BufferClose) (Buffers, error) {
+	c.refresh.Lock()
+	defer c.refresh.Unlock()
+	if args.WorkspaceID == "" || args.ExpectedRevision < 1 {
+		return Buffers{}, &command.Error{Code: "invalid_arguments", Message: "buffer close requires a workspace and its current revision"}
+	}
+	if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
+		return Buffers{}, err
+	}
+	if w, err := c.workspace(args.WorkspaceID); err == nil && w.State == "available" {
+		return Buffers{}, &command.Error{Code: "invalid_state", Message: "worktree still exists; remove it before closing its buffer"}
+	}
+	saved, err := c.loadBuffers(ctx)
+	if err != nil {
+		return Buffers{}, err
+	}
+	var target *SavedBuffer
+	for i := range saved {
+		for _, loan := range saved[i].Buffer.Loans {
+			if loan.Source.WorkspaceID == args.WorkspaceID || loan.Destination.WorkspaceID == args.WorkspaceID {
+				return Buffers{}, &command.Error{Code: "loan_active", Message: "return borrowed terminals before closing this buffer"}
+			}
+		}
+		if saved[i].Buffer.WorkspaceID == args.WorkspaceID {
+			target = &saved[i]
+		}
+	}
+	if target == nil {
+		return Buffers{}, &command.Error{Code: "not_found", Message: "native buffer is not saved"}
+	}
+	if target.Revision != args.ExpectedRevision {
+		return Buffers{}, &command.Error{Code: "conflict", Message: "buffer revision changed; inspect before closing"}
+	}
+	response, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "hello"})
+	if err != nil {
+		return Buffers{}, err
+	}
+	active, err := terminal.Active(ctx, c.terminalDir())
+	if err != nil {
+		return Buffers{}, err
+	}
+	for _, info := range active {
+		if info.WorkspaceID == args.WorkspaceID {
+			return Buffers{}, &command.Error{Code: "programs_running", Message: "stop this worktree's programs before closing its buffer"}
+		}
+	}
+	if err := c.checkNativeReservations(ctx, []string{args.WorkspaceID}, ""); err != nil {
+		return Buffers{}, err
+	}
+	// Retire the host's stopped terminals first so a removed worktree frees its
+	// slots. If this fails midway, the saved buffer and intents remain and the
+	// close can be retried; deleting intents first could leave unfreeable slots.
+	retired := map[string]bool{}
+	if slices.Contains(response.Status.Capabilities, "terminal-retire-v1") {
+		for _, info := range response.Status.Terminals {
+			if info.WorkspaceID != args.WorkspaceID {
+				continue
+			}
+			target := terminal.Target{TerminalID: info.TerminalID, Generation: info.Generation}
+			if _, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "retire", Epoch: response.Status.Epoch, Target: &target}); err != nil {
+				return Buffers{}, err
+			}
+			retired[info.TerminalID] = true
+		}
+	}
+	deletes := []store.DocumentUpdate{
+		{Kind: nativeBufferKind, ID: args.WorkspaceID, ExpectedRevision: args.ExpectedRevision},
+		{Kind: managedBufferKind, ID: args.WorkspaceID},
+		{Kind: nativeOpenKind, ID: args.WorkspaceID},
+	}
+	intents, _, err := c.terminalIntents(ctx)
+	if err != nil {
+		return Buffers{}, err
+	}
+	for id, intent := range intents {
+		if intent.Launch.Definition.WorkspaceID == args.WorkspaceID && (retired[intent.Launch.TerminalID] || !slices.ContainsFunc(response.Status.Terminals, func(i terminal.Info) bool { return i.TerminalID == intent.Launch.TerminalID })) {
+			deletes = append(deletes, store.DocumentUpdate{Kind: terminalIntentKind, ID: id})
+		}
+	}
+	recipeIDs := map[string]bool{}
+	for _, owned := range target.Buffer.Terminals {
+		recipeIDs[owned.ID] = true
+	}
+	for id := range retired {
+		recipeIDs[id] = true
+	}
+	for id := range recipeIDs {
+		deletes = append(deletes, store.DocumentUpdate{Kind: terminalRecipeKind, ID: id})
+	}
+	// One transaction covers the buffer, bounded launch intents and recipe IDs.
+	// A failed/cancelled cleanup leaves its revision available for a retry.
+	if err := c.store.DeleteDocuments(ctx, deletes); err != nil {
+		return Buffers{}, err
+	}
+	return c.inspectBuffers(ctx, "")
 }
 
 func (c *Core) editBuffer(ctx context.Context, args BufferChange) (Buffers, error) {
@@ -132,22 +250,43 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 		return Buffers{}, err
 	}
 	doc := buffer.Document{Version: buffer.Version, WorkspaceID: args.WorkspaceID, Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}
+	var failed []string
+	var firstErr error
 	for i, tab := range intent.Tabs {
-		id := intentID(args.WorkspaceID, "open:"+tab.Name)
+		id := intentID(args.WorkspaceID, intent.request(tab.Name))
 		launch := terminal.Launch{RequestID: id, TerminalID: "term_" + strings.TrimPrefix(id, "launch_"), Generation: 1, Definition: tab.Definition}
 		if _, err := c.ensureTerminal(ctx, id, launch, "ensure"); err != nil {
-			return Buffers{}, err
+			failed = append(failed, tab.Name+": "+err.Error())
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
 		}
 		pane := fmt.Sprintf("pane_open_%d", i)
 		doc.Terminals = append(doc.Terminals, buffer.Terminal{ID: launch.TerminalID})
 		doc.Tabs = append(doc.Tabs, buffer.Tab{ID: fmt.Sprintf("tab_open_%d", i), Name: tab.Name, Root: pane, Nodes: []buffer.Node{{ID: pane, Kind: "pane", TerminalID: launch.TerminalID}}})
 	}
-	complete := store.DocumentUpdate{Kind: nativeOpenKind, ID: args.WorkspaceID, Value: openIntent{Version: 1}, ExpectedRevision: revision}
-	if _, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, []store.DocumentUpdate{complete}); err != nil {
+	// With nothing started, keep the intent so a retry reuses its definitions.
+	// Once anything runs, save what started: running programs must always have
+	// a buffer that can be opened, stopped and removed.
+	if len(doc.Tabs) == 0 {
+		return Buffers{}, firstErr
+	}
+	updates := []store.DocumentUpdate{{Kind: nativeOpenKind, ID: args.WorkspaceID, Value: openIntent{Version: 1}, ExpectedRevision: revision}}
+	for i, t := range doc.Tabs {
+		updates = append(updates, store.DocumentUpdate{Kind: terminalRecipeKind, ID: doc.Terminals[i].ID, Value: terminalRecipe{Recipe: t.Name}})
+	}
+	if _, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, updates); err != nil {
 		return Buffers{}, err
+	}
+	if len(failed) > 0 {
+		return Buffers{}, &command.Error{Code: PartialOpen, Message: fmt.Sprintf("opened %d of %d tabs; not started: %s", len(doc.Tabs), len(intent.Tabs), strings.Join(failed, "; "))}
 	}
 	return c.inspectBuffers(ctx, args.WorkspaceID)
 }
+
+// PartialOpen reports a saved buffer that is missing tabs which failed to start.
+const PartialOpen = "partial_open"
 
 // openIntent records the tabs before any launch. A pending intent from an
 // interrupted open wins over new arguments, whose environment may differ.
@@ -179,7 +318,11 @@ func (c *Core) openIntent(ctx context.Context, args BufferOpen) (openIntent, int
 		}
 		names[tab.Name] = true
 	}
-	intent := openIntent{Version: 1, Tabs: args.Tabs}
+	var nonce [8]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return openIntent{}, 0, err
+	}
+	intent := openIntent{Version: 1, Tabs: args.Tabs, Nonce: hex.EncodeToString(nonce[:])}
 	revision, err := c.store.PutDocument(ctx, nativeOpenKind, args.WorkspaceID, intent, 0)
 	return intent, revision, err
 }

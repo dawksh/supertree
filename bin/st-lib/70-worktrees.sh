@@ -2,7 +2,7 @@
 # supertree worktrees module
 
 cmd_new() {
-  local branch="" base="" bare=0 repo_arg=""
+  local branch="" base="" bare=0 repo_arg="" sess
   while [ $# -gt 0 ]; do
     case $1 in
       --from) base=$2; shift 2;;
@@ -13,8 +13,24 @@ cmd_new() {
     esac
   done
   [ -n "$branch" ] || die "usage: st new <branch> [--from <base>] [--bare]"
+  create_tree "$branch" "$base" "$repo_arg" "$bare"
+  if [ "$bare" = 0 ]; then
+    bootstrap "$created_main" "$created_dir" "$created_repo" "$branch" "$created_idx"
+    sess=$(tree_session "$created_repo" "$branch")
+    [ -n "$sess" ] || die "cannot find a session name for $branch"
+    build_session "$sess" "$created_dir"
+    attach "$sess"
+  else
+    info "bare: skipped deps, env and agent"
+    printf '%s\n' "$created_dir"
+  fi
+}
 
-  local main repo slug dir sess idx existing stale
+# Resolves and creates (or reuses) the branch's worktree without bootstrapping
+# or opening it. Results are in created_main, created_repo, created_dir, created_idx.
+create_tree() { # branch base repo bare
+  local branch=$1 base=$2 repo_arg=$3 bare=$4
+  local main repo slug dir idx existing stale
   main=$(require_repo "${repo_arg:-.}")
   repo=$(repo_key "$main")
   slug=$(branch_key "$branch")
@@ -60,16 +76,30 @@ cmd_new() {
     cp "$ST_STATE/idx/$(basename "$main")/$(slugify "$branch")" "$ST_STATE/idx/$repo/$slug"
   fi
   idx=$(tree_index "$repo" "$slug" "$(basename "$main")")
-  if [ "$bare" = 0 ]; then
-    bootstrap "$main" "$dir" "$repo" "$branch" "$idx"
-    sess=$(tree_session "$repo" "$branch")
-    [ -n "$sess" ] || die "cannot find a session name for $branch"
-    build_session "$sess" "$dir"
-    attach "$sess"
-  else
-    info "bare: skipped deps, env and agent"
-    printf '%s\n' "$dir"
-  fi
+  created_main=$main created_repo=$repo created_dir=$dir created_idx=$idx
+}
+
+# For the native client: create and bootstrap without tmux or prompts. Stdout
+# carries only the worktree path, printed once it exists; a non-zero exit with
+# a path means setup failed and the worktree was kept.
+cmd_create() {
+  local branch="" base="" repo_arg=""
+  exec 3>&1 1>&2 </dev/null
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --from) base=$2; shift 2;;
+      --repo) repo_arg=$2; shift 2;;
+      -*) die "unknown flag: $1";;
+      *) branch=$1; shift;;
+    esac
+  done
+  [ -n "$branch" ] || die "usage: st _create <branch> [--from <base>] [--repo <path>]"
+  create_tree "$branch" "$base" "$repo_arg" 0
+  printf '%s\n' "$created_dir" >&3
+  # Setup and hooks must not inherit the path channel; a background job that
+  # kept it open would make the caller wait forever.
+  exec 3>&-
+  bootstrap "$created_main" "$created_dir" "$created_repo" "$branch" "$created_idx"
 }
 
 cmd_trust() {
@@ -179,11 +209,16 @@ cmd_status() {
 }
 
 cmd_rm() {
-  local branch="" force=0 yes=0 repo_arg=""
+  local branch="" force=0 yes=0 repo_arg="" check=0 native=0
   while [ $# -gt 0 ]; do
     case $1 in
       --force|-f) force=1; shift;;
       --yes|-y) yes=1; shift;;
+      # --check runs the guards and stops before anything is removed.
+      --check) check=1; shift;;
+      # --native (used by st native) refuses instead of closing a tmux session,
+      # because its confirmation only listed native programs.
+      --native) native=1; shift;;
       --repo) repo_arg=$2; shift 2;;
       *) branch=$1; shift;;
     esac
@@ -205,6 +240,9 @@ cmd_rm() {
      tmux has-session -t "=$old_sess" 2>/dev/null; then
     die "an older session for $branch is still open; close it before removing the tree"
   fi
+  if [ "$native" = 1 ] && [ -n "$sess" ] && tmux has-session -t "=$sess" 2>/dev/null; then
+    die "$branch has an open tmux session; close it with 'st down $branch' first"
+  fi
 
   ! git_op_in_progress "$dir" || die "$branch is mid rebase or bisect; finish or abort it first"
   label="$(basename "$main")/$branch"
@@ -220,6 +258,8 @@ cmd_rm() {
     # Exit 3 tells the picker this refusal can be overridden with force.
     ui_fail "refusing to remove $branch — commit/push, or pass --force" "st rm $branch --force" 3
   fi
+  [ "$check" = 0 ] || return 0
+  native_guard "$dir"
 
   fate=keep
   if branch_merged "$main" "$branch"; then fate=delete; fi
@@ -244,10 +284,10 @@ cmd_rm() {
   current=$(branch_worktree "$main" "$branch" || true)
   [ "$current" = "$dir" ] || die "worktree for $branch changed; refusing to remove $dir"
 
-  [ -z "${TMUX:-}" ] || current_sess=$(current_session)
+  [ "$native" = 1 ] || [ -z "${TMUX:-}" ] || current_sess=$(current_session)
   if [ "$force" = 1 ]; then git -C "$main" worktree remove --force "$dir"
   else git -C "$main" worktree remove "$dir"; fi
-  if [ -n "$sess" ]; then
+  if [ -n "$sess" ] && [ "$native" = 0 ]; then
     evacuate_clients "$sess"
     # Killing our own session kills this process, so close it only after cleanup.
     if [ "$sess" != "$current_sess" ]; then tmux kill-session -t "=$sess" 2>/dev/null || true; fi
@@ -255,7 +295,20 @@ cmd_rm() {
   git -C "$main" branch -d "$branch" >/dev/null 2>&1 || ui_warn branch "$branch kept (not merged)"
   clear_tree_state "$repo" "$slug" "$sess"
   ui_ok removed "$(basename "$main")/$branch"
-  if [ -n "$sess" ] && [ "$sess" = "$current_sess" ]; then tmux kill-session -t "=$sess" 2>/dev/null || true; fi
+  if [ -n "$sess" ] && [ "$native" = 0 ] && [ "$sess" = "$current_sess" ]; then tmux kill-session -t "=$sess" 2>/dev/null || true; fi
+}
+
+# Programs started by `st native` live outside tmux; removing their checkout
+# would strand them in a deleted directory. Older st-next builds lack the guard.
+native_guard() { # dir
+  local binary=$st_bin_dir/st-next out
+  [ "$ST_VERSION" = dev ] || binary=$st_lib_dir/st-next
+  [ -x "$binary" ] || return 0
+  out=$(ST_STATE=$ST_STATE "$binary" native guard --directory "$1" 2>&1) && return 0
+  case $out in
+    *'native guard: '*) die "${out#*native guard: }";;
+  esac
+  return 0
 }
 
 # Removing a worktree drops its rebase state and reflog, losing rebased commits.
@@ -450,6 +503,7 @@ cmd_remove() {
 }
 
 
+st_register_command '_create' cmd_create ''
 st_register_command 'new' cmd_new 'create a worktree and open its session' 'new <branch> [--from <base>] [--bare]'
 st_register_command 'trust' cmd_trust 'trust a reviewed .supertree config (--show: what changed)' 'trust [--show]'
 st_register_command 'ls' cmd_ls 'every tree grouped by repo, waiting ones first'

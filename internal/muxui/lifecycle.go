@@ -1,0 +1,813 @@
+package muxui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/dawksh/supertree/internal/command"
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/nativeconfig"
+	"github.com/dawksh/supertree/internal/rpc"
+	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/uitheme"
+	"github.com/dawksh/supertree/internal/workspace"
+)
+
+// ErrSetupFailed means the worktree exists but its setup or hooks failed.
+var ErrSetupFailed = errors.New("setup failed")
+
+// CreateWorktree runs the shell's creation and bootstrap so trust, hooks and
+// guards stay in one implementation. The shell prints only the path on stdout;
+// a path with a failed exit means the worktree was kept after setup failed.
+func CreateWorktree(ctx context.Context, directory, branch, from, repository string, stderr io.Writer) (string, error) {
+	entry, err := entrypoint()
+	if err != nil {
+		return "", err
+	}
+	args := []string{"_create", branch}
+	if from != "" {
+		args = append(args, "--from", from)
+	}
+	if repository != "" {
+		args = append(args, "--repo", repository)
+	}
+	// The path goes to a file rather than a pipe, so the shell can finish even
+	// if this client exits first.
+	stdout, err := os.CreateTemp("", "st-create-*.path")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(stdout.Name())
+	defer stdout.Close()
+	cmd := shellCommand(ctx, entry, args, directory, stdout, stderr)
+	runErr := cmd.Run()
+	if errors.Is(runErr, exec.ErrWaitDelay) {
+		runErr = nil
+	}
+	data, err := os.ReadFile(stdout.Name())
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSuffix(string(data), "\n")
+	if path == "" {
+		return "", &command.Error{Code: "create_failed", Message: "no worktree was created"}
+	}
+	if !filepath.IsAbs(path) || strings.Contains(path, "\n") {
+		return "", &command.Error{Code: "create_failed", Message: "worktree creation returned an invalid path"}
+	}
+	if runErr != nil {
+		return path, ErrSetupFailed
+	}
+	return path, nil
+}
+
+// RemoveWorktree runs the shell's `st rm --native`, which owns the dirty,
+// unpushed, rebase, main-checkout and native-program guards, and refuses while
+// the tree has an open tmux session instead of closing it. check only runs the
+// guards.
+func RemoveWorktree(ctx context.Context, w workspace.Workspace, force, check bool, stderr io.Writer) error {
+	entry, err := entrypoint()
+	if err != nil {
+		return err
+	}
+	args := []string{"rm", w.Branch, "--repo", w.RepositoryPath, "--yes", "--native"}
+	if force {
+		args = append(args, "--force")
+	}
+	if check {
+		args = append(args, "--check")
+	}
+	cmd := shellCommand(ctx, entry, args, w.RepositoryPath, stderr, stderr)
+	if err := cmd.Run(); !errors.Is(err, exec.ErrWaitDelay) {
+		return err
+	}
+	return nil
+}
+
+// Hooks may leave background jobs (dev servers, watchers) holding our output
+// pipes. Stop waiting for their output shortly after the shell itself exits.
+const shellWaitDelay = 2 * time.Second
+
+// shellCommand runs st in its own process group, so closing the outer terminal
+// does not hang up a creation or removal that is already under way.
+func shellCommand(ctx context.Context, entry string, args []string, dir string, stdout, stderr io.Writer) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, entry, args...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, stdout, stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = shellWaitDelay
+	return cmd
+}
+
+func entrypoint() (string, error) {
+	entry := os.Getenv("ST_ENTRYPOINT")
+	if !filepath.IsAbs(entry) {
+		return "", &command.Error{Code: "invalid_arguments", Message: "native worktree creation and removal must run through st"}
+	}
+	return entry, nil
+}
+
+// EnsureBuffer starts a worktree's tabs the first time it is opened. Recipes
+// resolve only when no buffer is saved, so a missing program cannot block
+// reattaching to running ones. buffer.inspect returns an unsaved workspace as
+// an empty revision-0 placeholder.
+func EnsureBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, names []string) error {
+	raw, _ := json.Marshal(core.InspectArgs{WorkspaceID: target.ID})
+	out, err := rpc.Call(ctx, socket, "buffer.inspect", raw, meta)
+	if err != nil {
+		return err
+	}
+	var saved core.Buffers
+	if err = json.Unmarshal(out, &saved); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(saved.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == target.ID && b.Revision > 0 }) {
+		return nil
+	}
+	// A program that is not installed must not block the others: open what can
+	// start and report the rest, like a tab that fails to launch.
+	open := core.BufferOpen{WorkspaceID: target.ID}
+	skipped := []string{}
+	for _, name := range names {
+		definition, err := config.Resolve(name, target.ID, target.Path)
+		if err != nil {
+			skipped = append(skipped, name+": "+err.Error())
+			continue
+		}
+		open.Tabs = append(open.Tabs, core.OpenTab{Name: name, Definition: definition})
+	}
+	if len(open.Tabs) == 0 {
+		return fmt.Errorf("no configured program can start: %s", strings.Join(skipped, "; "))
+	}
+	raw, _ = json.Marshal(open)
+	_, err = rpc.Call(ctx, socket, "buffer.open", raw, meta)
+	if len(skipped) == 0 || (err != nil && !IsPartialOpen(err)) {
+		return err
+	}
+	message := "not started: " + strings.Join(skipped, "; ")
+	if err != nil {
+		message = err.Error() + "; " + strings.Join(skipped, "; ")
+	}
+	return &command.Error{Code: core.PartialOpen, Message: message + "; start them with Option-v"}
+}
+
+// IsPartialOpen reports a first open that saved only the tabs that started.
+func IsPartialOpen(err error) bool {
+	var coded *command.Error
+	return errors.As(err, &coded) && coded.Code == core.PartialOpen
+}
+
+// inspectAt refreshes discovery from a directory and returns its worktree.
+func inspectAt(ctx context.Context, socket, path string) (workspace.Workspace, error) {
+	raw, err := rpc.Call(ctx, socket, "workspace.inspect", json.RawMessage(`{}`), rpc.Meta{Directory: path})
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	var snapshot workspace.Snapshot
+	if err = json.Unmarshal(raw, &snapshot); err != nil {
+		return workspace.Workspace{}, err
+	}
+	path = workspace.CanonicalPath(path)
+	for _, w := range snapshot.Workspaces {
+		if w.Path == path && w.State != "missing" {
+			return w, nil
+		}
+	}
+	return workspace.Workspace{}, fmt.Errorf("new worktree was not discovered at %s", path)
+}
+
+// lastLine keeps hidden setup output out of the raw-mode screen while still
+// explaining a failure.
+func lastLine(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	line := strings.TrimSpace(lines[len(lines)-1])
+	if len(line) > 160 {
+		line = line[:160]
+	}
+	return line
+}
+
+// shellLog holds setup or removal output in a file the shell writes directly:
+// unlike a pipe, it stays writable if the client detaches mid-command.
+type shellLog struct{ file *os.File }
+
+func newShellLog() (*shellLog, error) {
+	f, err := os.CreateTemp("", "st-native-*.log")
+	if err != nil {
+		return nil, err
+	}
+	return &shellLog{file: f}, nil
+}
+func (l *shellLog) last() string {
+	data, _ := os.ReadFile(l.file.Name())
+	return lastLine(string(data))
+}
+
+// fail describes a failure and keeps the full log for the user to read.
+func (l *shellLog) fail(prefix string) string {
+	l.file.Close()
+	if line := l.last(); line != "" {
+		return prefix + ": " + line + " (full output: " + l.file.Name() + ")"
+	}
+	return prefix + " (full output: " + l.file.Name() + ")"
+}
+func (l *shellLog) discard() {
+	l.file.Close()
+	os.Remove(l.file.Name())
+}
+
+// background runs a long control task off the input loop. then runs on the
+// input loop after the reply, with the task's error.
+func (u *workspaceUI) background(message string, task func() (core.NativeSession, error), then func(error)) {
+	if u.pending {
+		u.message = "Wait for the pending operation"
+		return
+	}
+	select {
+	case u.requests <- func() workspaceReply {
+		d, err := task()
+		return workspaceReply{data: d, err: err, mutation: true, then: then, quiet: true}
+	}:
+		u.pending = true
+		u.message = message
+	default:
+		u.message = "Control request pending; try again"
+	}
+}
+
+// shellTask runs creation or removal: the shell command is not killed if the
+// client detaches or its terminal closes, and detach asks for confirmation.
+func (u *workspaceUI) shellTask(message string, task func() (core.NativeSession, error), then func(error)) {
+	u.background(message, task, then)
+	if u.pending {
+		u.longTask, u.detachAnyway = strings.TrimSuffix(message, "…"), false
+	}
+}
+
+func (u *workspaceUI) reloadConfig() {
+	config, err := nativeconfig.Load(u.configPath)
+	if err == nil {
+		var keys *keymap
+		if keys, err = buildKeymap(config); err == nil {
+			theme := uitheme.Named(config.ThemeName())
+			u.config, u.keys, u.theme = config, keys, &theme
+			if config.Sidebar.Visible != nil {
+				u.sidebarVisible = *config.Sidebar.Visible
+				u.sidebarFocused = u.sidebarFocused && u.sidebarVisible
+			}
+			u.message = "Config reloaded; recipe changes apply to future starts"
+			u.reconcile()
+			return
+		}
+	}
+	u.message = "Config not applied (last good kept): " + err.Error()
+}
+
+// recipeFor maps a terminal to the config program that started it. Core records
+// this for opens and fresh splits; older buffers fall back to their open tabs.
+func (u *workspaceUI) recipeFor(terminalID string) string {
+	if name := u.data.Recipes[terminalID]; name != "" {
+		if _, ok := u.config.Programs[name]; ok {
+			return name
+		}
+		return ""
+	}
+	b := u.saved()
+	if b == nil {
+		return ""
+	}
+	for _, tab := range b.Buffer.Tabs {
+		if !strings.HasPrefix(tab.ID, "tab_open_") {
+			continue
+		}
+		pane := "pane_open_" + strings.TrimPrefix(tab.ID, "tab_open_")
+		for _, n := range tab.Nodes {
+			if n.ID == pane && n.TerminalID == terminalID {
+				if _, ok := u.config.Programs[tab.Name]; ok {
+					return tab.Name
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func (u *workspaceUI) restartMenu() {
+	terminalID := ""
+	for _, n := range u.currentTab().Nodes {
+		if n.ID == u.focus && n.Kind == "pane" {
+			terminalID = n.TerminalID
+		}
+	}
+	// A borrowed pane is restarted in its owning worktree, not the one showing it.
+	generation, state, owner := int64(0), "", ""
+	for _, i := range u.data.Host.Terminals {
+		if i.TerminalID == terminalID {
+			generation, state, owner = i.Generation, i.State, i.WorkspaceID
+		}
+	}
+	if terminalID == "" || generation < 1 {
+		u.message = "Focus a pane whose program has stopped"
+		return
+	}
+	if state == "running" || state == "starting" {
+		u.message = "Program is still running; stop it before restarting"
+		return
+	}
+	w, ok := u.workspaces[owner]
+	restart := func(resume, recipe bool, name string) func() {
+		return func() {
+			args := core.TerminalActionArgs{WorkspaceID: owner, RequestID: requestID()}
+			args.Target.TerminalID, args.Target.Generation = terminalID, generation
+			if recipe {
+				resolve := u.config.Resolve
+				if resume {
+					resolve = u.config.ResolveResume
+				}
+				if !ok {
+					u.message = "Workspace directory unavailable"
+					return
+				}
+				definition, err := resolve(name, owner, w.Path)
+				if err != nil {
+					u.message = err.Error()
+					return
+				}
+				args.Definition = &definition
+			}
+			raw, _ := json.Marshal(args)
+			socket, ctx := u.socket, u.ctx
+			u.background("Restarting…", func() (core.NativeSession, error) {
+				if _, err := rpc.Call(ctx, socket, "terminal.restart", raw, rpc.Meta{}); err != nil {
+					return core.NativeSession{}, err
+				}
+				return readNativeSession(ctx, socket)
+			}, func(err error) {
+				if err == nil {
+					u.message = "Restarted as generation " + fmt.Sprint(generation+1)
+				}
+			})
+		}
+	}
+	items := []menuItem{}
+	if name := u.recipeFor(terminalID); name != "" {
+		if len(u.config.Programs[name].ResumeArgv) > 0 {
+			items = append(items, menuItem{label: "Restart " + name + " using its resume command", run: restart(true, true, name)})
+		}
+		items = append(items, menuItem{label: "Restart " + name + " fresh (current recipe)", run: restart(false, true, name)})
+	}
+	items = append(items, menuItem{label: "Restart the previous command unchanged", run: restart(false, false, "")})
+	u.menu = &picker{title: "Restart stopped program (" + state + ") | Enter | Esc", items: items}
+}
+
+type createAnswers struct {
+	repo, repoLabel, branch, base string
+	tabs                          []string
+	tabsSet                       bool
+}
+
+func (u *workspaceUI) startCreate() {
+	if u.readOnly || u.view == nil {
+		u.message = "Writable view required"
+		return
+	}
+	if u.create == nil {
+		u.create = &createAnswers{}
+	}
+	if !u.create.tabsSet {
+		u.create.tabs, u.create.tabsSet = u.config.TabOrder(), true
+	}
+	u.createRoot()
+}
+
+func (u *workspaceUI) createRoot() {
+	type repo struct{ path, label string }
+	repos := []repo{}
+	for _, w := range u.workspaces {
+		if w.RepositoryPath != "" && w.State != "missing" && !slices.ContainsFunc(repos, func(r repo) bool { return r.path == w.RepositoryPath }) {
+			repos = append(repos, repo{w.RepositoryPath, filepath.Base(w.RepositoryPath)})
+		}
+	}
+	slices.SortFunc(repos, func(a, b repo) int { return strings.Compare(a.path, b.path) })
+	current := u.workspaces[u.workspace].RepositoryPath
+	if u.create.repo != "" {
+		current = u.create.repo
+	}
+	items := []menuItem{}
+	selected := 0
+	for i, r := range repos {
+		r := r
+		if r.path == current {
+			selected = i
+		}
+		items = append(items, menuItem{label: r.label + "  " + r.path, search: r.path, run: func() {
+			u.create.repo, u.create.repoLabel = r.path, r.label
+			u.createBranch()
+		}})
+	}
+	u.menu = &picker{title: "New worktree 1/5: repository | Enter | Esc/Ctrl-G cancel", items: items, selected: selected}
+}
+
+func (u *workspaceUI) createBranch() {
+	p := &picker{title: "New worktree 2/5: branch name in " + u.create.repoLabel + " | type, Enter | Esc back", query: u.create.branch, back: u.createRoot}
+	p.free = func(text string) {
+		text = strings.TrimSpace(text)
+		if text == "" || strings.ContainsAny(text, " \t") || strings.HasPrefix(text, "-") {
+			u.message = "Branch names cannot be empty, contain spaces or start with -"
+			u.createBranch()
+			return
+		}
+		u.create.branch = text
+		u.createBase()
+	}
+	u.menu = p
+}
+
+func (u *workspaceUI) createBase() {
+	items := []menuItem{{label: "Repository default base", run: func() { u.create.base = ""; u.createTabs() }}}
+	seen := map[string]bool{}
+	for _, w := range u.workspaces {
+		if w.RepositoryPath == u.create.repo && w.Branch != "" && !seen[w.Branch] {
+			seen[w.Branch] = true
+			branch := w.Branch
+			items = append(items, menuItem{label: branch, run: func() { u.create.base = branch; u.createTabs() }})
+		}
+	}
+	slices.SortStableFunc(items[1:], func(a, b menuItem) int { return strings.Compare(a.label, b.label) })
+	p := &picker{title: "New worktree 3/5: base for " + u.create.branch + " | type a ref and Enter, or arrows to pick | Esc back", items: items, back: u.createBranch}
+	// Coming back keeps the earlier answer: select its row, or refill typed text.
+	if index := slices.IndexFunc(items, func(i menuItem) bool { return i.label == u.create.base }); u.create.base != "" && index > 0 {
+		p.selected = index
+	} else if u.create.base != "" {
+		p.query = u.create.base
+	}
+	p.free = func(text string) { u.create.base = strings.TrimSpace(text); u.createTabs() }
+	u.menu = p
+}
+
+func (u *workspaceUI) createTabs() { u.createTabsAt(-1) }
+
+// createTabsAt redraws the tab step with the cursor on row selected (-1 means
+// "Continue"), so toggling a tab keeps the cursor where it was.
+func (u *workspaceUI) createTabsAt(selected int) {
+	items := []menuItem{}
+	for row, name := range u.config.TabOrder() {
+		row, name := row, name
+		mark := "[ ]"
+		if slices.Contains(u.create.tabs, name) {
+			mark = "[x]"
+		}
+		items = append(items, menuItem{label: mark + " " + name, run: func() {
+			if slices.Contains(u.create.tabs, name) {
+				u.create.tabs = slices.DeleteFunc(u.create.tabs, func(t string) bool { return t == name })
+			} else {
+				u.create.tabs = append(u.create.tabs, name)
+				order := u.config.TabOrder()
+				slices.SortFunc(u.create.tabs, func(a, b string) int { return slices.Index(order, a) - slices.Index(order, b) })
+			}
+			u.createTabsAt(row)
+		}})
+	}
+	items = append(items, menuItem{label: "Continue to review", run: func() {
+		if len(u.create.tabs) == 0 {
+			u.message = "Choose at least one starting tab"
+			u.createTabs()
+			return
+		}
+		u.createReview()
+	}})
+	if selected < 0 || selected >= len(items) {
+		selected = len(items) - 1
+	}
+	u.menu = &picker{title: "New worktree 4/5: starting tabs | Enter toggles | Esc back", items: items, selected: selected, back: u.createBase}
+}
+
+func (u *workspaceUI) createReview() {
+	base := u.create.base
+	if base == "" {
+		base = "repository default"
+	}
+	title := fmt.Sprintf("New worktree 5/5: %s / %s from %s with %s | Esc back", u.create.repoLabel, u.create.branch, base, strings.Join(u.create.tabs, ", "))
+	u.menu = &picker{title: title, back: u.createTabs, items: []menuItem{
+		{label: "Create worktree, run setup and open it", run: u.runCreate},
+		{label: "Cancel (nothing is created)", run: func() { u.create = nil }},
+	}}
+}
+
+func (u *workspaceUI) runCreate() {
+	answers := *u.create
+	ctx, socket, config := u.ctx, u.socket, u.config
+	log, err := newShellLog()
+	if err != nil {
+		u.message = "Cannot record setup output: " + err.Error()
+		return
+	}
+	var created workspace.Workspace
+	var path, partial string
+	open := func() (core.NativeSession, error) {
+		w, err := inspectAt(ctx, socket, path)
+		if err != nil {
+			return core.NativeSession{}, err
+		}
+		created = w
+		if err = EnsureBuffer(ctx, socket, rpc.Meta{Directory: path}, w, config, answers.tabs); IsPartialOpen(err) {
+			partial = err.Error()
+		} else if err != nil {
+			return core.NativeSession{}, err
+		}
+		return readNativeSession(ctx, socket)
+	}
+	var opened func(error)
+	opened = func(err error) {
+		if err != nil {
+			// The worktree exists; offer to open it again, never to re-create it.
+			u.message = ""
+			u.menu = &picker{title: "Created " + path + " but could not open it: " + err.Error(), items: []menuItem{
+				{label: "Try opening it again", run: func() { u.background("Opening…", open, opened) }},
+				{label: "Leave it closed (run st native there later)", run: func() {}},
+			}}
+			return
+		}
+		u.workspaces[created.ID] = created
+		u.selectBuffer(created.ID)
+		u.message = "Opened " + created.Label
+		if partial != "" {
+			u.message = partial
+		}
+	}
+	u.shellTask("Creating "+answers.branch+" and running setup…", func() (core.NativeSession, error) {
+		var err error
+		path, err = CreateWorktree(context.WithoutCancel(ctx), answers.repo, answers.branch, answers.base, answers.repo, log.file)
+		if err != nil {
+			return core.NativeSession{}, err
+		}
+		// A successful reply replaces the client's session data.
+		return readNativeSession(ctx, socket)
+	}, func(err error) {
+		switch {
+		case errors.Is(err, ErrSetupFailed):
+			u.create = nil
+			u.message = ""
+			u.menu = &picker{title: log.fail("Setup failed") + " | worktree kept at " + path, items: []menuItem{
+				{label: "Open it anyway", run: func() { u.background("Opening…", open, opened) }},
+				{label: "Leave it closed (run st native there later)", run: func() {}},
+			}}
+		case err != nil && path == "":
+			// Nothing was created, so the answers stay for another attempt.
+			u.message = log.fail("Not created")
+		default:
+			log.discard()
+			u.create = nil
+			u.background("Opening "+answers.branch+"…", open, opened)
+		}
+	})
+}
+
+func (u *workspaceUI) startRemove() {
+	w, ok := u.workspaces[u.workspace]
+	saved := u.saved()
+	switch {
+	case u.readOnly || u.view == nil:
+		u.message = "Writable view required"
+		return
+	case saved == nil:
+		u.message = "Buffer is not saved"
+		return
+	case ok && w.State == "missing":
+		u.forgetLayout(w, saved.Revision)
+		return
+	case !ok || w.Branch == "" || w.Detached:
+		u.message = "Only a branch worktree can be removed here"
+		return
+	case w.Path == w.RepositoryPath || w.Kind == "main":
+		u.message = "The main checkout cannot be removed"
+		return
+	}
+	if loanInvolves(u.data, w.ID) {
+		u.message = "Return borrowed or lent terminals (M-u) before removing this worktree"
+		return
+	}
+	var confirmed []terminal.Target
+	ctx, socket := u.ctx, u.socket
+	check, err := newShellLog()
+	if err != nil {
+		u.message = "Cannot record removal output: " + err.Error()
+		return
+	}
+	u.background("Checking "+w.Branch+" for unsaved work…", func() (core.NativeSession, error) {
+		checkErr := RemoveWorktree(ctx, w, false, true, check.file)
+		var exit *exec.ExitError
+		if checkErr != nil && (!errors.As(checkErr, &exit) || exit.ExitCode() != 3) {
+			return core.NativeSession{}, checkErr
+		}
+		var err error
+		confirmed, err = activeTargets(ctx, socket, w.ID)
+		if err != nil {
+			return core.NativeSession{}, err
+		}
+		session, err := readNativeSession(ctx, socket)
+		if err == nil {
+			err = checkErr
+		}
+		return session, err
+	}, func(err error) {
+		dirty := false
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 3 {
+			dirty = true
+		} else if err != nil {
+			u.message = check.fail("Cannot remove")
+			return
+		}
+		reason := check.last()
+		check.discard()
+		programs := "no running programs"
+		running := []string{}
+		for _, target := range confirmed {
+			label := u.programLabel(target.TerminalID)
+			if label == "" {
+				label = target.TerminalID
+			}
+			running = append(running, label)
+		}
+		if len(running) > 0 {
+			programs = "stops " + strings.Join(running, ", ")
+		}
+		remove := func(force bool) func() {
+			return func() {
+				log, err := newShellLog()
+				if err != nil {
+					u.message = "Cannot record removal output: " + err.Error()
+					return
+				}
+				u.shellTask("Removing "+w.Branch+"…", func() (core.NativeSession, error) {
+					return removeNative(ctx, socket, w, force, log.file, confirmed)
+				}, func(err error) {
+					if err != nil {
+						u.message = log.fail("Not removed")
+						return
+					}
+					log.discard()
+					u.message = "Removed " + w.Label
+					if entries := u.bufferEntries(); len(entries) > 0 {
+						u.selectBuffer(entries[0].ID)
+					}
+				})
+			}
+		}
+		title := "Remove " + w.Label + "? " + programs + "; deletes the checkout; merged branch is deleted"
+		items := []menuItem{{label: "Cancel", run: func() {}}}
+		if !dirty {
+			items = append(items, menuItem{label: "Confirm removal", run: remove(false)})
+		} else {
+			title = w.Label + " has uncommitted or unpushed work (" + reason + ")"
+			items = append(items, menuItem{label: "Force remove, losing that work... (type the branch name)", run: func() {
+				p := &picker{title: "Type " + w.Branch + " to force-remove; unsaved work is lost | Esc cancels"}
+				p.free = func(text string) {
+					if text != w.Branch {
+						u.message = "Name did not match; nothing was removed"
+						return
+					}
+					remove(true)()
+				}
+				u.menu = p
+			}})
+		}
+		u.menu = &picker{title: title, items: items}
+	})
+}
+
+func loanInvolves(data core.NativeSession, workspaceID string) bool {
+	for _, b := range data.Buffers.Buffers {
+		for _, loan := range b.Buffer.Loans {
+			if loan.Source.WorkspaceID == workspaceID || loan.Destination.WorkspaceID == workspaceID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// forgetLayout clears the saved layout of a worktree that no longer exists,
+// for example after a removal outside native mode or an interrupted one.
+func (u *workspaceUI) forgetLayout(w workspace.Workspace, revision int64) {
+	ctx, socket := u.ctx, u.socket
+	u.menu = &picker{title: w.Label + " no longer exists. Forget its saved layout?", items: []menuItem{
+		{label: "Cancel", run: func() {}},
+		{label: "Forget the layout (stopped programs are released)", run: func() {
+			u.background("Forgetting "+w.Label+"…", func() (core.NativeSession, error) {
+				raw, _ := json.Marshal(core.BufferClose{WorkspaceID: w.ID, ExpectedRevision: revision})
+				if _, err := rpc.Call(ctx, socket, "buffer.close", raw, rpc.Meta{Directory: w.RepositoryPath}); err != nil {
+					return core.NativeSession{}, err
+				}
+				return readNativeSession(ctx, socket)
+			}, func(err error) {
+				if err == nil {
+					u.message = "Forgot " + w.Label
+					if entries := u.bufferEntries(); len(entries) > 0 {
+						u.selectBuffer(entries[0].ID)
+					}
+				}
+			})
+		}},
+	}}
+}
+
+// removeNative settles programs before Git work. It re-runs the guards and
+// re-reads programs immediately before stopping anything, so work written while
+// the confirmation was open cannot cost a conversation; then it stops, waits,
+// runs the guarded shell removal, and forgets the buffer at its current revision.
+func removeNative(ctx context.Context, socket string, w workspace.Workspace, force bool, output *os.File, confirmed []terminal.Target) (core.NativeSession, error) {
+	if err := RemoveWorktree(ctx, w, force, true, output); err != nil {
+		fmt.Fprintln(output, "removal guards refused before any program was stopped")
+		return core.NativeSession{}, err
+	}
+	session, err := readNativeSession(ctx, socket)
+	if err != nil {
+		return session, err
+	}
+	if loanInvolves(session, w.ID) {
+		fmt.Fprintln(output, "a terminal was borrowed or lent meanwhile; return it first")
+		return session, errors.New("loan active")
+	}
+	current, err := activeTargets(ctx, socket, w.ID)
+	if err != nil {
+		return session, err
+	}
+	if !slices.Equal(current, confirmed) {
+		fmt.Fprintln(output, "running programs changed; reopen removal to confirm the current programs")
+		return session, errors.New("running programs changed; nothing was stopped")
+	}
+	for _, target := range confirmed {
+		raw, _ := json.Marshal(core.TerminalActionArgs{WorkspaceID: w.ID, RequestID: requestID(), Target: target})
+		if _, err := rpc.Call(ctx, socket, "terminal.stop", raw, rpc.Meta{}); err != nil {
+			fmt.Fprintf(output, "could not stop a program: %v\n", err)
+			return core.NativeSession{}, err
+		}
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		session, err = readNativeSession(ctx, socket)
+		if err != nil {
+			return session, err
+		}
+		remaining, err := activeTargets(ctx, socket, w.ID)
+		if err != nil {
+			return session, err
+		}
+		if slices.ContainsFunc(remaining, func(t terminal.Target) bool { return !slices.Contains(confirmed, t) }) {
+			return session, errors.New("a new program started; nothing was removed, confirm removal again")
+		}
+		if len(remaining) == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			fmt.Fprintln(output, "a program did not exit; force stop it (M-o) and try again")
+			return session, errors.New("program still running")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if err := RemoveWorktree(context.WithoutCancel(ctx), w, force, false, output); err != nil {
+		return core.NativeSession{}, err
+	}
+	revision := int64(0)
+	for _, b := range session.Buffers.Buffers {
+		if b.Buffer.WorkspaceID == w.ID {
+			revision = b.Revision
+		}
+	}
+	raw, _ := json.Marshal(core.BufferClose{WorkspaceID: w.ID, ExpectedRevision: revision})
+	if _, err := rpc.Call(ctx, socket, "buffer.close", raw, rpc.Meta{Directory: w.RepositoryPath}); err != nil {
+		fmt.Fprintf(output, "worktree removed; its layout was kept (remove it again to forget it): %v\n", err)
+		return core.NativeSession{}, err
+	}
+	return readNativeSession(ctx, socket)
+}
+
+func activeTargets(ctx context.Context, socket, workspaceID string) ([]terminal.Target, error) {
+	raw, err := rpc.Call(ctx, socket, "terminal.active", json.RawMessage(`{}`), rpc.Meta{})
+	if err != nil {
+		return nil, err
+	}
+	var active core.ActiveTerminals
+	if err := json.Unmarshal(raw, &active); err != nil {
+		return nil, err
+	}
+	targets := []terminal.Target{}
+	for _, info := range active.Terminals {
+		if info.WorkspaceID == workspaceID {
+			targets = append(targets, terminal.Target{TerminalID: info.TerminalID, Generation: info.Generation})
+		}
+	}
+	slices.SortFunc(targets, func(a, b terminal.Target) int { return strings.Compare(a.TerminalID, b.TerminalID) })
+	return targets, nil
+}

@@ -2,6 +2,7 @@ package muxui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,6 +21,9 @@ type clientAction struct {
 	Title   string
 	Keys    []string
 	Mutates bool
+	// Interactive actions collect typed answers (names, confirmations). A future
+	// macro recorder must not replay them or store their answers.
+	Interactive bool
 }
 type keymap struct {
 	actions []clientAction
@@ -33,7 +37,9 @@ func actionCatalog() []clientAction {
 		{ID: "buffer.next", Title: "Next buffer", Keys: []string{"alt+j"}},
 		{ID: "buffer.previous", Title: "Previous buffer", Keys: []string{"alt+k"}},
 		{ID: "buffer.last", Title: "Return to last buffer", Keys: []string{"alt+tab"}},
-		{ID: "buffer.new", Title: "New worktree / setup"},
+		{ID: "buffer.new", Title: "New worktree / setup", Keys: []string{"alt+r"}, Mutates: true, Interactive: true},
+		{ID: "buffer.remove", Title: "Remove this worktree (guarded)", Mutates: true, Interactive: true},
+		{ID: "config.reload", Title: "Reload config (keeps last good on error)"},
 		{ID: "sidebar.toggle", Title: "Toggle sidebar", Keys: []string{"alt+B"}},
 		{ID: "sidebar.focus", Title: "Focus sidebar", Keys: []string{"alt+s"}},
 		{ID: "tab.next", Title: "Next tab", Keys: []string{"alt+n"}},
@@ -48,7 +54,8 @@ func actionCatalog() []clientAction {
 		{ID: "pane.move-up", Title: "Move pane above", Keys: []string{"alt+K"}, Mutates: true},
 		{ID: "pane.move-down", Title: "Move pane below", Keys: []string{"alt+J"}, Mutates: true},
 		{ID: "pane.zoom", Title: "Toggle pane zoom", Keys: []string{"alt+z"}},
-		{ID: "pane.resize", Title: "Resize split", Keys: []string{"alt+r"}, Mutates: true},
+		{ID: "pane.resize", Title: "Resize split", Keys: []string{"alt+R"}, Mutates: true},
+		{ID: "pane.restart", Title: "Restart stopped program (resume or fresh)", Mutates: true},
 		{ID: "pane.actions", Title: "Pane actions", Keys: []string{"alt+o"}},
 		{ID: "pane.restore", Title: "Restore hidden terminal", Mutates: true},
 		{ID: "tab.move-left", Title: "Move tab left", Mutates: true},
@@ -89,7 +96,7 @@ func parseBinding(text string) (uv.Key, error) {
 	named := map[string]rune{"space": ' ', "tab": uv.KeyTab, "enter": uv.KeyEnter, "escape": uv.KeyEscape, "left": uv.KeyLeft, "right": uv.KeyRight, "up": uv.KeyUp, "down": uv.KeyDown, "home": uv.KeyHome, "end": uv.KeyEnd, "pageup": uv.KeyPgUp, "pagedown": uv.KeyPgDown, "backspace": uv.KeyBackspace, "delete": uv.KeyDelete}
 	if code, ok := named[last]; ok {
 		k.Code = code
-	} else if strings.HasPrefix(last, "f") && len(last) <= 3 {
+	} else if strings.HasPrefix(last, "f") && len(last) >= 2 && len(last) <= 3 {
 		n, err := strconv.Atoi(last[1:])
 		if err != nil || n < 1 || n > 12 {
 			return k, fmt.Errorf("unsupported function key")
@@ -191,6 +198,11 @@ func (u *workspaceUI) dispatch(id actionID) {
 	}
 	switch id {
 	case "detach":
+		if u.longTask != "" && !u.detachAnyway {
+			u.detachAnyway = true
+			u.message = u.longTask + " is still running. Press detach again to leave; it finishes in the background, but the worktree is not opened or its layout forgotten"
+			return
+		}
 		u.wantDetach = true
 	case "buffer.pick":
 		u.bufferPicker()
@@ -201,7 +213,13 @@ func (u *workspaceUI) dispatch(id actionID) {
 	case "buffer.last":
 		u.lastBuffer()
 	case "buffer.new":
-		u.newTreeHelp()
+		u.startCreate()
+	case "buffer.remove":
+		u.startRemove()
+	case "config.reload":
+		u.reloadConfig()
+	case "pane.restart":
+		u.restartMenu()
 	case "sidebar.toggle":
 		u.sidebarVisible = !u.sidebarVisible
 		if !u.sidebarVisible {
@@ -247,6 +265,7 @@ func (u *workspaceUI) dispatch(id actionID) {
 		u.reconcile()
 	case "pane.resize":
 		t := u.currentTab()
+		t.Nodes = slices.Clone(t.Nodes)
 		u.draft = &t
 		u.resizeChange = buffer.Change{}
 		u.message = "Resize: arrows adjust nearest split; Enter saves; Esc cancels"

@@ -201,7 +201,7 @@ func TestNativeLiveEditsBorrowReturnAndControlRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	state = session()
-	fresh := core.PaneArgs{RequestID: "fresh", WorkspaceID: a, ExpectedRevisions: map[string]int64{a: revisions(state)[a]}, View: view.Claim.Token, Definition: &defs[0], Change: buffer.Change{TabID: "shell"}}
+	fresh := core.PaneArgs{RequestID: "fresh", Recipe: "agent", WorkspaceID: a, ExpectedRevisions: map[string]int64{a: revisions(state)[a]}, View: view.Claim.Token, Definition: &defs[0], Change: buffer.Change{TabID: "shell"}}
 	if _, err = callNative(ctx, r, "pane.split", fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -209,6 +209,13 @@ func TestNativeLiveEditsBorrowReturnAndControlRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	state = session()
+	foundRecipe := false
+	for _, name := range state.Recipes {
+		foundRecipe = foundRecipe || name == "agent"
+	}
+	if !foundRecipe {
+		t.Fatal("fresh split lost its atomically saved recipe")
+	}
 	if len(state.Host.Terminals) != 4 {
 		t.Fatal("fresh retry spawned a duplicate")
 	}

@@ -1,6 +1,7 @@
 package nativeconfig
 
 import (
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -57,5 +58,106 @@ func TestTabOrderFollowsConfiguredTabsOrDefaults(t *testing.T) {
 		if _, err = Decode(strings.NewReader(bad)); err == nil {
 			t.Fatal("invalid tabs accepted")
 		}
+	}
+}
+
+func TestResumeEnvThemeAndSidebarAreValidatedWithLocations(t *testing.T) {
+	good := "version=1\n[theme]\nname='light'\n[sidebar]\nvisible=false\nwidth=30\n[programs.agent]\nrole='agent'\nfresh_argv=['/bin/sh','-c','fresh']\nresume_argv=['/bin/sh','-c','resume']\ncwd='.'\nenv={ AGENT_MODE='x' }\n"
+	c, err := Decode(strings.NewReader(good))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ThemeName() != "light" || c.SidebarVisible() || c.Sidebar.Width != 30 {
+		t.Fatalf("theme/sidebar lost: %+v", c)
+	}
+	root := t.TempDir()
+	fresh, err := c.Resolve("agent", "ws", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resume, err := c.ResolveResume("agent", "ws", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fresh.Args[1] != "fresh" || resume.Args[1] != "resume" || resume.Environment["AGENT_MODE"] != "x" || resume.Directory != fresh.Directory {
+		t.Fatalf("resume definition: %+v", resume)
+	}
+	if _, err = Config.ResolveResume(Config{Programs: map[string]Program{"shell": {FreshArgv: []string{"/bin/sh"}, Cwd: "."}}}, "shell", "ws", root); err == nil {
+		t.Fatal("resolved resume without resume_argv")
+	}
+	for bad, want := range map[string]string{
+		"version=1\n[theme]\nname='neon'\n": "theme.name",
+		"version=1\n[sidebar]\nwidth=3\n":   "sidebar.width",
+		"version=1\n[sidebar]\ncolor=1\n":   "unknown field sidebar.color",
+		"version=1\n\nversion=2\n":          "line 3",
+		strings.Replace(good, "resume_argv=['/bin/sh'", "resume_argv=['']+['/bin/sh'", 1): "line",
+		strings.Replace(good, "AGENT_MODE='x'", "'A=B'='x'", 1):                           "programs.agent",
+	} {
+		if _, err = Decode(strings.NewReader(bad)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%q: err %v; want %q", bad, err, want)
+		}
+	}
+}
+
+func TestEffectiveShowsSourceAndDefaults(t *testing.T) {
+	t.Setenv("ST_THEME", "ansi")
+	c, err := Decode(strings.NewReader("version=1\n[bindings]\n'buffer.pick'='ctrl+b'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Source = "/tmp/config.toml"
+	text, err := c.Effective()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"# source: /tmp/config.toml", "from built-in defaults: programs, tabs", `tabs = ["agent", "editor", "shell"]`, `name = "ansi"`, `"buffer.pick" = "ctrl+b"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("effective config lacks %q:\n%s", want, text)
+		}
+	}
+	if _, err = Decode(strings.NewReader(strings.SplitN(text, "\n", 4)[3])); err != nil {
+		t.Fatalf("effective config does not round-trip: %v\n%s", err, text)
+	}
+}
+
+func TestFromLegacyKeepsOrderAndShellStrings(t *testing.T) {
+	text, err := FromLegacy(map[string]string{"ST_WINDOWS": "shell agent logs", "ST_HARNESS": "custom", "ST_HARNESS_COMMAND": "my-agent --flag 'a b'", "ST_HARNESS_RESUME_COMMAND": "my-agent --resume", "ST_SHELL": "/bin/zsh", "ST_TAB_logs": "tail -f log | grep x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Decode(strings.NewReader(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.TabOrder(), ","); got != "shell,agent,logs" {
+		t.Fatalf("order = %s", got)
+	}
+	a := c.Programs["agent"]
+	if a.FreshArgv[0] != "bash" || a.FreshArgv[2] != "my-agent --flag 'a b'" || a.ResumeArgv[4] != "my-agent --resume" || a.ResumeArgv[5] != a.FreshArgv[2] {
+		t.Fatalf("agent = %+v", a)
+	}
+	// Like the legacy launcher, a failed resume falls back to a fresh start.
+	out, err := exec.Command(a.ResumeArgv[0], append(a.ResumeArgv[1:4], "printf resumed; false", "printf fresh")...).Output()
+	if err != nil || string(out) != "resumedfresh" {
+		t.Fatalf("resume fallback ran %q: %v", out, err)
+	}
+	if c.Programs["logs"].FreshArgv[2] != "tail -f log | grep x" || c.Programs["shell"].FreshArgv[0] != "/bin/zsh" {
+		t.Fatalf("programs = %+v", c.Programs)
+	}
+	text, err = FromLegacy(map[string]string{"ST_HARNESS": "codex", "ST_EDITOR_THEME": "/lib/program-theme.lua", "ST_THEME": "light"})
+	if err == nil {
+		c, err = Decode(strings.NewReader(text))
+	}
+	if e := c.Programs["editor"]; err != nil || len(e.FreshArgv) != 3 || !strings.Contains(e.FreshArgv[2], "pcall") || e.Env["ST_EDITOR_THEME"] != "/lib/program-theme.lua" || e.Env["ST_THEME"] != "light" || e.Env["ST_PROGRAM_THEME"] != "workspace" {
+		t.Fatalf("editor theme not imported: %v %+v", err, c.Programs["editor"])
+	}
+	if !strings.Contains(text, "does not drop into a shell") {
+		t.Fatal("import hides the exit-behavior difference")
+	}
+	if err != nil || !strings.Contains(text, `resume_argv = ["codex", "--no-daemon", "resume", "--last"]`) || !strings.Contains(text, `tabs = ["agent", "editor", "shell"]`) {
+		t.Fatalf("codex import: %v\n%s", err, text)
+	}
+	if _, err = FromLegacy(map[string]string{"ST_WINDOWS": "missing"}); err == nil {
+		t.Fatal("imported a window without its ST_TAB command")
 	}
 }

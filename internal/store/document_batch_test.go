@@ -3,6 +3,7 @@ package store_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/dawksh/supertree/internal/command"
@@ -47,5 +48,43 @@ func TestCompoundDocumentsRollBackOnStaleRevisionAndCancellation(t *testing.T) {
 	docs, err = s.Documents(ctx, "native-buffer-v1")
 	if err != nil || docs[0].Revision != 1 {
 		t.Fatal("rejected edit changed revision")
+	}
+}
+
+func TestLargeCleanupDeleteIsAtomicAndRetryable(t *testing.T) {
+	s, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	deletes := []store.DocumentUpdate{}
+	for i := 0; i < 155; i++ {
+		id := fmt.Sprintf("doc-%03d", i)
+		if _, err := s.PutDocument(ctx, "cleanup", id, struct{}{}, 0); err != nil {
+			t.Fatal(err)
+		}
+		deletes = append(deletes, store.DocumentUpdate{Kind: "cleanup", ID: id, ExpectedRevision: 1})
+	}
+	deletes[140].ExpectedRevision = 2
+	if err := s.DeleteDocuments(ctx, deletes); err == nil {
+		t.Fatal("stale cleanup succeeded")
+	}
+	docs, err := s.Documents(ctx, "cleanup")
+	if err != nil || len(docs) != 155 {
+		t.Fatalf("partial cleanup: %d, %v", len(docs), err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err = s.DeleteDocuments(cancelled, deletes); err == nil {
+		t.Fatal("cancelled cleanup succeeded")
+	}
+	deletes[140].ExpectedRevision = 1
+	if err = s.DeleteDocuments(ctx, deletes); err != nil {
+		t.Fatal(err)
+	}
+	docs, err = s.Documents(ctx, "cleanup")
+	if err != nil || len(docs) != 0 {
+		t.Fatalf("cleanup retry: %d, %v", len(docs), err)
 	}
 }

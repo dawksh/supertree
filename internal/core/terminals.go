@@ -26,6 +26,9 @@ type TerminalActionArgs struct {
 	RequestID   string          `json:"request_id"`
 	Target      terminal.Target `json:"target"`
 	Force       bool            `json:"force,omitempty"`
+	// Definition optionally replaces the program for terminal.restart, for
+	// example a recipe's resume argv. It must stay in the same workspace.
+	Definition *terminal.Definition `json:"definition,omitempty"`
 }
 type terminalIntent struct {
 	Version   int             `json:"version"`
@@ -37,7 +40,21 @@ type terminalIntent struct {
 }
 
 func (c *Core) terminalDir() string { return filepath.Join(c.options.StateDir, "native-host") }
+
+type ActiveTerminals struct {
+	Terminals []terminal.Info `json:"terminals"`
+}
+
 func (c *Core) registerTerminals(r *command.Registry) error {
+	if err := command.Register(r, command.Definition{Name: "terminal.active", Version: 1, Description: "Inspect live terminal sessions, including background jobs after their shell exits.", Effects: []string{"read"}, Repeatable: true}, func(ctx context.Context, _ struct{}) (ActiveTerminals, error) {
+		active, err := terminal.Active(ctx, c.terminalDir())
+		if active == nil {
+			active = []terminal.Info{}
+		}
+		return ActiveTerminals{Terminals: active}, err
+	}); err != nil {
+		return err
+	}
 	if err := command.Register(r, command.Definition{Name: "terminal.launch", Version: 1, Description: "Launch one native terminal through a durable intent; requires an explicitly started host.", Effects: []string{"terminal.launch"}, SensitiveArguments: []string{"definition.args", "definition.environment"}}, c.launchTerminal); err != nil {
 		return err
 	}
@@ -67,7 +84,7 @@ func (c *Core) registerTerminals(r *command.Registry) error {
 	if err := command.Register(r, command.Definition{Name: "terminal.stop", Version: 1, Description: "Stop an explicitly selected native terminal session; force is separate.", Effects: []string{"terminal.stop"}}, c.stopTerminal); err != nil {
 		return err
 	}
-	return command.Register(r, command.Definition{Name: "terminal.restart", Version: 1, Description: "Explicitly restart a known stopped/lost native definition as its next generation.", Effects: []string{"terminal.launch"}}, c.restartTerminal)
+	return command.Register(r, command.Definition{Name: "terminal.restart", Version: 1, Description: "Explicitly restart a known stopped/lost native definition as its next generation, optionally with a replacement definition for the same workspace.", Effects: []string{"terminal.launch"}, SensitiveArguments: []string{"definition.args", "definition.environment"}}, c.restartTerminal)
 }
 
 func (c *Core) terminalIntents(ctx context.Context) (map[string]terminalIntent, map[string]int64, error) {
@@ -253,6 +270,15 @@ func (c *Core) restartTerminal(ctx context.Context, args TerminalActionArgs) (te
 			id := intentID(args.WorkspaceID, args.RequestID)
 			l.RequestID = id
 			l.Generation++
+			if args.Definition != nil {
+				if err := args.Definition.Validate(); err != nil {
+					return terminal.Info{}, err
+				}
+				if args.Definition.WorkspaceID != args.WorkspaceID || args.Definition.Directory != l.Definition.Directory {
+					return terminal.Info{}, &command.Error{Code: "invalid_arguments", Message: "replacement definition must keep the same workspace and directory"}
+				}
+				l.Definition = *args.Definition
+			}
 			return c.ensureTerminal(ctx, id, l, "restart")
 		}
 	}

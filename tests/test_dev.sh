@@ -48,8 +48,34 @@ chmod +x "$task_tools/go"
 cat > "$task_checkout/bin/st-next" <<'CLIENT'
 #!/bin/sh
 printf '%s\n' "$ST_STATE" "$ST_CONFIG" "$ST_WORKTREE_ROOT" "$ST_NEXT_TMUX_SOCKET" "${ST_NEXT_SOCKET:-default-core}" "$@"
+printf 'DEV_RESOLVED_ST=%s\n' "$(command -v st)"
 CLIENT
 chmod +x "$task_checkout/bin/st-next"
+
+# ./dev native in a fresh checkout writes the same full sandbox config as the
+# tmux sandbox, so a later ./dev keeps its pinned shell and defaults.
+task_native="$task_tmp/native checkout"
+cp -R "$task_checkout" "$task_native"
+task_native=$(cd "$task_native" && pwd -P)
+"$task_native/dev" native config path > "$task_tmp/native-result" 2>/dev/null
+grep -Fx 'native' "$task_tmp/native-result" >/dev/null
+grep -Fx "DEV_RESOLVED_ST=$task_native/.dev/native-bin/st" "$task_tmp/native-result" >/dev/null
+grep -Fx "ST_WINDOWS='agent vim shell'" "$task_native/.dev/config" >/dev/null
+grep -F 'ST_SHELL=' "$task_native/.dev/config" | grep -F '/.dev/bin/dev-shell' >/dev/null
+[ -x "$task_native/.dev/bin/dev-shell" ]
+
+[ -x "$task_native/.dev/native-bin/st" ]
+# Native and tmux shells keep distinct wrappers when both use this checkout.
+printf '#!/bin/sh\nprintf "NATIVE_CHECKOUT_WRAPPER\\n"\n' > "$task_native/bin/st"
+chmod +x "$task_native/bin/st"
+PATH="$task_native/.dev/native-bin:$PATH" "$task_native/.dev/bin/dev-shell" -c 'command -v st; st --version' > "$task_tmp/native-shell-result"
+grep -Fx "$task_native/.dev/native-bin/st" "$task_tmp/native-shell-result" >/dev/null
+grep -Fx 'NATIVE_CHECKOUT_WRAPPER' "$task_tmp/native-shell-result" >/dev/null
+
+# This fake core cannot import, so the shell-only fallback is written; a real
+# import of .dev/config is covered by the Go import tests.
+grep -F '[programs.shell]' "$task_native/.dev/native.toml" >/dev/null
+: > "$ST_DEV_GO_LOG"
 
 # The caller's directory must survive launching a checkout at another path.
 cd "$task_tmp"

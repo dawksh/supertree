@@ -1,0 +1,491 @@
+package muxui
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/nativeconfig"
+	"github.com/dawksh/supertree/internal/rpc"
+	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/workspace"
+)
+
+func TestCreateWorktreeReportsEachOutcome(t *testing.T) {
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	kept := filepath.Join(base, "kept tree")
+	script := `#!/bin/sh
+[ "$1" = _create ] && [ "$2" = feat ] && [ "$3" = --from ] && [ "$4" = main ] || { echo "bad args: $*" >&2; exit 2; }
+case $MODE in
+  ok) printf '%s\n' "$KEPT";;
+  setup) printf '%s\n' "$KEPT"; echo 'hook failed' >&2; exit 7;;
+  none) echo 'untrusted' >&2; exit 1;;
+esac
+`
+	if err := os.WriteFile(entry, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("KEPT", kept)
+	t.Setenv("ST_ENTRYPOINT", "")
+	if _, err := CreateWorktree(context.Background(), base, "feat", "main", "", &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "run through st") {
+		t.Fatalf("missing entrypoint: %v", err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	for mode, want := range map[string]string{"ok": "", "setup": "hook failed", "none": "untrusted"} {
+		t.Setenv("MODE", mode)
+		var stderr bytes.Buffer
+		path, err := CreateWorktree(context.Background(), base, "feat", "main", "", &stderr)
+		switch mode {
+		case "ok":
+			if err != nil || path != kept {
+				t.Fatalf("ok: path %q err %v", path, err)
+			}
+		case "setup":
+			if !errors.Is(err, ErrSetupFailed) || path != kept {
+				t.Fatalf("setup: path %q err %v", path, err)
+			}
+		case "none":
+			if err == nil || path != "" || !strings.Contains(err.Error(), "no worktree was created") {
+				t.Fatalf("none: path %q err %v", path, err)
+			}
+		}
+		if !strings.Contains(stderr.String(), want) || lastLine(stderr.String()) != strings.TrimSpace(want) && want != "" {
+			t.Fatalf("%s: stderr %q", mode, stderr.String())
+		}
+	}
+}
+
+func lifecycleFixture(t *testing.T) *workspaceUI {
+	u := navigationFixture()
+	u.view = &terminal.View{Claim: terminal.ViewClaim{Token: "view"}}
+	u.config = nativeconfig.Config{Programs: map[string]nativeconfig.Program{
+		"agent": {Role: "agent", FreshArgv: []string{"/bin/sh"}, ResumeArgv: []string{"/bin/sh", "-c", "resume"}, Cwd: "."},
+		"shell": {Role: "shell", FreshArgv: []string{"/bin/sh"}, Cwd: "."},
+	}}
+	return u
+}
+
+func press(u *workspaceUI, code rune, mod uv.KeyMod) { u.key(uv.Key{Code: code, Mod: mod}) }
+
+func TestCreateWizardGoesBackWithAnswersAndCancelsBeforeCreating(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.key(uv.Key{Code: 'r', Mod: uv.ModAlt})
+	if u.menu == nil || !strings.Contains(u.menu.title, "1/5") {
+		t.Fatal("Option-r did not open the repository step")
+	}
+	press(u, uv.KeyEnter, 0)
+	u.pickerQuery("feat")
+	press(u, uv.KeyEnter, 0)
+	if !strings.Contains(u.menu.title, "3/5") || u.create.branch != "feat" {
+		t.Fatalf("branch step: %q %+v", u.menu.title, u.create)
+	}
+	press(u, uv.KeyEscape, 0)
+	if !strings.Contains(u.menu.title, "2/5") || u.menu.query != "feat" {
+		t.Fatal("Escape did not return to the branch with its answer kept")
+	}
+	press(u, uv.KeyEnter, 0)
+	// "feat" loosely matches the listed "feature" branch; typed text still wins.
+	u.pickerQuery("feat")
+	press(u, uv.KeyEnter, 0)
+	if u.create.base != "feat" {
+		t.Fatalf("typed base replaced by a loose match: %q", u.create.base)
+	}
+	press(u, uv.KeyEscape, 0)
+	if u.menu.query != "feat" {
+		t.Fatalf("typed base not kept on back: %q", u.menu.query)
+	}
+	u.menu.query = ""
+	u.pickerQuery("feat")
+	press(u, uv.KeyDown, 0)
+	press(u, uv.KeyUp, 0)
+	press(u, uv.KeyEnter, 0)
+	if u.create.base != "feature" {
+		t.Fatalf("arrowing to a branch did not pick it: %q", u.create.base)
+	}
+	press(u, uv.KeyEscape, 0)
+	if visible := u.menu.visible(); u.menu.items[visible[u.menu.selected]].label != "feature" {
+		t.Fatal("chosen base row not reselected on back")
+	}
+	u.menu.query = ""
+	u.pickerQuery("origin/x")
+	press(u, uv.KeyEnter, 0)
+	if u.create.base != "origin/x" || !strings.Contains(u.menu.title, "4/5") {
+		t.Fatalf("typed base not accepted: %+v", u.create)
+	}
+	press(u, uv.KeyUp, 0)
+	press(u, uv.KeyEnter, 0) // toggles the shell tab off
+	if strings.Join(u.create.tabs, ",") != "agent" || u.menu.selected != 1 {
+		t.Fatalf("tabs = %v, cursor %d", u.create.tabs, u.menu.selected)
+	}
+	press(u, uv.KeyDown, 0)
+	press(u, uv.KeyEnter, 0)
+	if !strings.Contains(u.menu.title, "5/5") || !strings.Contains(u.menu.title, "feat from origin/x with agent") {
+		t.Fatalf("review: %q", u.menu.title)
+	}
+	press(u, 'g', uv.ModCtrl)
+	if u.menu != nil || u.pending || len(u.requests) != 0 {
+		t.Fatal("Ctrl-G did not cancel without a request")
+	}
+	u.dispatch("buffer.new")
+	if !strings.Contains(u.menu.title, "1/5") || u.create.branch != "feat" {
+		t.Fatal("reopening the wizard lost answers before creation")
+	}
+	u.create.repo, u.create.repoLabel = "/repo", "repo"
+	u.createReview()
+	press(u, uv.KeyEnter, 0)
+	if !u.pending || len(u.requests) != 1 {
+		t.Fatal("Create did not queue exactly one background request")
+	}
+}
+
+func TestReloadAppliesTogetherOrKeepsLastGoodConfig(t *testing.T) {
+	u := lifecycleFixture(t)
+	path := filepath.Join(t.TempDir(), "config.toml")
+	u.configPath = path
+	if err := os.WriteFile(path, []byte("version=1\n[bindings]\n'buffer.pick'='ctrl+b'\n[theme]\nname='plain'\n[sidebar]\nvisible=false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	u.dispatch("config.reload")
+	if u.keys.keys["ctrl+b"] != "buffer.pick" || u.sidebarVisible || !u.theme.Plain || !strings.Contains(u.message, "reloaded") {
+		t.Fatalf("reload did not apply: %q", u.message)
+	}
+	if err := os.WriteFile(path, []byte("version=1\n[bindings]\n'buffer.pick'='alt+q'\n[theme]\nname='light'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	u.dispatch("config.reload")
+	if u.keys.keys["ctrl+b"] != "buffer.pick" || !u.theme.Plain || !strings.Contains(u.message, "last good kept") || !strings.Contains(u.message, "assigned to both") {
+		t.Fatalf("invalid reload changed state: %q", u.message)
+	}
+	if err := os.WriteFile(path, []byte("version=1\n[sidebar]\nwidth=2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	u.dispatch("config.reload")
+	if !strings.Contains(u.message, "sidebar.width") || !strings.Contains(u.message, path) {
+		t.Fatalf("error lacks its location: %q", u.message)
+	}
+}
+
+func TestRestartMenuOffersResumeOnlyForStoppedRecipeTabs(t *testing.T) {
+	u := lifecycleFixture(t)
+	doc := buffer.Document{Version: 1, WorkspaceID: "a", Terminals: []buffer.Terminal{{ID: "t0"}}, Tabs: []buffer.Tab{{ID: "tab_open_0", Name: "agent", Root: "pane_open_0", Nodes: []buffer.Node{{ID: "pane_open_0", Kind: "pane", TerminalID: "t0"}}}}}
+	u.data = core.NativeSession{Buffers: core.Buffers{Buffers: []core.SavedBuffer{{Revision: 1, Buffer: doc}}}, Host: terminal.Status{Terminals: []terminal.Info{{TerminalID: "t0", Generation: 3, WorkspaceID: "a", State: "running"}}}}
+	u.workspace, u.tab, u.focus = "a", "tab_open_0", "pane_open_0"
+	u.dispatch("pane.restart")
+	if u.menu != nil || !strings.Contains(u.message, "still running") {
+		t.Fatal("offered restart for a running program")
+	}
+	u.data.Host.Terminals[0].State = "lost"
+	u.dispatch("pane.actions")
+	if !strings.Contains(u.menu.items[0].label, "Restart this lost program") {
+		t.Fatalf("pane menu lacks restart: %q", u.menu.items[0].label)
+	}
+	u.menu = nil
+	u.dispatch("pane.restart")
+	labels := []string{}
+	for _, item := range u.menu.items {
+		labels = append(labels, item.label)
+	}
+	if got := strings.Join(labels, "|"); !strings.Contains(got, "agent using its resume command") || !strings.Contains(got, "agent fresh") || !strings.Contains(got, "previous command") {
+		t.Fatalf("restart choices = %s", got)
+	}
+	u.workspaces["a"] = workspace.Workspace{ID: "a", Path: t.TempDir(), State: "available"}
+	press(u, uv.KeyEnter, 0)
+	if !u.pending || len(u.requests) != 1 {
+		t.Fatal("resume restart did not queue one request")
+	}
+}
+
+func TestRemoveRefusesMainCheckoutAndActiveLoans(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.workspaces["a"] = workspace.Workspace{ID: "a", RepositoryPath: "/repo", Path: "/repo", Branch: "main", State: "available"}
+	u.dispatch("buffer.remove")
+	if !strings.Contains(u.message, "main checkout") {
+		t.Fatalf("main checkout: %q", u.message)
+	}
+	u.workspaces["a"] = workspace.Workspace{ID: "a", RepositoryPath: "/repo", Path: "/repo/a", Branch: "a", State: "available"}
+	u.data.Buffers.Buffers[0].Buffer.Loans = []buffer.Loan{{ID: "loan", TerminalID: "x", Source: buffer.Location{WorkspaceID: "a"}, Destination: buffer.Location{WorkspaceID: "b"}}}
+	u.dispatch("buffer.remove")
+	if !strings.Contains(u.message, "Return borrowed") || u.pending {
+		t.Fatalf("loan: %q", u.message)
+	}
+}
+
+func TestShellCommandsDoNotWaitForLeftoverBackgroundJobs(t *testing.T) {
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	// The background job inherits stdout and stderr, as a hook's dev server would.
+	script := "#!/bin/sh\nsleep 20 &\nif [ \"$1\" = _create ]; then printf '%s\\n' \"$KEPT\"; fi\nexit 0\n"
+	if err := os.WriteFile(entry, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	t.Setenv("KEPT", filepath.Join(base, "tree"))
+	started := time.Now()
+	path, err := CreateWorktree(context.Background(), base, "feat", "", "", &bytes.Buffer{})
+	if err != nil || path != filepath.Join(base, "tree") {
+		t.Fatalf("create: %q %v", path, err)
+	}
+	if err = RemoveWorktree(context.Background(), workspace.Workspace{Branch: "feat", RepositoryPath: base}, false, true, &bytes.Buffer{}); err != nil {
+		t.Fatalf("remove check: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second {
+		t.Fatalf("waited %v for a background job", elapsed)
+	}
+}
+
+func runQueued(t *testing.T, u *workspaceUI) {
+	t.Helper()
+	select {
+	case task := <-u.requests:
+		r := task()
+		u.pending, u.longTask, u.detachAnyway = false, "", false
+		if r.err == nil {
+			u.data = r.data
+		}
+		if r.then != nil {
+			r.then(r.err)
+		}
+	default:
+		t.Fatal("no queued request")
+	}
+}
+
+func TestDetachDuringCreationAsksFirstAndCreationSurvivesIt(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.shellTask("Creating feat…", func() (core.NativeSession, error) { return core.NativeSession{}, nil }, nil)
+	u.dispatch("detach")
+	if u.wantDetach || !strings.Contains(u.message, "Creating feat is still running") {
+		t.Fatalf("first detach left immediately: %q", u.message)
+	}
+	u.dispatch("detach")
+	if !u.wantDetach {
+		t.Fatal("second detach was refused")
+	}
+	// The shell runs in its own process group and is not tied to the client's
+	// context, so it finishes after a detach.
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\nsleep 1\nprintf '%s\\n' \"$KEPT\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	t.Setenv("KEPT", filepath.Join(base, "tree"))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	path, err := CreateWorktree(context.WithoutCancel(ctx), base, "feat", "", "", io.Discard)
+	if err != nil || path != filepath.Join(base, "tree") {
+		t.Fatalf("detached creation: %q %v", path, err)
+	}
+}
+
+func TestFailureAfterCreationOffersOpeningNotRecreating(t *testing.T) {
+	u := lifecycleFixture(t)
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\nprintf '%s\\n' \"$KEPT\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	t.Setenv("KEPT", filepath.Join(base, "tree"))
+	u.socket = filepath.Join(base, "no-daemon.sock")
+	u.create = &createAnswers{repo: base, repoLabel: "repo", branch: "feat", tabs: []string{"agent"}, tabsSet: true}
+	u.runCreate()
+	runQueued(t, u) // creation succeeds; reading the session fails without a daemon
+	if u.create != nil {
+		t.Fatal("answers kept after the worktree was created; a retry would create again")
+	}
+	runQueued(t, u) // opening fails
+	if u.menu == nil || !strings.Contains(u.menu.title, "Created "+filepath.Join(base, "tree")+" but could not open it") || !strings.Contains(u.menu.items[0].label, "opening it again") {
+		t.Fatalf("after-create failure: %+v %q", u.menu, u.message)
+	}
+}
+
+func TestRemovalRechecksGuardsBeforeStoppingAnything(t *testing.T) {
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	log := filepath.Join(base, "calls")
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '"+log+"'\necho 'feat has uncommitted work' >&2\nexit 3\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	out, err := os.CreateTemp(base, "out")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No daemon socket: had it tried to stop programs first, the error would differ.
+	_, err = removeNative(context.Background(), filepath.Join(base, "none.sock"), workspace.Workspace{ID: "w", Branch: "feat", RepositoryPath: base}, false, out, nil)
+	data, _ := os.ReadFile(out.Name())
+	calls, _ := os.ReadFile(log)
+	if err == nil || !strings.Contains(string(data), "refused before any program was stopped") || strings.TrimSpace(string(calls)) != "rm feat --repo "+base+" --yes --native --check" {
+		t.Fatalf("err %v\noutput %s\ncalls %s", err, data, calls)
+	}
+}
+
+func TestRemovedWorktreeOffersToForgetItsLayout(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.workspace = "b" // the fixture's "b" worktree is missing
+	u.chooseTab("")
+	u.dispatch("buffer.remove")
+	if u.menu == nil || !strings.Contains(u.menu.title, "no longer exists") {
+		t.Fatalf("missing worktree: %+v %q", u.menu, u.message)
+	}
+}
+
+func TestRestartUsesRecordedRecipeAndOwningWorktree(t *testing.T) {
+	u := lifecycleFixture(t)
+	owner := t.TempDir()
+	doc := buffer.Document{Version: 1, WorkspaceID: "a", Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{{ID: "t", Name: "Moved", Root: "p", Nodes: []buffer.Node{{ID: "p", Kind: "pane", TerminalID: "borrowed"}}}}}
+	u.data = core.NativeSession{Recipes: map[string]string{"borrowed": "agent"}, Buffers: core.Buffers{Buffers: []core.SavedBuffer{{Revision: 1, Buffer: doc}}}, Host: terminal.Status{Terminals: []terminal.Info{{TerminalID: "borrowed", Generation: 1, WorkspaceID: "b", State: "exited"}}}}
+	u.workspaces = map[string]workspace.Workspace{"b": {ID: "b", Path: owner, State: "available"}}
+	u.workspace, u.tab, u.focus = "a", "t", "p"
+	u.dispatch("pane.restart")
+	if u.menu == nil || !strings.Contains(u.menu.items[0].label, "agent using its resume command") {
+		t.Fatalf("recorded recipe not offered for a moved pane: %+v", u.menu)
+	}
+	press(u, uv.KeyEnter, 0)
+	if !u.pending || len(u.requests) != 1 {
+		t.Fatalf("restart in the owning worktree was not queued: %q", u.message)
+	}
+}
+
+func TestRemovalConfirmationRejectsNewPrograms(t *testing.T) {
+	base := workspace.CanonicalPath(t.TempDir())
+	repo := filepath.Join(base, "repo")
+	tree := filepath.Join(base, "feature")
+	if err := os.Mkdir(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git: %s: %v", out, err)
+		}
+	}
+	git("init", "-q", "-b", "main")
+	git("-c", "user.name=Review", "-c", "user.email=review@example.invalid", "commit", "--allow-empty", "-qm", "initial")
+	git("worktree", "add", "-qb", "feature", tree)
+	state := filepath.Join(base, "native")
+	options := workspace.Options{StateDir: state, WorktreeRoot: base, Directory: repo}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	hostReady := make(chan struct{})
+	hostDone := make(chan error, 1)
+	go func() {
+		hostDone <- terminal.ServeReady(ctx, filepath.Join(state, "native-host"), func() { close(hostReady) })
+	}()
+	select {
+	case <-hostReady:
+	case err := <-hostDone:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer func() { cancel(); <-hostDone }()
+	socket := rpc.SocketPath(state)
+	coreReady := make(chan struct{})
+	coreDone := make(chan error, 1)
+	go func() {
+		coreDone <- rpc.ServeNativeReady(ctx, options, socket, io.Discard, func() { close(coreReady) })
+	}()
+	select {
+	case <-coreReady:
+	case err := <-coreDone:
+		t.Fatal(err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	defer func() { cancel(); <-coreDone }()
+	call := func(method string, args any) json.RawMessage {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		out, err := rpc.Call(ctx, socket, method, raw, rpc.Meta{})
+		if err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		return out
+	}
+	var snap workspace.Snapshot
+	if err := json.Unmarshal(call("workspace.inspect", struct{}{}), &snap); err != nil {
+		t.Fatal(err)
+	}
+	var w workspace.Workspace
+	for _, candidate := range snap.Workspaces {
+		if candidate.Path == tree {
+			w = candidate
+		}
+	}
+	if w.ID == "" {
+		t.Fatal("feature not discovered")
+	}
+	def := terminal.Definition{WorkspaceID: w.ID, Executable: "/bin/sh", Args: []string{"-c", "exec /bin/sleep 120"}, Directory: tree, Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Columns: 80, Rows: 24}
+	call("buffer.open", core.BufferOpen{WorkspaceID: w.ID, Tabs: []core.OpenTab{{Name: "original", Definition: def}}})
+	data, err := readNativeSession(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := lifecycleFixture(t)
+	u.ctx, u.socket, u.data = ctx, socket, data
+	u.workspace = w.ID
+	u.workspaces = map[string]workspace.Workspace{w.ID: w}
+	u.chooseTab("")
+	// A successful guard is enough: checkout deletion is irrelevant to proving
+	// which terminals were stopped, and buffer.close may subsequently refuse.
+	entry := filepath.Join(base, "st-guard")
+	if err = os.WriteFile(entry, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	u.startRemove()
+	if len(u.requests) != 1 {
+		t.Fatal("no guard queued")
+	}
+	checked := (<-u.requests)()
+	if checked.err != nil {
+		t.Fatal(checked.err)
+	}
+	u.pending = false
+	u.data = checked.data
+	checked.then(nil)
+	if u.menu == nil || !strings.Contains(u.menu.title, "stops sh") {
+		t.Fatalf("confirmation: %+v", u.menu)
+	}
+	confirmed := u.menu.title
+	// Launch a real additional process through the existing RPC while the
+	// human's confirmation remains open. It was not in the displayed inventory.
+	def.Executable, def.Args = "/bin/sleep", []string{"120"}
+	var added terminal.Info
+	if err = json.Unmarshal(call("terminal.launch", core.TerminalLaunchArgs{RequestID: "after-confirmation", Definition: def}), &added); err != nil {
+		t.Fatal(err)
+	}
+	u.menu.items[1].run()
+	if len(u.requests) != 1 {
+		t.Fatal("no removal queued")
+	}
+	result := (<-u.requests)()
+	host, err := terminal.Call(ctx, filepath.Join(state, "native-host"), terminal.Request{Op: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range host.Status.Terminals {
+		if info.TerminalID == added.TerminalID {
+			if info.State != "running" {
+				t.Fatalf("program launched after confirmation was stopped: confirmation=%q added=%s state=%s removal_result=%v", confirmed, added.TerminalID, info.State, result.err)
+			}
+			return
+		}
+	}
+	t.Fatal("added terminal disappeared")
+}
