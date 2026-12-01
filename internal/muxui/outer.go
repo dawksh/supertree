@@ -9,6 +9,7 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/dawksh/supertree/internal/terminal"
 	"golang.org/x/term"
 )
 
@@ -71,4 +72,15 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 		return nil, nil, err
 	}
 	return o, cleanup, nil
+}
+
+// resize confines both outer cell buffers before allocation, even when the
+// terminal reports an oversized geometry. The child has its own smaller limit.
+func (o *outer) resize() (int, int, error) {
+	w, h, err := term.GetSize(int(o.output.Fd()))
+	if err != nil {
+		return 0, 0, err
+	}
+	w, h = max(1, min(w, terminal.MaxColumns*2+1)), max(1, min(h, terminal.MaxRows*2+2))
+	return w, h, o.screen.Resize(w, h)
 }

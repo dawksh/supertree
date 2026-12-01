@@ -16,6 +16,8 @@ cat > "$task_tmp/check" <<'CHECK'
 #!/usr/bin/env bash
 set -euo pipefail
 [ "$HOME" = "$SUPERTREE_TEST_SANDBOX/home" ]
+[ "$XDG_CONFIG_HOME" = "$HOME/.config" ]
+[ ! -e "$XDG_CONFIG_HOME/supertree/config.toml" ]
 [ -z "${TMUX:-}" ] && [ -z "${ST_STATE:-}" ]
 tmux kill-server
 tmux -S /tmp/tmux-501/default kill-server
@@ -30,11 +32,13 @@ printf '%s\n' 'sandbox_probe() { tmux -V; }' 'st_register_command sandbox-probe 
 bash "$SUPERTREE_TEST_SANDBOX/source/bin/st" sandbox-probe
 CHECK
 chmod +x "$task_tmp/check"
-PATH="$task_tmp/bin:$PATH" TMUX=/tmp/tmux-501/default,1,1 ST_STATE=/real-user-state \
+mkdir -p "$task_tmp/user-config/supertree"
+printf 'version=999\n' > "$task_tmp/user-config/supertree/config.toml"
+XDG_CONFIG_HOME="$task_tmp/user-config" PATH="$task_tmp/bin:$PATH" TMUX=/tmp/tmux-501/default,1,1 ST_STATE=/real-user-state \
   bash "$task_repo/scripts/test-local.sh" -- "$task_tmp/check"
 awk '
   /^-S$/ { getline target; if (target !~ "^/tmp/st-local-tests[.][^/]+/sockets/[a-f0-9]+[.]sock$") bad=1; count++ }
   target == "/tmp/tmux-501/default" { bad=1 }
   END { exit bad || count != 5 }
 ' "$SUPERTREE_GUARD_LOG" || { printf 'FAIL: test commands escaped their private socket namespace\n' >&2; exit 1; }
-printf 'ok: test runner remaps default, explicit and named tmux sockets and isolates HOME/state\n'
+printf 'ok: test runner remaps default, explicit and named tmux sockets and isolates HOME/XDG config/state\n'

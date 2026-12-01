@@ -31,7 +31,7 @@ func (h *host) metrics() (Metrics, error) {
 			m.QueuedNotifications += len(ch)
 			m.NotificationCapacity += cap(ch)
 		}
-		rows := p.vt.ScrollbackLen()
+		rows := p.vt.RetainedScrollbackLen()
 		m.ScrollbackRows += rows
 		m.MaxScrollbackPerTerminal = max(m.MaxScrollbackPerTerminal, rows)
 		m.GridCells += 2 * p.vt.Width() * p.vt.Height()

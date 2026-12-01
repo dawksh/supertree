@@ -447,8 +447,8 @@ Save last appends a new `[macros.<name>]` definition to the native TOML file,
 preserving existing recipes, comments and formatting. Existing names are never
 replaced. Edit steps/parameters or delete the table (and its binding) in that
 same file, then Reload config. Invalid actions, arguments, selectors, recursive
-macro calls and binding collisions keep the last good configuration. Symlinked
-configuration is edited through its target rather than replaced by Save last.
+macro calls and binding collisions keep the last good configuration. Save last refuses
+symlinked configuration; edit its target manually and reload instead.
 
 For an existing configuration with agent/editor/shell recipes, define a trusted
 `tests` program recipe such as `fresh_argv = ["go", "test", "./..."]`, then add:
@@ -673,9 +673,11 @@ host first; configuration refuses a live host. Admission reserves 64 MiB per
 retained emulator, including lost/stopped definitions. This is a conservative
 reservation, not a hard process-RSS or child-memory cap. Screen bounds remain
 2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per grapheme.
+Both clients cap outer renderer allocation at 481×202 cells; larger terminal
+windows clip the working surface.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified
-Unicode, legacy modifier-key and bounded mode-table patch; its MIT notice is
+Unicode, legacy modifier-key, bounded mode-table, alternate-history and scroll-margin patch; its MIT notice is
 retained. `experiments/terminal-stack/trial verify-source` checks that provenance. The core now requires Go 1.24.2+; its
 legacy Bubble Tea UI retains v1.3.10, with cellbuf v0.0.14 for ANSI compatibility.
 `third_party/bubbletea` contains that release's production source, module files
@@ -801,7 +803,10 @@ The hidden producer contributed about 22 MB / 28 MB of parsed bytes, respectivel
 Host counters observed 0 / 33 coalesced screen notifications; a focused slow-reader
 test separately verifies superseded snapshots coalesce while all printed lines
 remain in the authoritative screen. Storage migration, 140 restart generations,
-quota refusal and interrupted retirement cleanup have separate behavioral tests.
+quota refusal, large-history cleanup and interrupted retirement cleanup have
+separate behavioral tests. Alternate screens retain only their live grid;
+resource counters account for both grids, and out-of-range scroll margins are
+clamped to the live grid before scroll operations.
 These runs establish the measured five-minute interval only. Visible switching,
 aggregate idle CPU, Linux echo and Linux reconnect still miss proposed budgets;
 further tuning and hours-long real daily-use evidence remain necessary before a

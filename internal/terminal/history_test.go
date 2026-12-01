@@ -104,3 +104,24 @@ func TestHistoryBoundsWorstCaseGraphemesAndEscaping(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestAlternateOutputRetainsOnlyItsLiveGridAcrossResetAndResize(t *testing.T) {
+	p := historyProcess(t, MaxColumns, 3)
+	line := strings.Repeat("x", MaxColumns-1) + "\r\n"
+	_, _ = p.vt.WriteString(strings.Repeat(line, ScrollbackLines+20))
+	if got := p.vt.RetainedScrollbackLen(); got != ScrollbackLines {
+		t.Fatalf("primary retained rows = %d", got)
+	}
+	for _, enter := range []string{"\x1b[?1049h", "\x1bc\x1b[?1049h"} {
+		_, _ = p.vt.WriteString(enter)
+		p.vt.Resize(MaxColumns, 4)
+		_, _ = p.vt.WriteString(strings.Repeat(line, 11000))
+		if got := p.vt.RetainedScrollbackLen(); got != p.vt.ScrollbackLen() || got > ScrollbackLines {
+			t.Fatalf("alternate output retained hidden history: total=%d primary=%d", got, p.vt.ScrollbackLen())
+		}
+		if p.vt.CellAt(0, 2).Content != "x" {
+			t.Fatal("alternate output lost its live screen")
+		}
+		_, _ = p.vt.WriteString("\x1b[?1049l")
+	}
+}
