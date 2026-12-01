@@ -75,6 +75,17 @@ choose_bump() {
 
 check_source() {
   local src=$1 file
+  # Release candidates are git archives. A few CLI compatibility checks launch
+  # from the source root and need a repository, just as PR CI provides. Give
+  # only this disposable snapshot its own metadata; never inherit a parent
+  # checkout or change an existing repository's history/configuration.
+  if [ ! -e "$src/.git" ]; then
+    git -C "$src" init -q -b main || return 1
+    git -C "$src" add -f --all || return 1
+    git -C "$src" -c core.hooksPath=/dev/null -c user.name='Supertree release checks' \
+      -c user.email=release-checks@example.invalid -c commit.gpgsign=false \
+      commit -q --allow-empty -m 'Source snapshot for release checks' || return 1
+  fi
   if [ -f "$src/scripts/test-local.sh" ]; then
     bash "$src/scripts/test-local.sh" || return 1
     installer_colours_match "$src"
