@@ -70,6 +70,52 @@ class ApprovalDeclineTest(unittest.TestCase):
         self.assertTrue(predicate("Request declined. context left"))
 
 
+class TurnInterruptionTest(unittest.TestCase):
+    def test_waits_for_visible_draft_and_active_turn_before_interrupting(self):
+        check = harness.HarnessCheck.__new__(harness.HarnessCheck)
+        calls = []
+        check.send = Mock(side_effect=lambda *args, **kw: calls.append(("send", args[0])))
+        screens = iter(["› Run the read-only command sleep 30.", "Working (esc to interrupt)", "Turn interrupted"])
+
+        def wait(predicate, label, **kw):
+            text = next(screens)
+            self.assertTrue(predicate(text), label)
+            calls.append(("wait", label))
+            return text
+
+        check.wait = Mock(side_effect=wait)
+        check.interrupt_fixture_turn()
+        self.assertEqual([c[0] for c in calls], ["send", "wait", "send", "wait", "send", "wait"])
+        self.assertEqual(calls[2], ("send", b"\r"))
+        self.assertEqual(calls[4], ("send", b"\x03"))
+        active = check.send.call_args.kwargs["require"]
+        self.assertTrue(active("Working (esc to interrupt)"))
+        self.assertFalse(active("Command runner failed. context left"))
+
+    def test_no_interrupt_when_turn_never_becomes_active(self):
+        check = harness.HarnessCheck.__new__(harness.HarnessCheck)
+        check.send = Mock()
+        check.wait = Mock(side_effect=["draft", RuntimeError("no active turn")])
+        with self.assertRaisesRegex(RuntimeError, "no active turn"):
+            check.interrupt_fixture_turn()
+        self.assertNotIn(b"\x03", [c.args[0] for c in check.send.call_args_list])
+
+    def test_idle_after_slow_inspection_never_receives_interrupt(self):
+        for cls in (harness.HarnessCheck, harness.DesktopHarnessCheck):
+            with self.subTest(outer=cls.__name__):
+                check = cls.__new__(cls)
+                check.teardown = False
+                check.text = Mock(return_value="Command runner failed. context left")
+                check.drain = Mock()
+                check.gui_command = Mock()
+                with patch.object(harness.os, "write") as write:
+                    with self.assertRaisesRegex(RuntimeError, "no key sent"):
+                        check.send(b"\x03", require=lambda text: "esc to interrupt" in text.lower())
+                    write.assert_not_called()
+                check.gui_command.assert_not_called()
+                check.text.assert_called_once()
+
+
 class TranscriptPagingTest(unittest.TestCase):
     def fixture(self, initial, pages):
         check = harness.HarnessCheck.__new__(harness.HarnessCheck)
