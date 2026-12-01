@@ -91,6 +91,11 @@ gates remain separate from passing the existing product tests.
 
 The native metadata foundation is internal: `core.OpenNative` and `rpc.ServeNative`
 select Git-only discovery and versioned `buffer.inspect`/`buffer.save` commands.
+`buffer.edit` applies revision-checked placement, hide, move, split-ratio and
+split-order changes to one saved tab. Hidden terminals retain their identity;
+placing an existing terminal twice or hiding an active loan is rejected. These
+commands change saved arrangements only; live multi-pane composition, merge and
+borrow controls are still being implemented.
 They preserve per-worktree tab order, split arrangements, terminal ownership and
 loan placeholders across core restarts. Compound saves require every affected
 revision and commit atomically; they never launch, stop or resize programs.
@@ -110,7 +115,33 @@ bin/st-next terminal host stop --state "$PWD/.dev/native-host" --force
 ```
 
 The final command explicitly stops that host's programs, including unsaved
-editors. There is no native interactive attachment yet. Low-level `terminal
+editors. Attach to an existing terminal from any terminal emulator:
+
+```sh
+st native attach --state "$PWD/.dev/native-host" --terminal <id> --generation 1
+```
+
+Option-q detaches without stopping the program; Ctrl-a and Ctrl-c go directly
+to the child. This explicit entrypoint uses neither tmux nor fzf. Reattach to
+the same ID/generation to recover its current screen, including an unsaved
+editor, at the new terminal size. Only one attachment owns input and geometry;
+`--read-only` adds a viewer without resizing or typing. Exited programs retain
+their last screen and exit status until an explicit restart. The client restores
+terminal modes and the alternate screen on normal exit; after a forced client
+kill the outer terminal may need `reset`.
+The provisional binary still imports the legacy UI's startup color probe;
+terminals that ignore that query can add about five seconds before attachment.
+
+Screen updates use bounded, complete snapshots with geometry revisions; slow
+viewers coalesce updates while the host continues reading every PTY. Input has
+per-attachment leases, sequence numbers and acknowledgements. Unacknowledged
+input is never automatically replayed. Paste is limited to 64 KiB; an oversized
+bracketed paste is drained and rejected before sending it to the program. Mouse
+forwarding, advanced graphics and multi-pane composition are not implemented
+in this single-terminal client. Child clipboard, title and hyperlink escapes
+cannot pass through to the outer terminal.
+
+Low-level `terminal
 ensure`, `inspect`, `screen`, `stop` and `restart` consume a single JSON request
 on stdin, with the host's current `epoch` and a `launch` or `target` object.
 `launch` contains `request_id`, `terminal_id`, `generation` and `definition`;
@@ -126,6 +157,9 @@ definition and the next generation, after its old session has stopped.
 `core.OpenNative` exposes `terminal.launch`, `terminal.inspect`, `terminal.stop`
 and `terminal.restart`, using `StateDir/native-host`. Launch/restart first persist
 a controller intent, then reconcile the independent host's durable receipt.
+New execution attempts refresh Git discovery and require the saved cwd to remain
+inside the available owning worktree. Obsolete paths after a move/removal are
+rejected; retries of executed requests can still reconcile their receipts.
 Neither core startup nor these inspections automatically starts a host. A new
 host epoch reports old active receipts as `lost` and never replays them; host
 crash/reboot does not preserve PTYs. Stop inventories the owned job-control
