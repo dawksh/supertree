@@ -411,7 +411,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	if err = u.resize(); err != nil {
 		return err
 	}
-	poll := time.NewTicker(time.Second)
+	poll := time.NewTicker(5 * time.Second)
 	defer poll.Stop()
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
@@ -426,7 +426,16 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	dirty()
 	for {
 		u.advanceWorkflow()
+		var viewDone <-chan struct{}
+		if u.view != nil {
+			viewDone = u.view.Done()
+		}
 		select {
+		case <-viewDone:
+			u.closePanes()
+			u.view = nil
+			u.message = "View disconnected; detach and reconnect to reclaim input"
+			dirty()
 		case req := <-u.workflowRequests:
 			if u.workflowStep != nil {
 				req.done <- workflowResponse{err: fmt.Errorf("another workflow step is pending")}

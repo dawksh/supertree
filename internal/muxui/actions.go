@@ -36,6 +36,7 @@ type keymap struct {
 func actionCatalog() []clientAction {
 	actions := []clientAction{
 		{ID: "terminal.pick", Title: "Terminals: focus, restore hidden, inspect stopped"},
+		{ID: "terminal.retire", Title: "Release a hidden stopped terminal slot", Mutates: true, Interactive: true},
 		{ID: "macro.record", Title: "Start recording workspace workflow"},
 		{ID: "macro.stop", Title: "Stop recording workspace workflow"},
 		{ID: "macro.replay", Title: "Replay last recorded workflow"},
@@ -276,6 +277,11 @@ func (u *workspaceUI) dispatch(id actionID) {
 	switch id {
 	case "terminal.pick":
 		u.terminalPicker()
+	case "terminal.retire":
+		if u.recording != nil {
+			u.stopRecording()
+		}
+		u.retirePicker()
 	case "pane.copy":
 		u.startCopy()
 	case "detach":

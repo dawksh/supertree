@@ -11,9 +11,12 @@ import (
 // Notices coalesce paint work, never bytes entering the authoritative emulator.
 func (p *process) notifyLocked() {
 	for ch := range p.subscribers {
+		p.notices.Add(1)
 		select {
 		case ch <- struct{}{}:
+			p.noticePeak.Store(1)
 		default:
+			p.coalesced.Add(1)
 		}
 	}
 }

@@ -13,6 +13,7 @@ go -C "$bench_repo" test -c -o "$bench_build/workload.test" ./cmd/st-next
 bench_env=("ST_TEST_NATIVE_BINARY=$bench_build/st-next" "ST_NATIVE_PERF=1"
   "ST_NATIVE_PERF_OUTPUT=$bench_output/workload.json"
   "ST_NATIVE_PERF_REVISION=$(git -C "$bench_repo" rev-parse HEAD)"
+  "ST_NATIVE_PERF_SOAK_SECONDS=${ST_NATIVE_PERF_SOAK_SECONDS:-0}"
   "ST_NATIVE_PERF_TREES=${ST_NATIVE_PERF_TREES:-6}"
   "ST_NATIVE_PERF_SAMPLES=${ST_NATIVE_PERF_SAMPLES:-40}"
   "ST_NATIVE_PERF_IDLE_SECONDS=${ST_NATIVE_PERF_IDLE_SECONDS:-3}")
@@ -23,7 +24,7 @@ else
 fi
 cd "$bench_repo/cmd/st-next"
 bash "$bench_repo/scripts/test-local.sh" -- env "${bench_env[@]}" "$bench_build/workload.test" \
-  -test.run='^TestNativePerformanceWorkload$' -test.v -test.timeout=10m \
+  -test.run='^TestNativePerformanceWorkload$' -test.v -test.timeout=40m \
   > "$bench_output/workload.log" 2>&1
 python3 - "$bench_output/workload.json" <<'PY'
 import json, sys

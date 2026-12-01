@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/dawksh/supertree/internal/command"
 )
@@ -11,6 +13,45 @@ type Document struct {
 	ID       string
 	Revision int64
 	Data     json.RawMessage
+}
+
+// Document uses the existing (kind,id) primary key; callers need not load
+// historical private payloads to inspect one active operation.
+func (s *Store) Document(ctx context.Context, kind, id string) (Document, bool, error) {
+	var d Document
+	var data string
+	err := s.db.QueryRowContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? AND id=?", kind, id).Scan(&d.ID, &d.Revision, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return d, false, nil
+	}
+	d.Data = json.RawMessage(data)
+	return d, err == nil, err
+}
+
+func (s *Store) CountDocuments(ctx context.Context, kind string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM documents WHERE kind=?", kind).Scan(&n)
+	return n, err
+}
+
+// PendingDocuments uses the phase index without reading completed histories.
+func (s *Store) PendingDocuments(ctx context.Context, kind string) ([]Document, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? AND json_extract(data,'$.phase') IS NOT 'complete' ORDER BY id", kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []Document{}
+	for rows.Next() {
+		var d Document
+		var data string
+		if err = rows.Scan(&d.ID, &d.Revision, &data); err != nil {
+			return nil, err
+		}
+		d.Data = json.RawMessage(data)
+		result = append(result, d)
+	}
+	return result, rows.Err()
 }
 
 func (s *Store) Documents(ctx context.Context, kind string) ([]Document, error) {

@@ -31,10 +31,17 @@ type Diagnostics struct {
 	Repaired  bool     `json:"repaired,omitempty"`
 }
 
-// diagnostics runs under the host mutex, without disk/network IO.
+// diagnostics runs under the host mutex; its indexed count reads no definitions
+// or terminal output and performs no network IO.
 func (h *host) diagnostics() Diagnostics {
 	s := h.inventory()
-	d := Diagnostics{Directory: h.dir, Running: true, Reachable: true, Host: &s, Journal: "valid", Receipts: len(h.journal.Receipts), Draining: h.draining, Writers: []string{}, Views: []string{}, Pending: []string{}, Problems: []string{}, Next: []string{}}
+	d := Diagnostics{Directory: h.dir, Running: true, Reachable: true, Host: &s, Journal: "valid", Draining: h.draining, Writers: []string{}, Views: []string{}, Pending: []string{}, Problems: []string{}, Next: []string{}}
+	var countErr error
+	d.Receipts, countErr = h.ledger.count()
+	if countErr != nil {
+		d.Journal = "invalid"
+		d.Problems = append(d.Problems, "Receipt index could not be inspected.")
+	}
 	for id := range h.writers {
 		d.Writers = append(d.Writers, id)
 	}
@@ -100,7 +107,12 @@ func Diagnose(ctx context.Context, dir string) (Diagnostics, error) {
 	} else if j.Receipts == nil {
 		d.Journal = "absent"
 	} else {
-		d.Journal, d.Receipts = "valid", len(j.Receipts)
+		d.Journal = "valid"
+		d.Receipts, err = receiptCount(dir)
+		if err != nil {
+			d.Journal = "invalid"
+			d.Problems = append(d.Problems, "Receipt count could not be inspected.")
+		}
 	}
 	return d, nil
 }

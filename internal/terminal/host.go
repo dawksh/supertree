@@ -46,14 +46,32 @@ type host struct {
 	viewChanges   map[string]bool
 	writerHandles map[string]*writerHandle
 	writers       map[string]string
-	// Private failure-injection seam: production always uses atomicJournal.
-	save func(string, journal) error
+	// Private failure-injection seam; production commits the indexed ledger.
+	save     func(string, journal) error
+	ledger   *receiptLedger
+	capacity Capacity
 }
 
 func loadHost(dir string) (*host, error) {
-	h := &host{dir: dir, current: map[string]string{}, processes: map[string]*process{}, writers: map[string]string{}, bindings: map[string]Binding{}, prepared: map[string]Placement{}, fences: map[string]chan struct{}{}, viewClaims: map[string]ViewClaim{}, viewHandles: map[string]net.Conn{}, viewChanges: map[string]bool{}, writerHandles: map[string]*writerHandle{}, save: atomicJournal}
-	h.journal = journal{Version: 1, Epoch: token(), Receipts: map[string]receipt{}}
-	old, err := readJournal(dir)
+	h := &host{dir: dir, current: map[string]string{}, processes: map[string]*process{}, writers: map[string]string{}, bindings: map[string]Binding{}, prepared: map[string]Placement{}, fences: map[string]chan struct{}{}, viewClaims: map[string]ViewClaim{}, viewHandles: map[string]net.Conn{}, viewChanges: map[string]bool{}, writerHandles: map[string]*writerHandle{}}
+	capacity, err := readCapacity(dir)
+	if err != nil {
+		return nil, err
+	}
+	h.capacity = capacity
+	h.ledger, err = openReceiptLedger(dir, capacity)
+	if err != nil {
+		return nil, err
+	}
+	loaded := false
+	defer func() {
+		if !loaded {
+			_ = h.ledger.db.Close()
+		}
+	}()
+	h.save = h.ledger.snapshot
+	h.journal = journal{Version: 2, Epoch: token(), Receipts: map[string]receipt{}}
+	old, err := h.ledger.current()
 	if err != nil {
 		return nil, err
 	}
@@ -73,18 +91,19 @@ func loadHost(dir string) (*host, error) {
 			h.current[r.Info.TerminalID] = id
 		}
 	}
-	if len(h.current) > MaxTerminals {
+	if len(h.current) > h.capacity.Terminals || int64(len(h.current))*ReservationBytes > h.capacity.MemoryMiB<<20 {
 		return nil, failure("invalid_state", "terminal inventory exceeds namespace bound")
 	}
 	if err := h.save(dir, h.journal); err != nil {
 		return nil, err
 	}
+	loaded = true
 	return h, nil
 }
 
 // readJournal validates without advancing the epoch or rewriting private state.
 // Diagnostics and endpoint repair must never adopt receipts by loading a host.
-func readJournal(dir string) (journal, error) {
+func readLegacyJournal(dir string) (journal, error) {
 	var old journal
 	f, err := openPrivate(filepath.Join(dir, "receipts.json"), unix.O_RDONLY)
 	if err == nil {
@@ -98,7 +117,7 @@ func readJournal(dir string) (journal, error) {
 		}
 		dec := json.NewDecoder(bytes.NewReader(b))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&old) != nil || dec.Decode(new(any)) != io.EOF || old.Version != 1 || !identifier(old.Epoch) || len(old.Receipts) > MaxReceipts || old.Receipts == nil {
+		if dec.Decode(&old) != nil || dec.Decode(new(any)) != io.EOF || old.Version != 1 || !identifier(old.Epoch) || len(old.Receipts) > 128 || old.Receipts == nil {
 			return old, failure("invalid_state", "terminal receipt journal is invalid; preserve it for explicit recovery")
 		}
 		generations := map[string]map[int64]bool{}
@@ -126,6 +145,18 @@ func readJournal(dir string) (journal, error) {
 }
 
 func atomicJournal(dir string, j journal) error {
+	if j.Version == 2 {
+		capacity, err := readCapacity(dir)
+		if err != nil {
+			return err
+		}
+		l, err := connectLedger(dir, true, capacity)
+		if err != nil {
+			return err
+		}
+		defer l.db.Close()
+		return l.snapshot(dir, j)
+	}
 	b, err := json.Marshal(j)
 	if err != nil {
 		return err
@@ -171,10 +202,12 @@ func (h *host) info(r receipt) Info {
 	return r.Info
 }
 func (h *host) inventory() Status {
-	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.processes)) * ReservationBytes}
+	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.current)) * ReservationBytes}
 	result.Directory = h.dir
 	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1", "terminal-retire-v1", "session-activity-v1")
 	result.Capabilities = append(result.Capabilities, "native-view-takeover-v1", "host-drain-v1", "host-diagnostics-v1", "history-snapshot-v1", "focus-events-v1")
+	result.Capabilities = append(result.Capabilities, "indexed-receipts-v2", "host-capacity-v1", "terminal-metrics-v1")
+	result.Capabilities = append(result.Capabilities, "terminal-retire-replay-v1")
 	for _, id := range h.current {
 		result.Terminals = append(result.Terminals, h.info(h.journal.Receipts[id]))
 	}
@@ -197,7 +230,21 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 	if err := l.Definition.Validate(); err != nil {
 		return Info{}, err
 	}
-	if old, ok := h.journal.Receipts[l.RequestID]; ok {
+	old, ok := h.journal.Receipts[l.RequestID]
+	if !ok {
+		var err error
+		old, ok, err = h.ledger.lookup(l.RequestID)
+		if err != nil {
+			return Info{}, failure("invalid_state", "receipt lookup failed; preserve replay history")
+		}
+		if old.Info.HostEpoch != h.journal.Epoch {
+			old.Info.PID = 0
+			if old.Info.State == "running" || old.Info.State == "starting" {
+				old.Info.State = "lost"
+			}
+		}
+	}
+	if ok {
 		if old.Fingerprint != fingerprint(l) {
 			return Info{}, failure("conflict", "request ID was already used with another launch")
 		}
@@ -209,13 +256,19 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 	if h.draining {
 		return Info{}, failure("host_draining", "host is drained; existing programs remain usable; explicitly resume admission before a new launch or restart")
 	}
-	for _, old := range h.journal.Receipts {
-		if old.Retired && old.Info.TerminalID == l.TerminalID {
-			return Info{}, failure("terminal_retired", "retired terminal identities cannot be reused")
-		}
+	isRetired, err := h.ledger.isRetired(l.TerminalID, 0)
+	if err != nil {
+		return Info{}, failure("invalid_state", "terminal identity lookup failed")
 	}
-	if len(h.journal.Receipts) >= MaxReceipts {
-		return Info{}, failure("resource_limit", "terminal receipt limit reached; use an explicitly new namespace")
+	if isRetired {
+		return Info{}, failure("terminal_retired", "retired terminal identities cannot be reused")
+	}
+	receiptCount, err := h.ledger.count()
+	if err != nil {
+		return Info{}, err
+	}
+	if receiptCount >= h.capacity.Receipts {
+		return Info{}, failure("resource_limit", "terminal receipt quota reached; existing programs remain usable")
 	}
 	var retired *process
 	if previous, ok := h.current[l.TerminalID]; ok {
@@ -251,7 +304,7 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 		}
 	} else if restart || l.Generation != 1 {
 		return Info{}, failure("conflict", "new terminals start at generation 1")
-	} else if len(h.current) >= MaxTerminals {
+	} else if len(h.current) >= h.capacity.Terminals || int64(len(h.current)+1)*ReservationBytes > h.capacity.MemoryMiB<<20 {
 		return Info{}, failure("resource_limit", "terminal namespace reservation budget reached")
 	}
 	if err := ctx.Err(); err != nil {
@@ -265,6 +318,7 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 		return Info{}, err
 	}
 	h.current[l.TerminalID] = l.RequestID
+	h.pruneReceipts()
 	if retired != nil {
 		retired.dispose()
 		delete(h.processes, l.TerminalID)
@@ -328,6 +382,15 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 		return responseError(failure("stale_epoch", "host epoch changed; reconcile inventory without replaying input or launches")), false
 	}
 	switch req.Op {
+	case "capacity":
+		c := h.capacity
+		return Response{Capacity: &c}, false
+	case "metrics":
+		m, err := h.metrics()
+		if err != nil {
+			return responseError(err), false
+		}
+		return Response{Metrics: &m}, false
 	case "diagnostics", "drain", "resume":
 		if req.Op != "diagnostics" {
 			h.draining = req.Op == "drain"
@@ -427,6 +490,15 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 func (h *host) retire(t *Target) error {
 	r, p, err := h.target(t)
 	if err != nil {
+		if t != nil && identifier(t.TerminalID) && t.Generation > 0 {
+			retired, e := h.ledger.isRetired(t.TerminalID, t.Generation)
+			if e != nil {
+				return failure("receipt_uncertain", "could not reconcile retirement; preserve the pending intent")
+			}
+			if retired {
+				return nil
+			}
+		}
 		return err
 	}
 	id := r.Info.TerminalID
@@ -454,6 +526,7 @@ func (h *host) retire(t *Target) error {
 	}
 	h.journal = next
 	delete(h.current, id)
+	h.pruneReceipts()
 	delete(h.bindings, id)
 	if p != nil {
 		delete(h.processes, id)
@@ -476,4 +549,17 @@ func (h *host) close() {
 	}
 	h.mu.Unlock()
 	h.workers.Wait()
+	if h.ledger != nil {
+		_ = h.ledger.db.Close()
+	}
+}
+
+// Only current definitions stay in memory. Replays query indexed compact
+// outcomes; old request IDs and retired identities remain durable on disk.
+func (h *host) pruneReceipts() {
+	for id, r := range h.journal.Receipts {
+		if h.current[r.Info.TerminalID] != id {
+			delete(h.journal.Receipts, id)
+		}
+	}
 }

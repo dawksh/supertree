@@ -95,8 +95,20 @@ func (c *Core) registerNativePanes(r *command.Registry) error {
 	}
 	return nil
 }
-func (c *Core) placementOperations(ctx context.Context) (map[string]placementOperation, map[string]int64, error) {
-	docs, err := c.store.Documents(ctx, placementOperationKind)
+func (c *Core) placementOperations(ctx context.Context, ids ...string) (map[string]placementOperation, map[string]int64, error) {
+	docs, err := c.store.PendingDocuments(ctx, placementOperationKind)
+	if len(ids) > 0 {
+		docs = nil
+		for _, id := range ids {
+			d, ok, e := c.store.Document(ctx, placementOperationKind, id)
+			if e != nil {
+				return nil, nil, e
+			}
+			if ok {
+				docs = append(docs, d)
+			}
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -113,6 +125,19 @@ func (c *Core) placementOperations(ctx context.Context) (map[string]placementOpe
 	return ops, revs, nil
 }
 func (c *Core) checkNativeReservations(ctx context.Context, ids []string, except string) error {
+	retirements, err := c.store.PendingDocuments(ctx, retirementKind)
+	if err != nil {
+		return err
+	}
+	for _, d := range retirements {
+		var intent retirementIntent
+		if json.Unmarshal(d.Data, &intent) != nil || !intent.valid() {
+			return fmt.Errorf("invalid pending terminal retirement")
+		}
+		if slices.Contains(ids, intent.Args.WorkspaceID) {
+			return &command.Error{Code: "placement_pending", Message: "workspace has a pending retirement; inspect native.session to reconcile it"}
+		}
+	}
 	ops, _, err := c.placementOperations(ctx)
 	if err != nil {
 		return err
@@ -173,6 +198,9 @@ func (c *Core) hostCall(ctx context.Context, epoch, op string, p *terminal.Place
 	return terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: op, Epoch: epoch, Placement: p})
 }
 func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
+	if err := c.reconcileRetirements(ctx); err != nil {
+		return NativeSession{}, err
+	}
 	response, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "hello"})
 	if err != nil {
 		return NativeSession{}, err
@@ -236,7 +264,18 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 	inspected, err := c.inspectBuffers(ctx, "")
 	snapshot, _ := c.Snapshot("")
 	programs := []NativeProgram{}
-	intents, loadErr := c.store.Documents(ctx, terminalIntentKind)
+	intents := []store.Document{}
+	var loadErr error
+	for _, info := range response.Status.Terminals {
+		d, ok, e := c.store.Document(ctx, terminalIntentKind, info.RequestID)
+		if e != nil {
+			loadErr = e
+			break
+		}
+		if ok {
+			intents = append(intents, d)
+		}
+	}
 	if loadErr == nil {
 		for _, doc := range intents {
 			var intent terminalIntent
@@ -278,7 +317,7 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 	sum := sha256.Sum256(raw)
 	fingerprint := fmt.Sprintf("%x", sum)
 	id := "placement_" + fmt.Sprintf("%x", sha256.Sum256([]byte(args.RequestID)))[:32]
-	ops, revs, err := c.placementOperations(ctx)
+	ops, revs, err := c.placementOperations(ctx, id)
 	if err != nil {
 		return Buffers{}, err
 	}
@@ -295,7 +334,11 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 	if _, err = terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "view.check", Epoch: host.Status.Epoch, Claim: &terminal.ViewClaim{WorkspaceID: args.WorkspaceID, Token: args.View}}); err != nil {
 		return Buffers{}, err
 	}
-	if len(ops) >= terminal.MaxReceipts {
+	count, err := c.store.CountDocuments(ctx, placementOperationKind)
+	if err != nil {
+		return Buffers{}, err
+	}
+	if count >= terminal.MaxReceipts {
 		return Buffers{}, &command.Error{Code: "resource_limit", Message: "placement operation journal is full; retained IDs cannot be forgotten safely"}
 	}
 	ids := []string{}
@@ -395,8 +438,19 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 		}
 		docs, err = buffer.Return(docs, args.LoanID)
 	case "pane.split":
-		if len(host.Status.Terminals) >= terminal.MaxTerminals {
-			return Buffers{}, &command.Error{Code: "resource_limit", Message: fmt.Sprintf("host retains %d terminal IDs, including stopped programs; hiding does not free a slot, removing a worktree does", terminal.MaxTerminals)}
+		limit := terminal.MaxTerminals
+		if slices.Contains(host.Status.Capabilities, "host-capacity-v1") {
+			capacity, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "capacity", Epoch: host.Status.Epoch})
+			if err != nil {
+				return Buffers{}, err
+			}
+			if capacity.Capacity == nil {
+				return Buffers{}, &command.Error{Code: "invalid_state", Message: "host returned no capacity"}
+			}
+			limit = capacity.Capacity.Terminals
+		}
+		if len(host.Status.Terminals) >= limit {
+			return Buffers{}, &command.Error{Code: "resource_limit", Message: fmt.Sprintf("host retains %d terminal IDs; explicitly retire a hidden stopped terminal to release a slot", limit)}
 		}
 		if args.Definition == nil || args.Definition.WorkspaceID != args.WorkspaceID {
 			return invalid("fresh split requires an explicit owned launch definition")
@@ -577,7 +631,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		if err != nil {
 			// Inspect the journal before aborting: a lost commit acknowledgement must
 			// never roll back a compound edit that reached SQLite.
-			current, revs, readErr := c.placementOperations(ctx)
+			current, revs, readErr := c.placementOperations(ctx, id)
 			if readErr != nil {
 				return Buffers{}, err
 			}

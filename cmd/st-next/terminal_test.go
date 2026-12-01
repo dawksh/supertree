@@ -293,3 +293,37 @@ func TestNativeHostStartupLockSurvivesInitiatorDeath(t *testing.T) {
 		t.Fatal("initiator death launched another host")
 	}
 }
+
+func TestTerminalCapacityCLIValidatesAndRoundTripsStoppedConfiguration(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "host")
+	ctx := context.Background()
+	capacity := terminal.DefaultCapacity()
+	capacity.Terminals, capacity.MemoryMiB = 64, 4096
+	payload, err := json.Marshal(capacity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err = terminalCommand(ctx, []string{"host", "configure", "--state", dir}, bytes.NewReader(payload), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range [][]byte{
+		[]byte(`{"version":1,"terminals":64,"memory_mib":4096,"receipts":4096,"ledger_mib":128,"unknown":true}`),
+		[]byte(`{"version":1,"terminals":129,"memory_mib":4096,"receipts":4096,"ledger_mib":128}`),
+		append(append([]byte{}, payload...), []byte(` {}`)...),
+		bytes.Repeat([]byte(" "), 4097),
+	} {
+		out.Reset()
+		if err = terminalCommand(ctx, []string{"host", "configure", "--state", dir}, bytes.NewReader(invalid), &out); err == nil || out.Len() != 0 {
+			t.Fatal("invalid capacity was accepted or emitted success", err)
+		}
+	}
+	out.Reset()
+	if err = terminalCommand(ctx, []string{"host", "capacity", "--state", dir}, bytes.NewReader(nil), &out); err != nil {
+		t.Fatal(err)
+	}
+	var got terminal.Capacity
+	if err = json.Unmarshal(out.Bytes(), &got); err != nil || got != capacity {
+		t.Fatal("capacity changed after rejected input", got, err)
+	}
+}

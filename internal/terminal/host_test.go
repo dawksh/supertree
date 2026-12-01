@@ -466,9 +466,17 @@ func TestRetireFreesStoppedTerminalSlotsOnly(t *testing.T) {
 	if state("done_1") != "absent" {
 		t.Fatal("retired terminal is still listed")
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "receipts.json"))
-	var saved journal
-	if err != nil || json.Unmarshal(data, &saved) != nil || !saved.Receipts["req_done_1"].Retired {
+	capacity, err := readCapacity(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, err := connectLedger(dir, false, capacity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.db.Close()
+	saved, found, err := ledger.lookup("req_done_1")
+	if err != nil || !found || !saved.Retired {
 		t.Fatalf("retirement lost its durable replay guard: %v", err)
 	}
 	old := testLaunch(dir, "done_1", "exit 0")
