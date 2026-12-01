@@ -453,7 +453,14 @@ Stage 10 verification (2026-12-01) is scoped to these checks:
 |---|---|---|
 | macOS arm64, WezTerm `20240203-110809-5046fc22`, Codex `0.172.0` | Real multiline/Unicode paste, model submission, transcript paging, interruption, client death/reconnect with the same conversation, approval UI and declined write; isolated full vet/race/shell suite. | Broader daily use and other terminal profiles, including cmux. |
 | macOS and Linux amd64, Nvim `0.11.3`, Vim `9.1`, Bash and Zsh `5.9` | Real unsaved editor text and resize, shell suspend/foreground/interrupt, host/UI tests, input-mode fixtures, terminal cleanup after detach and rejected oversized paste. Linux tests use a private binary/runtime without installing Go or a terminal app. | Other versions, distributions and personal editor/shell configuration. |
-| Plain SSH to Linux | Keyboard attachment, frozen history and explicit clipboard-write transport, unchanged host/program identities after reattachment and exactly-once acknowledged fixture input. | Live Linux Codex `0.171.0` model/approval sequence: stopped by that account's quota guard before model calls. |
+| Plain SSH to Linux, Codex `0.171.0`, `gpt-6-luna` | All eight authenticated harness checks: startup, multiline/Unicode paste, real model submission, transcript paging, same conversation/programs after client death, active-turn interruption, real approval UI and declined write. Frozen history/copy transport and exactly-once fixture input also passed. | Other SSH clients and latency profiles. |
+
+Live acceptance requires a complete Codex installation with its matching helper
+executables beside the CLI. The Linux run used a private complete bundle via
+`--codex-bin`; a standalone CLI missing `codex-code-mode-host` could render and
+chat but could not execute commands. The verifier observes an active turn and
+checks it again immediately before sending an interrupt. If the observed turn
+has completed, it refuses the key instead of sending Ctrl-c to an idle harness.
 
 Low-level `terminal
 ensure`, `inspect`, `screen`, `stop` and `restart` consume a single JSON request

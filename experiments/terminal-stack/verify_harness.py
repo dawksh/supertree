@@ -198,9 +198,15 @@ class HarnessCheck:
             os.close(self.fd)
             raise RuntimeError("attach exited while awaiting input, status " + str(status))
 
-    def send(self, data, paste=False):
+    def guard_input(self, require=None):
         if not self.teardown:
-            self.guard_quota(self.text())
+            text = self.text()
+            self.guard_quota(text)
+            if require is not None and not require(text):
+                raise RuntimeError("fixture input precondition changed; no key sent")
+
+    def send(self, data, paste=False, require=None):
+        self.guard_input(require)
         self.drain()
         if isinstance(data, str):
             data = data.encode()
@@ -243,6 +249,20 @@ class HarnessCheck:
         self.send(b"\x1b")  # Decline in the real harness; never auto-approve.
         self.wait(lambda text: "Yes, proceed" not in text and "esc to interrupt" not in text.lower(),
                   "declined approval finishes without exiting the harness", timeout=30)
+
+    def interrupt_fixture_turn(self):
+        self.send("Run the read-only command sleep 30. Do not write files or make network requests.", paste=True)
+        self.wait(lambda text: re.search(r"^\s*› Run the read-only command sleep 30\.", text, re.M),
+                  "interrupt fixture draft is visible")
+        self.send(b"\r")
+        active = lambda text: "esc to interrupt" in text.lower()
+        self.wait(active, "active fixture turn before interrupt", timeout=30)
+        # SSH inspection itself can take longer than a model turn. Recheck
+        # activity in the same screen read used by the final input guard;
+        # Ctrl-C on an idle Codex prompt can exit the harness instead.
+        self.send(b"\x03", require=active)
+        self.wait(lambda text: "interrupted" in text.lower() or "cancelled" in text.lower(),
+                  "real turn interruption", timeout=20)
 
     def compose_initial_draft(self):
         for attempt in range(2):
@@ -328,12 +348,7 @@ class HarnessCheck:
         if [f["PID"] for f in self.frames()] != self.pids:
             raise RuntimeError("client reconnect replaced a program")
         self.observe("same_authenticated_conversation_after_client_death")
-        self.send("Run the read-only command sleep 30. Do not write files or make network requests.", paste=True)
-        time.sleep(.3)
-        self.send(b"\r")
-        time.sleep(3)
-        self.send(b"\x03")
-        self.wait(lambda text: "interrupted" in text.lower() or "cancelled" in text.lower(), "real turn interruption", timeout=20)
+        self.interrupt_fixture_turn()
         self.observe("real_turn_interruption")
         marker = self.workspace + "/approval-marker"
         prompt = "For this terminal approval test, request explicit human approval to run exactly " + shlex.join(["sh", "-c", "printf approved > " + shlex.quote(marker)]) + ". The sandbox is read-only. Do not use apply_patch or any alternative command. If declined, stop."
@@ -425,9 +440,8 @@ class DesktopHarnessCheck(HarnessCheck):
     def text(self):
         return self.gui_command("get-text")
 
-    def send(self, data, paste=False):
-        if not self.teardown:
-            self.guard_quota(self.text())
+    def send(self, data, paste=False, require=None):
+        self.guard_input(require)
         if isinstance(data, bytes):
             data = data.decode("utf-8")
         if self.args.outer == "wezterm":
