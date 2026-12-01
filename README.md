@@ -675,7 +675,7 @@ fixture children and are neither a hard memory cap nor a peak measurement.
 The 20-worktree/60-terminal target, durable history beyond the current limits,
 intermediate-frame counters and prolonged soak tests remain unverified here.
 
-Stage 12A sample, December 1, 2026: Go 1.24.6, 40 samples per latency path,
+Initial Stage 12A sample, December 1, 2026: Go 1.24.6, 40 samples per latency path,
 eight reconnects, ten-second idle interval, six trees/19 terminals. The local
 reference is an Apple M3 Pro (11 logical CPUs, Darwin 27 arm64); the Linux
 reference is `u1` (two vCPUs, Xeon E5-2660 v2, Linux 6.8 amd64). Neither machine
@@ -701,10 +701,22 @@ The host now observes shared child-exit notifications with a conservative
 one-second fallback, preserving unreaped session leaders while background jobs
 remain. Reusing blank chrome cells also reduced measured composition allocation
 from 1.42 MB/9,947 allocations to 0.75 MB/4,025 allocations per frame.
-The current decoder waits 50 ms for short escape/Option sequences, contributing
-to the switching results. The proposed one-frame visible-switch, aggregate idle
-CPU below 1%, and noisy-input latency below 50 ms on Linux are not yet met.
-These samples do not establish physical-display latency or long-running stability.
+Those initial samples include the decoder's 50 ms wait for short Option
+sequences. A subsequent input-reader change normalizes complete, unambiguous
+ASCII Option packets to equivalent key events without that wait. Standalone
+Escape, fragmented packets, ambiguous prefixes, controls, Unicode and literal
+paste keep the original decoding path and timeout. No new terminal keyboard
+mode is advertised and no terminal configuration is required.
+
+With the same workload, tab-switch p95 became 18.8 ms on the Mac and 60.5 ms on
+the Linux VM; worktree-switch p95 became 36.9 ms and 82.2 ms respectively. Quiet /
+noisy echo p95 in that follow-up was 19.1 / 18.9 ms on the Mac and 52.0 / 77.6 ms
+on the VM; reconnect p95 was 49.0 / 232.1 ms. CPU and scheduling vary on these
+shared machines: follow-up client/control/host idle CPU was 0.3/2.4/0.9% and
+0.4/2.2/1.2%, with zero idle terminal writes on both. The proposed one-frame
+visible-switch, aggregate idle CPU below 1%, and noisy-input latency below 50 ms
+on Linux are not yet met. These samples do not establish physical-display
+latency or long-running stability.
 
 Try this checkout through the usual worktree, agent, Neovim, and shell workflow.
 The Go controls are an optional addition to that workspace.
