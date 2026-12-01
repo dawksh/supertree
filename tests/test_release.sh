@@ -36,13 +36,30 @@ assert_equal "$(choose_channel '' v0.5.0 v0.4.37)" canary
 # Run the release palette gate on the real checkout in PR CI as well.
 installer_colours_match "$ROOT" || exit 1
 
-src=$(mktemp -d)
+src=$(mktemp -d "${TMPDIR:-/tmp}/st-release-check.XXXXXX")
 trap 'rm -rf "$src"' EXIT
 mkdir -p "$src/bin/st-lib" "$src/tests" "$src/scripts"
 for file in bin/st bin/st-lib/00-core.sh bin/st-lib/05-ui.sh install.sh scripts/release.sh tests/test_ok.sh; do
   printf 'true\n' > "$src/$file"
 done
 check_source "$src" || { printf 'rejected a passing source tree\n' >&2; exit 1; }
+[ "$(git -C "$src" rev-parse --show-toplevel)" = "$(cd "$src" && pwd -P)" ] || {
+  printf 'release source inherited a parent repository\n' >&2; exit 1;
+}
+snapshot=$(git -C "$src" rev-parse HEAD)
+printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' \
+  'cd "$(dirname "$0")/.."' \
+  'test "$(git rev-parse --show-toplevel)" = "$(pwd -P)"' \
+  'test -f bin/st' > "$src/scripts/test-local.sh"
+check_source "$src" || { printf 'archive source runner needs its own repository\n' >&2; exit 1; }
+[ "$(git -C "$src" rev-parse HEAD)" = "$snapshot" ] || {
+  printf 'source checks changed an existing repository commit\n' >&2; exit 1;
+}
+printf 'exit 1\n' > "$src/scripts/test-local.sh"
+if check_source "$src" 2>/dev/null; then
+  printf 'accepted a failing isolated source runner\n' >&2; exit 1
+fi
+rm "$src/scripts/test-local.sh"
 printf 'exit 1\n' > "$src/tests/test_broken.sh"
 if check_source "$src" 2>/dev/null; then
   printf 'accepted a source tree with a failing test\n' >&2

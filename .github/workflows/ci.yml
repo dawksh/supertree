@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   go:
+    # The top of a native stack contains every layer; standalone PRs and manual
+    # runs still execute the full matrix.
+    if: ${{ !github.event.pull_request.stack || github.event.pull_request.stack.position == github.event.pull_request.stack.size }}
     name: Go tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
@@ -49,6 +52,7 @@ jobs:
           "$RUNNER_TEMP/st-release/st-next-$(go env GOHOSTOS)-$(go env GOHOSTARCH)" --version |
             grep -Fx "st-next v0.0.0-test ($GITHUB_SHA)"
   test:
+    if: ${{ !github.event.pull_request.stack || github.event.pull_request.stack.position == github.event.pull_request.stack.size }}
     name: Shell tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
