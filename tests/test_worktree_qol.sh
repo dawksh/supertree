@@ -271,4 +271,80 @@ ST_TEST_SESSIONS=$hashed_alpha "$ROOT/bin/st" down demo/alpha > "$TEST_ROOT/down
 grep -qxF "kill-session -t =$hashed_alpha" "$ST_TEST_LOG" || fail 'down did not close the old hashed session'
 if grep -q '^rename-session ' "$ST_TEST_LOG"; then fail 'down renamed a session'; fi
 
+# Native creation: stdout carries only the path, setup output goes to stderr,
+# and nothing opens tmux. Exit status separates setup failure from no worktree.
+printf 'x\n' > "$TEST_ROOT/demo/.env"
+: > "$ST_TEST_LOG"
+created=$(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" _create gamma 2> "$TEST_ROOT/create.err") ||
+  fail "_create failed: $(cat "$TEST_ROOT/create.err")"
+created_gamma=$created
+[ "$(printf '%s\n' "$created" | wc -l | tr -d ' ')" = 1 ] && [ -d "$created" ] ||
+  fail "_create stdout was not one worktree path: $created"
+[ "$(git -C "$created" branch --show-current)" = gamma ] || fail '_create made the wrong branch'
+[ -f "$created/.env" ] || fail '_create skipped bootstrap'
+if grep -Eq '^(new-session|new-window|attach|switch-client)' "$ST_TEST_LOG"; then fail '_create opened tmux'; fi
+rm "$TEST_ROOT/demo/.env"
+printf 'ST_POST_CREATE='\''printf HOOK_STDOUT; exit 7'\''\n' > "$TEST_ROOT/demo/.supertree"
+(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" trust > /dev/null 2>&1) || fail 'could not trust fixture config'
+if created=$(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" _create delta 2> "$TEST_ROOT/create.err"); then
+  fail '_create hid a failed post-create hook'
+fi
+[ -d "$created" ] && [ "$(git -C "$created" branch --show-current)" = delta ] ||
+  fail "_create did not report the kept worktree after a failed hook: $created"
+grep -q HOOK_STDOUT "$TEST_ROOT/create.err" || fail 'hook output did not reach stderr'
+printf '# changed\n' >> "$TEST_ROOT/demo/.supertree"
+if created=$(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" _create untrusted-native 2> "$TEST_ROOT/create.err"); then
+  fail '_create used an untrusted config'
+fi
+[ -z "$created" ] || fail "_create reported a path for an untrusted config: $created"
+if git -C "$TEST_ROOT/demo" show-ref --verify --quiet refs/heads/untrusted-native; then fail '_create made a branch without trust'; fi
+rm "$TEST_ROOT/demo/.supertree"
+
+# A hook's background job must not hold the path channel open: the caller
+# reads _create's stdout to EOF.
+printf 'ST_POST_CREATE='\''sleep 8 > /dev/null 2>&1 &'\''\n' > "$TEST_ROOT/demo/.supertree"
+(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" trust > /dev/null 2>&1) || fail 'could not trust background-hook config'
+started=$SECONDS
+created=$(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" _create bg-hook 2> "$TEST_ROOT/create.err") ||
+  fail "_create with a background hook failed: $(cat "$TEST_ROOT/create.err")"
+[ $((SECONDS - started)) -lt 6 ] || fail '_create waited for a hook background job'
+[ -d "$created" ] || fail '_create with a background hook lost its path'
+rm "$TEST_ROOT/demo/.supertree"
+
+# Native removal runs the same guards first: --check refuses dirty work with
+# exit 3 and never removes anything, even when the tree is clean.
+gamma_dir=$created_gamma
+rm -f "$gamma_dir/.env"
+(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" rm gamma --check > "$TEST_ROOT/check.out" 2>&1) || fail "rm --check refused a clean tree: $(cat "$TEST_ROOT/check.out")"
+[ -d "$gamma_dir" ] || fail 'rm --check removed a tree'
+printf 'dirty\n' > "$gamma_dir/untracked.txt"
+status=0
+(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" rm gamma --check > /dev/null 2>&1) || status=$?
+[ "$status" = 3 ] || fail "rm --check did not refuse dirty work with exit 3 (got $status)"
+[ -d "$gamma_dir" ] || fail 'rm --check removed a dirty tree'
+rm "$gamma_dir/untracked.txt"
+
+# Native removal refuses an open tmux session rather than closing it, and
+# never closes one when none is open.
+gamma_native_session=$("$ROOT/bin/st" _sessions | grep '/gamma$')
+status=0
+(cd "$TEST_ROOT/demo" && ST_TEST_SESSIONS=$gamma_native_session "$ROOT/bin/st" rm gamma --native --check > "$TEST_ROOT/native-rm.out" 2>&1) || status=$?
+[ "$status" != 0 ] && grep -q 'open tmux session' "$TEST_ROOT/native-rm.out" ||
+  fail "native rm --check ignored an open tmux session: $(cat "$TEST_ROOT/native-rm.out")"
+: > "$ST_TEST_LOG"
+if (cd "$TEST_ROOT/demo" && ST_TEST_SESSIONS=$gamma_native_session "$ROOT/bin/st" rm gamma --native --yes > "$TEST_ROOT/native-rm.out" 2>&1); then
+  fail 'native rm removed a tree with an open tmux session'
+fi
+[ -d "$gamma_dir" ] || fail 'refused native rm removed the tree'
+: > "$ST_TEST_LOG"
+(cd "$TEST_ROOT/demo" && "$ROOT/bin/st" rm gamma --native --yes > "$TEST_ROOT/native-rm.out" 2>&1) ||
+  fail "native rm failed: $(cat "$TEST_ROOT/native-rm.out")"
+[ ! -d "$gamma_dir" ] || fail 'native rm left the tree'
+if grep -Eq '^(kill-session|switch-client|detach-client)' "$ST_TEST_LOG"; then fail 'native rm closed or moved tmux clients'; fi
+
+# Import reads resolved legacy settings without Go sourcing shell config.
+settings=$(ST_WINDOWS='agent logs' ST_TAB_logs='tail -f x | cat' "$ROOT/bin/st" _native-settings | tr '\0' '\n')
+printf '%s\n' "$settings" | grep -qxF 'ST_WINDOWS=agent logs' || fail 'native settings lost ST_WINDOWS'
+printf '%s\n' "$settings" | grep -qxF 'ST_TAB_logs=tail -f x | cat' || fail 'native settings lost a custom tab command'
+
 printf 'ok: recent picker, Escape, agent state, bulk close, and guarded deletion\n'

@@ -22,6 +22,12 @@ func registerProcess[A, R any](c *Core, r *command.Registry, name, description s
 			c.refresh.Lock()
 			defer c.refresh.Unlock()
 		}
+		if name == "process.start" || name == "process.restart" {
+			if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
+				var zero R
+				return zero, err
+			}
+		}
 		result, err := handler(ctx, args)
 		if mutating {
 			var refreshErr error

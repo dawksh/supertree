@@ -286,14 +286,15 @@ func TestNativeClientRealEditorCrashReconnectAndTerminalRestore(t *testing.T) {
 	if strings.Contains(shell.text(), "\n__SHOULD_NOT_RUN__\n") {
 		t.Fatal("Ctrl-a did not reach the shell's line editor")
 	}
-	if err = shell.write([]byte("sleep 30\r")); err != nil {
+	if err = shell.write([]byte("/bin/sh -c 'printf \"__FG_READY__\\n\"; exec sleep 30'\r")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond)
+	nativeAwait(t, func() bool { return strings.Contains(shell.text(), "\n__FG_READY__\n") })
+	prompts := strings.Count(shell.text(), "native>")
 	if err = shell.write([]byte("\x03")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	nativeAwait(t, func() bool { return strings.Count(shell.text(), "native>") > prompts })
 	if err = shell.write([]byte("printf '__STATUS_%s__\\n' \"$?\"\r")); err != nil {
 		t.Fatal(err)
 	}

@@ -94,8 +94,8 @@ select Git-only discovery and versioned `buffer.inspect`/`buffer.save` commands.
 `buffer.edit` applies revision-checked placement, hide, move, split-ratio and
 split-order changes to one saved tab. Hidden terminals retain their identity;
 placing an existing terminal twice or hiding an active loan is rejected. These
-commands change saved arrangements only; live multi-pane composition, merge and
-borrow controls are still being implemented.
+commands change saved arrangements only; the native workspace client below
+provides live multi-pane composition, merge and borrow controls.
 They preserve per-worktree tab order, split arrangements, terminal ownership and
 loan placeholders across core restarts. Compound saves require every affected
 revision and commit atomically; they never launch, stop or resize programs.
@@ -145,20 +145,75 @@ open of a worktree starts one tab per configured program, in the configured tab
 order, and saves them as its buffer. Later opens reattach to the same programs
 and never start a second set, even after detaching, closing the terminal or
 restarting the control daemon. An interrupted first open resumes with the
-programs it originally recorded. `--read-only` attaches without starting anything.
+programs it originally recorded. If some tabs start and others fail (for
+example at the host's terminal limit), the started tabs are saved and opened,
+and the reason is printed after you detach; start the missing ones with
+Option-v. `--read-only` attaches without starting anything.
 
 Native state lives in `$ST_STATE-native` (default
 `~/.local/state/supertree-native`), beside rather than inside the legacy state;
 override it with `--native-state` or `ST_NATIVE_STATE`. Legacy and unmarked
 nonempty roots are rejected. Native mode ignores the legacy socket override and
-never invokes tmux or fzf. Ordinary `st`, `st open`, `st go` and `st new` are
+never starts, closes or attaches tmux sessions or runs fzf; removal only checks,
+read-only, whether the worktree still has a tmux session. Ordinary `st`, `st open`, `st go` and `st new` are
 unchanged. Lower-level commands remain available: send JSON arguments on stdin
 to `st native invoke --method <command>`; `command.list` supplies the schemas.
-Worktree creation from the native client comes later.
+
+`st native new <branch> [--from <base>] [--repo <path>]` creates a worktree
+through the same steps as `st new` (trust check, pre-create hook, dependency
+setup and post-create hook) without tmux, then opens it natively. It never
+prompts: an untrusted or changed `.supertree` creates nothing until `st trust`.
+If a setup step fails, the worktree is kept and its path is reported; run
+`st native` there to open it.
+
+Inside the workspace, Option-r (or `+` in the sidebar, or "New worktree..." in
+the buffer picker) walks through repository → branch name → base → starting
+tabs → review. Arrows, typing and Enter work at every step; Escape goes back
+with earlier answers kept; Ctrl-G cancels. At the base step, Enter uses what
+you typed unless you arrow to a listed branch. Nothing touches Git until
+Create, which runs the same `_create` as `st native new` and opens the new
+buffer. If setup fails, choose to open the kept worktree anyway or leave it
+closed; if opening fails after creation, you can retry opening without
+creating again. Failure messages name a log file with the full setup output.
+Detaching while a creation or removal runs asks for a second press; the shell
+command then finishes in the background, but the new worktree is not opened
+(run `st native` there) or the removed one's layout is not forgotten.
+
+"Remove this worktree" in the action palette (Option-/) is guarded across both
+runtimes. It refuses the main checkout and any buffer with a borrowed or lent
+terminal, then runs `st rm --check` (uncommitted, unpushed and mid-rebase
+guards). It lists the programs it will stop and asks to confirm; unsaved work
+requires typing the branch name. After you confirm, it runs those guards again
+and re-reads the running programs before stopping anything. If the worktree still has an open tmux
+session, it refuses and asks you to close it with `st down` first, rather than
+closing tmux programs it did not list. It stops the native programs, waits for
+them to exit, runs `st rm --native`, then forgets the buffer and frees the
+host's slots for its terminals; historical launch receipts remain replay guards. Ordinary `st rm` refuses while native programs
+still run in that worktree, and also refuses when it cannot check a native host
+that exists but does not answer. It checks the default native state and any
+root that `st native` was run with. For a worktree that no longer exists, the
+same action offers to forget its saved layout. Creation and removal stop waiting for setup output
+two seconds after the shell exits, so a hook that leaves a background job
+(such as a dev server) does not block them.
+
+To make bare `st` open native mode, set `ST_RUNTIME=native` in the shell config
+(`~/.config/supertree/config`). Without it, `st` and every other command keep
+their tmux behavior. From a source checkout, `./dev native` runs this checkout
+natively in its own namespace (`.dev/native`, `.dev/native.toml`), separate
+from the tmux sandbox and any installed release. Its first run writes
+`.dev/native.toml` by importing `.dev/config`, so it opens the same agent,
+editor and shell tabs as `./dev`. A worktree's tabs are chosen on its first
+open; to start over, run `./dev native daemon stop` and
+`bin/st-next terminal host stop --state .dev/native/native-host --force` (this
+ends the sandbox's native programs), then delete `.dev/native` and
+`.dev/native.toml`.
+
+If a configured program is not installed, the first open still starts the
+other tabs and names the missing one; add it later with Option-v.
 
 | Workspace key | Action |
 |---|---|
-| Option-w | Buffer picker; arrows, Enter, Escape |
+| Option-w | Buffer picker, most recently used first (Enter returns to the previous buffer); arrows, Enter, Escape |
 | Option-1…9 | Ordered tab slots |
 | Option-j/k / Option-Tab | Next/previous buffer / return to last buffer |
 | Option-B / Option-s | Toggle sidebar / focus sidebar; Escape returns to the pane |
@@ -166,8 +221,9 @@ Worktree creation from the native client comes later.
 | Option-h/l or Option-arrows | Focus a pane |
 | Option-Shift-h/j/k/l | Move the focused pane |
 | Option-z | Zoom the focused pane |
-| Option-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
-| Option-o | Hide, restore, move, tab reorder, and separately confirmed stop/force stop |
+| Option-r | New worktree (repository → name → base → tabs → review) |
+| Option-Shift-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
+| Option-o | Restart a stopped program, hide, restore, move, tab reorder, and separately confirmed stop/force stop |
 | Option-v | Fresh recipe or existing terminal beside the current pane |
 | Option-m | Merge another local tab into this tab |
 | Option-Shift-v | Borrow a terminal from another buffer |
@@ -193,9 +249,11 @@ Control restarts reconcile pending phases; host loss never automatically
 relaunches an old operation. Direct writable single-terminal attachment remains
 available for unmanaged terminals; use workspace attachment for managed panes.
 
-Fresh programs use trusted user recipes, read once when the client starts, from
+Fresh programs use trusted user recipes, read when the client starts, from
 `$XDG_CONFIG_HOME/supertree/config.toml` (default `~/.config/supertree/config.toml`).
-Override with `--native-config` or `ST_NATIVE_CONFIG`. The minimal format is:
+`--native-config` wins over `ST_NATIVE_CONFIG`, which wins over that file; only
+one file is read, and a missing default file means built-in defaults. Project
+files never supply native config. The minimal format is:
 
 ```toml
 version = 1
@@ -203,7 +261,9 @@ tabs = ["agent", "editor", "shell"]  # Optional: programs a new buffer opens, in
 [programs.agent]
 role = "agent"
 fresh_argv = ["codex", "--no-daemon"]
+resume_argv = ["codex", "--no-daemon", "resume", "--last"]  # Optional
 cwd = "."
+env = { CODEX_HOME = "/path/to/codex-home" }  # Optional overrides
 [programs.editor]
 role = "editor"
 fresh_argv = ["nvim"]
@@ -214,9 +274,21 @@ fresh_argv = ["/bin/zsh", "-l"]
 cwd = "."
 ```
 
-Arguments are literal argv; cwd must resolve inside the owning worktree. A fresh
-recipe starts a new process; application-defined resume arguments can still
-resume application state. Missing configuration uses the recipes above (with
+Arguments are literal argv; cwd must resolve inside the owning worktree. A
+worktree's first native open always runs `fresh_argv`. When a program has
+exited or was lost (for example after a reboot), Option-o → Restart offers the
+recipe's `resume_argv` (continue its conversation), the current `fresh_argv`,
+or the previous command unchanged; the restart keeps the terminal's identity,
+worktree and directory as the next generation. The recipe is remembered for
+each program started by an open or by Option-v, even after its pane moves; a
+borrowed pane restarts in the worktree that owns it. Resuming runs the trusted
+recipe's command: the built-in Codex `resume --last` and imported harness
+continue commands select their most recent conversation for that directory.
+They can select a conversation started through tmux or another terminal there;
+they do not identify a particular previous native conversation. Configure an
+explicit session ID in `resume_argv` when the harness supports it. Reattaching
+to a program that is still running preserves its exact conversation.
+Missing configuration uses the recipes above (with
 `$SHELL`, falling back to `/bin/sh`). Without `tabs`, a new buffer opens agent,
 editor and shell (those that are configured), then other programs by name.
 `tabs` must name distinct configured programs; it affects only a worktree's
@@ -229,28 +301,51 @@ the same versioned file:
 # An empty string unbinds an action. Help lists every stable action name.
 [keyboard]
 prefix = "ctrl+x"  # Optional; no prefix is enabled by default.
+[theme]
+name = "dark"      # dark, light, ansi or plain; unset follows ST_THEME
+[sidebar]
+visible = true
+width = 27         # 16-60 columns
 ```
+
+`st native config` (or `show`) prints the effective config with its source file
+and the keys that came from built-in defaults. `st native config path` prints
+the file in use. `st native config import` converts the resolved legacy shell
+settings (`ST_WINDOWS`, `ST_HARNESS`, `ST_HARNESS_COMMAND`,
+`ST_HARNESS_RESUME_COMMAND`, `ST_SHELL`, `ST_TAB_<name>`) into native TOML and
+prints it; `--write` saves it only when no file exists. Custom command strings
+stay shell strings run the way tmux mode ran them: a custom harness through
+bash (resuming falls back to a fresh start, as before) and custom tabs through
+`/bin/sh -c`. The editor keeps Supertree's Neovim theme; the paired-agent editor
+bridge is not imported. Unlike tmux mode, a native tab whose program exits
+keeps its final screen for a restart instead of dropping into a shell.
 
 After an explicitly configured prefix, press the usual Meta shortcut without
 Meta (for example Ctrl-x then n for the next tab). Repeat the prefix to send it
 once to the program; Escape cancels it. Unknown sequences pass
 through to the same pane. Conflicting keys and unknown actions fail before raw
 mode starts. Ctrl-a and Ctrl-c remain child input unless explicitly rebound.
-Configuration is read once when opening the client; live reload comes later.
+"Reload config" in the action palette re-reads the file and validates all of it
+before applying bindings, prefix, theme and sidebar together. Errors name the
+file and the field or line, and the last good config stays active, so help and
+detach stay reachable. Recipe changes affect only future starts and restarts;
+running programs, their PIDs and conversations are untouched.
 
 The sidebar groups saved buffers by repository in a stable order. Its arrows
 change the highlighted row; Enter switches, and Escape returns to the same
 program. The buffer picker searches cached labels, branches and paths; ordinary
 keys and pasted text filter it, while Escape/Ctrl-g cancel. Tab and pane focus
 are remembered per buffer for this client. Navigation works while the control
-daemon is offline and never runs Git or saves a layout. New-tree setup remains
-unavailable in this native preview; its picker entry states that limit.
+daemon is offline and never runs Git or saves a layout.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation uses
-instant changes, without animation timers. The host currently retains at most
-eight terminal IDs,
-including stopped programs, and 128 launch receipts. Placement history retains
-128 request outcomes; hiding a pane does not free a terminal or history slot.
+instant changes, without animation timers. The host retains at most 24
+terminal IDs, including stopped programs, and 128 historical launch receipts.
+Removing a worktree frees its terminals' live slots and screens; receipts remain
+to reject delayed duplicate launches. Exhausting the receipt bound fails closed
+for new starts while existing programs remain usable. Placement
+history retains 128 request outcomes; hiding a pane does not free a terminal or
+history slot.
 
 The provisional binary still imports the legacy UI's startup color probe;
 terminals that ignore that query can add about five seconds before attachment.
@@ -274,8 +369,10 @@ the complete `environment` map, `columns` and `rows`. Launch payloads travel ove
 stdin/the socket and private state; inventory and host command lines omit argv
 and environment values.
 Repeat the same request ID/definition to reconcile a lost launch reply. A changed
-request conflicts; restart explicitly uses a fresh request ID, the same known
-definition and the next generation, after its old session has stopped.
+request conflicts; restart explicitly uses a fresh request ID and the next
+generation, after its old session has stopped. It keeps the terminal's worktree
+and directory; `terminal.restart` may pass a replacement `definition` (for
+example a resume command) for that same worktree and directory.
 
 `core.OpenNative` exposes `terminal.launch`, `terminal.inspect`, `terminal.stop`
 and `terminal.restart`, using `StateDir/native-host`. Launch/restart first persist
@@ -289,9 +386,9 @@ crash/reboot does not preserve PTYs. Stop inventories the owned job-control
 session, including background groups; jobs that deliberately create another
 session are outside that scope. Stubborn jobs require explicit force.
 
-Initial host limits are eight retained terminal identities, 128 launch/restart
-receipts, 2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per
-grapheme. Admission reserves 64 MiB per retained emulator (512 MiB per namespace);
+Host limits are 24 retained terminal identities, 128 launch/restart receipts,
+2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per
+grapheme. Admission reserves 64 MiB per retained emulator (1.5 GiB per namespace);
 this is a conservative reservation, not a hard process-RSS or child-memory cap.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified

@@ -33,6 +33,9 @@ type PaneArgs struct {
 	LoanID            string               `json:"loan_id,omitempty"`
 	Position          int                  `json:"position,omitempty"`
 	Definition        *terminal.Definition `json:"definition,omitempty"`
+	// Recipe names the config program a fresh split started, so a later
+	// restart can offer that program's resume command.
+	Recipe string `json:"recipe,omitempty"`
 }
 type placementOperation struct {
 	Error       *command.Error     `json:"error,omitempty"`
@@ -43,6 +46,7 @@ type placementOperation struct {
 	Edits       []BufferEdit       `json:"edits"`
 	Placement   terminal.Placement `json:"placement"`
 	Launch      *terminal.Launch   `json:"launch,omitempty"`
+	Recipe      string             `json:"recipe,omitempty"`
 }
 type NativeProgram struct {
 	TerminalID string `json:"terminal_id"`
@@ -50,7 +54,9 @@ type NativeProgram struct {
 }
 
 type NativeSession struct {
-	Programs   []NativeProgram       `json:"programs,omitempty"`
+	Programs []NativeProgram `json:"programs,omitempty"`
+	// Recipes maps terminal IDs to the config program that started them.
+	Recipes    map[string]string     `json:"recipes,omitempty"`
 	Workspaces []workspace.Workspace `json:"workspaces"`
 	Writers    []string              `json:"writers"`
 	Buffers    Buffers               `json:"buffers"`
@@ -241,14 +247,14 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 			}
 		}
 	}
-	return NativeSession{Programs: programs, Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
+	return NativeSession{Programs: programs, Recipes: c.recipes(ctx, saved), Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
 }
 
 func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (Buffers, error) {
 	invalid := func(msg string) (Buffers, error) {
 		return Buffers{}, &command.Error{Code: "invalid_arguments", Message: msg}
 	}
-	if args.RequestID == "" || len(args.RequestID) > 128 || args.WorkspaceID == "" || len(args.ExpectedRevisions) < 1 || len(args.ExpectedRevisions) > 2 {
+	if args.RequestID == "" || len(args.RequestID) > 128 || args.WorkspaceID == "" || len(args.ExpectedRevisions) < 1 || len(args.ExpectedRevisions) > 2 || len(args.Recipe) > 64 {
 		return invalid("operation requires a bounded request ID, workspace and one or two expected revisions")
 	}
 	fingerprintArgs := args
@@ -343,7 +349,7 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 		docs, err = buffer.Return(docs, args.LoanID)
 	case "pane.split":
 		if len(host.Status.Terminals) >= terminal.MaxTerminals {
-			return Buffers{}, &command.Error{Code: "resource_limit", Message: "host retains eight terminal IDs, including stopped programs; hiding does not free a slot"}
+			return Buffers{}, &command.Error{Code: "resource_limit", Message: fmt.Sprintf("host retains %d terminal IDs, including stopped programs; hiding does not free a slot, removing a worktree does", terminal.MaxTerminals)}
 		}
 		if args.Definition == nil || args.Definition.WorkspaceID != args.WorkspaceID {
 			return invalid("fresh split requires an explicit owned launch definition")
@@ -375,6 +381,9 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 		return invalid(err.Error())
 	}
 	op := placementOperation{Kind: kind, Fingerprint: fingerprint, Epoch: host.Status.Epoch, Phase: "intent", Placement: terminal.Placement{OperationID: id, View: args.View}, Launch: launch}
+	if launch != nil {
+		op.Recipe = args.Recipe
+	}
 	for i, d := range docs {
 		if !reflect.DeepEqual(d, original[i]) {
 			rev, ok := args.ExpectedRevisions[d.WorkspaceID]
@@ -440,6 +449,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		}
 		op.Phase = "complete"
 		op.Launch = nil
+		op.Recipe = ""
 		op.Edits = nil
 		op.Placement = terminal.Placement{OperationID: id}
 		if _, err := c.store.PutDocument(ctx, placementOperationKind, id, op, revision); err != nil {
@@ -493,7 +503,11 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 			}
 		}
 		op.Phase = "committed"
-		_, err := c.saveBuffersWith(ctx, BufferSave{Edits: op.Edits}, []store.DocumentUpdate{{Kind: placementOperationKind, ID: id, ExpectedRevision: revision, Value: op}})
+		updates := []store.DocumentUpdate{{Kind: placementOperationKind, ID: id, ExpectedRevision: revision, Value: op}}
+		if op.Launch != nil && op.Recipe != "" {
+			updates = append(updates, store.DocumentUpdate{Kind: terminalRecipeKind, ID: op.Launch.TerminalID, Value: terminalRecipe{Recipe: op.Recipe}})
+		}
+		_, err := c.saveBuffersWith(ctx, BufferSave{Edits: op.Edits}, updates)
 		if err != nil {
 			// Inspect the journal before aborting: a lost commit acknowledgement must
 			// never roll back a compound edit that reached SQLite.
@@ -530,4 +544,31 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		}
 	}
 	return finish(nil)
+}
+
+const terminalRecipeKind = "native-terminal-recipe-v1"
+
+type terminalRecipe struct {
+	Recipe string `json:"recipe"`
+}
+
+func (c *Core) recipes(ctx context.Context, saved []SavedBuffer) map[string]string {
+	docs, err := c.store.Documents(ctx, terminalRecipeKind)
+	if err != nil {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, s := range saved {
+		for _, t := range s.Buffer.Terminals {
+			known[t.ID] = true
+		}
+	}
+	result := map[string]string{}
+	for _, d := range docs {
+		var r terminalRecipe
+		if known[d.ID] && json.Unmarshal(d.Data, &r) == nil && r.Recipe != "" {
+			result[d.ID] = r.Recipe
+		}
+	}
+	return result
 }

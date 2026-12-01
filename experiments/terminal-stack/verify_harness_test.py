@@ -70,6 +70,53 @@ class ApprovalDeclineTest(unittest.TestCase):
         self.assertTrue(predicate("Request declined. context left"))
 
 
+class TranscriptPagingTest(unittest.TestCase):
+    def fixture(self, initial, pages):
+        check = harness.HarnessCheck.__new__(harness.HarnessCheck)
+        check.teardown = False
+        check.text = Mock(return_value=initial)
+        check.send = Mock()
+        check.wait = Mock(side_effect=pages)
+        return check
+
+    def test_stops_at_intermediate_page_before_scrolling_past_marker(self):
+        check = self.fixture("ROW-060", ["ROW-025", "ROW-001", "startup notices"])
+        text = check.page_to_transcript_text("ROW-001", b"\x1b[5~", "older text")
+        self.assertEqual(text, "ROW-001")
+        self.assertEqual([c.args[0] for c in check.send.call_args_list], [b"\x1b[5~"] * 2)
+        predicate = check.wait.call_args.args[0]
+        self.assertFalse(predicate("ROW-025"))
+        self.assertTrue(predicate("ROW-001"))
+
+    def test_missing_marker_has_a_bounded_number_of_keypresses(self):
+        check = self.fixture("startup", ["page " + str(i) for i in range(8)])
+        with self.assertRaisesRegex(RuntimeError, "Transcript paging did not reach"):
+            check.page_to_transcript_text("ROW-001", b"\x1b[5~", "older text")
+        self.assertEqual(check.send.call_count, 8)
+
+    def test_unmoving_viewport_fails_without_sending_more_keys(self):
+        check = self.fixture("ROW-060", [RuntimeError("Timed out: older text")])
+        with self.assertRaisesRegex(RuntimeError, "Timed out"):
+            check.page_to_transcript_text("ROW-001", b"\x1b[5~", "older text")
+        check.send.assert_called_once_with(b"\x1b[5~")
+
+    def test_existing_marker_does_not_send_input(self):
+        check = self.fixture("ROW-001", [])
+        self.assertEqual(check.page_to_transcript_text("ROW-001", b"\x1b[5~", "older text"), "ROW-001")
+        check.send.assert_not_called()
+
+
+class ComposerVisibilityTest(unittest.TestCase):
+    def test_narrow_composer_is_ready_without_shortcut_hint(self):
+        self.assertTrue(harness.HarnessCheck.has_composer(
+            ">_ OpenAI Codex (v0.171.0)\n› Ask Codex to do anything\nGPT-6.2-Sol default\n⚠ 2 warnings"))
+
+    def test_startup_or_folder_access_without_composer_is_not_ready(self):
+        for text in (">_ OpenAI Codex\nloading", "Trust this folder?", ">_ OpenAI Codex\n? for shortcuts"):
+            with self.subTest(text=text):
+                self.assertFalse(harness.HarnessCheck.has_composer(text))
+
+
 class OuterReaderTest(unittest.TestCase):
     def test_pty_output_drains_while_inspection_is_idle(self):
         child, fd = harness.pty.fork()
@@ -162,6 +209,17 @@ class NativeWorkspaceDraftTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check.submit_fixture_draft("codex", "Remember the token abc", "Remember the token")
         check.send.assert_called_once_with("Remember the token abc", paste=True)
+
+
+class NativeRemoteIsolationTest(unittest.TestCase):
+    def test_native_remote_commands_scope_registry_as_well_as_sockets(self):
+        source = Path(__file__).resolve().parents[2] / "scripts/verify-native-harness.py"
+        spec = importlib.util.spec_from_file_location("native_harness_check", source)
+        native = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(native)
+        check = native.NativeCheck.__new__(native.NativeCheck)
+        check.base = "/tmp/st-fixture-owned"
+        self.assertEqual(check.remote_env(), ["env", "SUPERTREE_TEST_SANDBOX=/tmp/st-fixture-owned", "ST_STATE=/tmp/st-fixture-owned/legacy-state"])
 
 
 if __name__ == "__main__":

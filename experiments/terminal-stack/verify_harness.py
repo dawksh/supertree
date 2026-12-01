@@ -262,6 +262,27 @@ class HarnessCheck:
         else:
             raise RuntimeError("folder access repeatedly interrupted the disposable draft")
 
+    def page_to_transcript_text(self, marker, key, label):
+        # Page sizes and startup notices vary across Codex versions. Observe
+        # each viewport instead of batching keys that can pass the target line.
+        text = self.text()
+        self.guard_quota(text)
+        for _ in range(8):
+            if marker in text:
+                return text
+            previous = text
+            self.send(key)
+            text = self.wait(lambda current: current != previous, label, timeout=10)
+        if marker in text:
+            return text
+        raise RuntimeError("Transcript paging did not reach: " + label)
+
+    @staticmethod
+    def has_composer(text):
+        # Narrow splits may hide shortcut/context hints once status loads.
+        # Startup alone is insufficient: require the actual input prompt too.
+        return "Codex" in text and re.search(r"^\s*›\s+\S", text, re.M) is not None
+
     def check(self):
         self.compose_initial_draft()
         self.observe("multiline_and_unicode_paste_without_submit")
@@ -287,10 +308,8 @@ class HarnessCheck:
         self.wait(lambda text: "ROW-060" in text, "long real transcript")
         self.send(b"\x14")  # Codex's own transcript screen.
         time.sleep(.3)
-        self.send(b"\x1b[5~\x1b[5~\x1b[5~")
-        older = self.wait(lambda text: "ROW-001" in text, "scroll to older transcript text")
-        self.send(b"\x1b[6~\x1b[6~\x1b[6~")
-        newer = self.wait(lambda text: "ROW-060" in text, "scroll back to newest transcript text")
+        older = self.page_to_transcript_text("ROW-001", b"\x1b[5~", "scroll to older transcript text")
+        newer = self.page_to_transcript_text("ROW-060", b"\x1b[6~", "scroll back to newest transcript text")
         if older == newer:
             raise RuntimeError("transcript scroll keys did not move the viewport")
         # Codex can have a details layer above transcript browsing; return from

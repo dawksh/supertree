@@ -439,3 +439,88 @@ func TestFailedRestartIntentPreservesExitedScreen(t *testing.T) {
 		t.Fatal("failed restart discarded exited screen")
 	}
 }
+
+func TestRetireFreesStoppedTerminalSlotsOnly(t *testing.T) {
+	dir, status := testHost(t)
+	state := func(id string) string {
+		for _, info := range mustCall(t, dir, Request{Op: "hello"}).Status.Terminals {
+			if info.TerminalID == id {
+				return info.State
+			}
+		}
+		return "absent"
+	}
+	running := testLaunch(dir, "running", "exec sleep 60")
+	mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &running})
+	_, err := Call(context.Background(), dir, Request{Op: "retire", Epoch: status.Epoch, Target: &Target{TerminalID: "running", Generation: 1}})
+	assertCode(t, err, "conflict")
+	for i := 1; i < MaxTerminals; i++ {
+		l := testLaunch(dir, fmt.Sprintf("done_%d", i), "exit 0")
+		mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &l})
+	}
+	extra := testLaunch(dir, "extra", "exec sleep 60")
+	_, err = Call(context.Background(), dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &extra})
+	assertCode(t, err, "resource_limit")
+	await(t, func() bool { return state("done_1") == "exited" })
+	mustCall(t, dir, Request{Op: "retire", Epoch: status.Epoch, Target: &Target{TerminalID: "done_1", Generation: 1}})
+	if state("done_1") != "absent" {
+		t.Fatal("retired terminal is still listed")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "receipts.json"))
+	var saved journal
+	if err != nil || json.Unmarshal(data, &saved) != nil || !saved.Receipts["req_done_1"].Retired {
+		t.Fatalf("retirement lost its durable replay guard: %v", err)
+	}
+	old := testLaunch(dir, "done_1", "exit 0")
+	_, err = Call(context.Background(), dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &old})
+	assertCode(t, err, "terminal_retired")
+	old.RequestID = "another-request-for-retired-terminal"
+	_, err = Call(context.Background(), dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &old})
+	assertCode(t, err, "terminal_retired")
+	mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &extra})
+	if state("running") != "running" || state("extra") != "running" {
+		t.Fatal("retire disturbed live terminals")
+	}
+	mustCall(t, dir, Request{Op: "stop", Epoch: status.Epoch, Target: &Target{TerminalID: "running", Generation: 1}, Force: true})
+	mustCall(t, dir, Request{Op: "stop", Epoch: status.Epoch, Target: &Target{TerminalID: "extra", Generation: 1}, Force: true})
+}
+
+func TestRetiredReceiptSurvivesHostReload(t *testing.T) {
+	dir := privateTestDir(t)
+	h, err := loadHost(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := testLaunch(dir, "retired-reload", "exit 0")
+	h.mu.Lock()
+	_, err = h.ensure(context.Background(), l, false)
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	await(t, func() bool {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.info(h.journal.Receipts[l.RequestID]).State == "exited"
+	})
+	h.mu.Lock()
+	err = h.retire(&Target{TerminalID: l.TerminalID, Generation: 1})
+	h.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.close()
+	next, err := loadHost(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.close()
+	if len(next.current) != 0 {
+		t.Fatal("retired terminal returned to inventory after reload")
+	}
+	_, err = next.ensure(context.Background(), l, false)
+	assertCode(t, err, "terminal_retired")
+	l.RequestID = "new-request-for-retired-ID"
+	_, err = next.ensure(context.Background(), l, false)
+	assertCode(t, err, "terminal_retired")
+}

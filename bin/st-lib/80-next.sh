@@ -16,7 +16,9 @@ cmd_next() {
   local binary
   binary=$(next_binary) || return
   # Forward resolved legacy configuration without having Go source shell code.
-  export ST_STATE ST_WORKTREE_ROOT ST_THEME ST_ASCII
+  # ST_ENTRYPOINT lets native creation call back into this same st version.
+  ST_ENTRYPOINT=$st_bin_dir/${st_source##*/}
+  export ST_STATE ST_WORKTREE_ROOT ST_THEME ST_ASCII ST_ENTRYPOINT
   exec "$binary" "$@"
 }
 
@@ -47,7 +49,22 @@ cmd_control() {
 
 st_register_command next cmd_next 'use the experimental workspace core' 'next <inspect|commands|invoke|daemon|events> [args]'
 cmd_native() { cmd_next native "$@"; }
-st_register_command native cmd_native 'use the opt-in native terminal workspace' 'native [open|daemon|workspace|invoke|attach] [args]'
+st_register_command native cmd_native 'use the opt-in native terminal workspace' 'native [open|new|config|daemon|workspace|invoke|attach] [args]'
+# NUL-separated resolved legacy settings for `st native config import`; Go never
+# sources the shell config itself.
+cmd_native_settings() {
+  local window var
+  printf '%s=%s\0' ST_WINDOWS "$ST_WINDOWS" ST_HARNESS "$ST_HARNESS" \
+    ST_HARNESS_COMMAND "$ST_HARNESS_COMMAND" ST_HARNESS_RESUME_COMMAND "$ST_HARNESS_RESUME_COMMAND" \
+    ST_SHELL "${ST_SHELL:-}" SHELL "${SHELL:-}" ST_THEME "${ST_THEME:-}" ST_PROGRAM_THEME "${ST_PROGRAM_THEME:-}"
+  [ ! -f "$st_lib_dir/program-theme.lua" ] || printf '%s=%s\0' ST_EDITOR_THEME "$st_lib_dir/program-theme.lua"
+  for window in $ST_WINDOWS; do
+    case $window in agent|vim|shell|*[!A-Za-z0-9_]*) continue;; esac
+    var=ST_TAB_$window
+    printf '%s=%s\0' "$var" "${!var:-}"
+  done
+}
+st_register_command '_native-settings' cmd_native_settings ''
 st_register_command control cmd_control 'open optional workspace controls; q returns to work' 'control [--workspace <id>]'
 cmd_pair() { cmd_next pair "$@"; }
 st_register_command pair cmd_pair 'pair with the agent in this worktree tab' 'pair <run|status|send|interrupt> [args]'

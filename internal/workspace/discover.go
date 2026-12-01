@@ -325,3 +325,9 @@ func parseWorktrees(data []byte) ([]worktree, error) {
 	}
 	return trees, nil
 }
+
+// IDForPath is the workspace ID discovery assigns to a worktree at path.
+func IDForPath(path string) string { return pathID("ws_", CanonicalPath(path)) }
+
+// IdentityForPath follows Git's administrative directory across worktree moves.
+func IdentityForPath(path string) string { return fileIdentity(gitDirectory(path, false)) }

@@ -3,6 +3,7 @@
 package nativeconfig
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,27 +11,45 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 	"github.com/dawksh/supertree/internal/terminal"
 )
 
 type Program struct {
-	Role      string   `toml:"role"`
-	FreshArgv []string `toml:"fresh_argv"`
-	Cwd       string   `toml:"cwd"`
+	Role       string            `toml:"role"`
+	FreshArgv  []string          `toml:"fresh_argv"`
+	ResumeArgv []string          `toml:"resume_argv,omitempty"`
+	Cwd        string            `toml:"cwd"`
+	Env        map[string]string `toml:"env,omitempty"`
 }
 type Keyboard struct {
-	Prefix string `toml:"prefix"`
+	Prefix string `toml:"prefix,omitempty"`
+}
+type Theme struct {
+	Name string `toml:"name,omitempty"`
+}
+type Sidebar struct {
+	Visible *bool `toml:"visible,omitempty"`
+	Width   int   `toml:"width,omitempty"`
 }
 
 type Config struct {
-	Bindings map[string]string  `toml:"bindings"`
-	Keyboard Keyboard           `toml:"keyboard"`
 	Version  int                `toml:"version"`
+	Tabs     []string           `toml:"tabs,omitempty"`
+	Bindings map[string]string  `toml:"bindings,omitempty"`
+	Keyboard Keyboard           `toml:"keyboard,omitempty"`
+	Theme    Theme              `toml:"theme,omitempty"`
+	Sidebar  Sidebar            `toml:"sidebar,omitempty"`
 	Programs map[string]Program `toml:"programs"`
-	Tabs     []string           `toml:"tabs"`
+	// Source is the file the values came from, or empty for built-in defaults.
+	Source string `toml:"-"`
+	// Defaulted lists top-level keys that were filled from built-in defaults.
+	Defaulted []string `toml:"-"`
 }
+
+var themes = []string{"", "dark", "light", "ansi", "plain"}
 
 func Path(override string) string {
 	if override != "" {
@@ -46,6 +65,9 @@ func Path(override string) string {
 	}
 	return filepath.Join(root, "supertree", "config.toml")
 }
+
+// Load selects one file: the override flag, then ST_NATIVE_CONFIG, then the
+// user file. Only a missing user file falls back to built-in defaults.
 func Load(override string) (Config, error) {
 	path := Path(override)
 	f, err := os.Open(path)
@@ -56,14 +78,23 @@ func Load(override string) (Config, error) {
 		return Config{}, fmt.Errorf("open native config: %w", err)
 	}
 	defer f.Close()
-	return Decode(io.LimitReader(f, (64<<10)+1))
+	c, err := Decode(io.LimitReader(f, (64<<10)+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
+	}
+	c.Source = path
+	return c, nil
 }
 func defaultConfig() (Config, error) {
 	shell := os.Getenv("SHELL")
 	if shell == "" {
 		shell = "/bin/sh"
 	}
-	return Config{Version: 1, Programs: map[string]Program{"agent": {Role: "agent", FreshArgv: []string{"codex", "--no-daemon"}, Cwd: "."}, "editor": {Role: "editor", FreshArgv: []string{"nvim"}, Cwd: "."}, "shell": {Role: "shell", FreshArgv: []string{shell, "-l"}, Cwd: "."}}}, nil
+	return Config{Version: 1, Defaulted: []string{"programs", "tabs"}, Programs: map[string]Program{
+		"agent":  {Role: "agent", FreshArgv: []string{"codex", "--no-daemon"}, ResumeArgv: []string{"codex", "--no-daemon", "resume", "--last"}, Cwd: "."},
+		"editor": {Role: "editor", FreshArgv: []string{"nvim"}, Cwd: "."},
+		"shell":  {Role: "shell", FreshArgv: []string{shell, "-l"}, Cwd: "."},
+	}}, nil
 }
 
 func Decode(r io.Reader) (Config, error) {
@@ -77,9 +108,16 @@ func Decode(r io.Reader) (Config, error) {
 	var c Config
 	meta, err := toml.Decode(string(data), &c)
 	if err != nil {
-		return Config{}, fmt.Errorf("invalid native TOML configuration")
+		var parse toml.ParseError
+		if errors.As(err, &parse) {
+			return Config{}, fmt.Errorf("line %d: invalid TOML: %s", parse.Position.Line, parse.Message)
+		}
+		return Config{}, fmt.Errorf("invalid native TOML configuration: %v", err)
 	}
-	if len(meta.Undecoded()) != 0 || c.Version != 1 || len(c.Programs) > 32 || len(c.Bindings) > 128 || len(c.Keyboard.Prefix) > 64 {
+	if undecoded := meta.Undecoded(); len(undecoded) != 0 {
+		return Config{}, fmt.Errorf("unknown field %s", undecoded[0].String())
+	}
+	if c.Version != 1 || len(c.Programs) > 32 || len(c.Bindings) > 128 || len(c.Keyboard.Prefix) > 64 {
 		return Config{}, fmt.Errorf("native config requires version 1, at most 32 programs/128 bindings and known fields")
 	}
 	if len(c.Programs) == 0 {
@@ -88,29 +126,65 @@ func Decode(r io.Reader) (Config, error) {
 			return Config{}, err
 		}
 		c.Programs = defaults.Programs
+		c.Defaulted = append(c.Defaulted, "programs")
+	}
+	if len(c.Tabs) == 0 {
+		c.Defaulted = append(c.Defaulted, "tabs")
 	}
 	if len(c.Tabs) > 32 {
-		return Config{}, fmt.Errorf("native config allows at most 32 tabs")
+		return Config{}, fmt.Errorf("tabs: at most 32 entries")
 	}
 	seen := map[string]bool{}
 	for _, name := range c.Tabs {
 		if _, ok := c.Programs[name]; !ok || seen[name] {
-			return Config{}, fmt.Errorf("native tabs must name distinct configured programs")
+			return Config{}, fmt.Errorf("tabs: %q must name a distinct configured program", name)
 		}
 		seen[name] = true
 	}
 	for action, key := range c.Bindings {
 		if action == "" || len(action) > 64 || len(key) > 64 {
-			return Config{}, fmt.Errorf("native binding exceeds supported bounds")
+			return Config{}, fmt.Errorf("bindings.%s: exceeds supported bounds", action)
 		}
 	}
+	if !slices.Contains(themes, c.Theme.Name) {
+		return Config{}, fmt.Errorf("theme.name: use dark, light, ansi or plain")
+	}
+	if c.Sidebar.Width != 0 && (c.Sidebar.Width < 16 || c.Sidebar.Width > 60) {
+		return Config{}, fmt.Errorf("sidebar.width: use 16 through 60 columns")
+	}
 	for name, p := range c.Programs {
-		if name == "" || len(name) > 64 || len(p.FreshArgv) == 0 || len(p.FreshArgv) > 256 || p.FreshArgv[0] == "" || (p.Role != "agent" && p.Role != "editor" && p.Role != "shell" && p.Role != "custom") || p.Cwd == "" || filepath.IsAbs(p.Cwd) {
-			return Config{}, fmt.Errorf("invalid native program recipe")
+		if err := validProgram(name, p); err != nil {
+			return Config{}, fmt.Errorf("programs.%s: %w", name, err)
 		}
 	}
 	return c, nil
 }
+
+func validArgv(argv []string) bool {
+	return len(argv) > 0 && len(argv) <= 256 && argv[0] != "" && !slices.ContainsFunc(argv, func(a string) bool { return strings.ContainsRune(a, 0) })
+}
+
+func validProgram(name string, p Program) error {
+	if name == "" || len(name) > 64 || !validArgv(p.FreshArgv) || (p.ResumeArgv != nil && !validArgv(p.ResumeArgv)) {
+		return fmt.Errorf("invalid name or argv")
+	}
+	if p.Role != "agent" && p.Role != "editor" && p.Role != "shell" && p.Role != "custom" {
+		return fmt.Errorf("role must be agent, editor, shell or custom")
+	}
+	if p.Cwd == "" || filepath.IsAbs(p.Cwd) {
+		return fmt.Errorf("cwd must be relative to the worktree")
+	}
+	if len(p.Env) > 64 {
+		return fmt.Errorf("env allows at most 64 entries")
+	}
+	for key, value := range p.Env {
+		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) {
+			return fmt.Errorf("env %q is not a valid variable", key)
+		}
+	}
+	return nil
+}
+
 func (c Config) Names() []string {
 	names := []string{}
 	for n := range c.Programs {
@@ -138,12 +212,40 @@ func (c Config) TabOrder() []string {
 	}
 	return order
 }
+
+// ThemeName applies the configured theme, else the legacy ST_THEME setting.
+func (c Config) ThemeName() string {
+	if c.Theme.Name != "" {
+		return c.Theme.Name
+	}
+	return os.Getenv("ST_THEME")
+}
+
+func (c Config) SidebarVisible() bool { return c.Sidebar.Visible == nil || *c.Sidebar.Visible }
+
 func (c Config) Resolve(name, workspace, root string) (terminal.Definition, error) {
+	return c.resolve(name, workspace, root, false)
+}
+
+// ResolveResume uses the recipe's resume argv. It is only for restarting a
+// program native already started in this worktree, never for a first open.
+func (c Config) ResolveResume(name, workspace, root string) (terminal.Definition, error) {
+	if len(c.Programs[name].ResumeArgv) == 0 {
+		return terminal.Definition{}, fmt.Errorf("program recipe has no resume_argv")
+	}
+	return c.resolve(name, workspace, root, true)
+}
+
+func (c Config) resolve(name, workspace, root string, resume bool) (terminal.Definition, error) {
 	p, ok := c.Programs[name]
 	if !ok {
 		return terminal.Definition{}, fmt.Errorf("program recipe not found")
 	}
-	executable, err := exec.LookPath(p.FreshArgv[0])
+	argv := p.FreshArgv
+	if resume {
+		argv = p.ResumeArgv
+	}
+	executable, err := exec.LookPath(argv[0])
 	if err != nil {
 		return terminal.Definition{}, fmt.Errorf("recipe executable is unavailable")
 	}
@@ -153,13 +255,37 @@ func (c Config) Resolve(name, workspace, root string) (terminal.Definition, erro
 	}
 	environment := map[string]string{}
 	for _, entry := range os.Environ() {
-		for i := range entry {
-			if entry[i] == '=' {
-				environment[entry[:i]] = entry[i+1:]
-				break
-			}
+		if key, value, found := strings.Cut(entry, "="); found {
+			environment[key] = value
 		}
 	}
-	definition := terminal.Definition{WorkspaceID: workspace, Executable: executable, Args: p.FreshArgv[1:], Directory: filepath.Join(root, p.Cwd), Environment: environment, Columns: 80, Rows: 24}
+	for key, value := range p.Env {
+		environment[key] = value
+	}
+	definition := terminal.Definition{WorkspaceID: workspace, Executable: executable, Args: slices.Clone(argv[1:]), Directory: filepath.Join(root, p.Cwd), Environment: environment, Columns: 80, Rows: 24}
 	return definition, definition.Validate()
+}
+
+// Effective renders the active configuration as TOML with its source, marking
+// keys that came from built-in defaults instead of the file.
+func (c Config) Effective() (string, error) {
+	var b strings.Builder
+	source := c.Source
+	if source == "" {
+		source = "built-in defaults (no config file)"
+	}
+	fmt.Fprintf(&b, "# source: %s\n", source)
+	if len(c.Defaulted) > 0 {
+		fmt.Fprintf(&b, "# from built-in defaults: %s\n", strings.Join(c.Defaulted, ", "))
+	}
+	shown := c
+	shown.Tabs = c.TabOrder()
+	if shown.Theme.Name == "" {
+		shown.Theme.Name = c.ThemeName()
+		fmt.Fprintf(&b, "# theme.name follows ST_THEME when unset\n")
+	}
+	if err := toml.NewEncoder(&b).Encode(shown); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }

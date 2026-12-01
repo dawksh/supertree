@@ -257,3 +257,39 @@ func waitForLaunchCount(t *testing.T, path string, want int) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+func TestRestartRejectsMovedWorkspaceStaleDirectory(t *testing.T) {
+	baseWS, client := recoveryWorkspace(t)
+	base := baseWS.Path
+	old := filepath.Join(base, "original")
+	moved := filepath.Join(base, "moved")
+	if err := os.Mkdir(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(filepath.Join(base, "controller"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	current := workspace.Workspace{ID: "ws", Path: old, State: "available"}
+	m := process.New(s, client, func(string) (workspace.Workspace, error) { return current, nil })
+	ctx := context.Background()
+	p, err := m.Start(ctx, process.StartArgs{WorkspaceID: "ws", Name: "test", Command: []string{"/bin/sleep", "120"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Stop(ctx, process.Target{ProcessID: p.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(old, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Mkdir(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	current.Path = moved
+	restarted, err := m.Restart(ctx, process.Target{ProcessID: p.ID})
+	if err == nil {
+		t.Fatalf("restarted into stale directory %q; current workspace root is %q (state=%s)", restarted.Directory, current.Path, restarted.State)
+	}
+}

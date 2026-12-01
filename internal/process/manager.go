@@ -552,6 +552,18 @@ func (m *Manager) Restart(ctx context.Context, args Target) (workspace.Process, 
 	if !item.Process.Owned || len(item.Process.Command) == 0 {
 		return item.Process, conflict("registered external panes have no restart definition")
 	}
+	w, err := m.available(item.Process.WorkspaceID)
+	if err != nil {
+		return item.Process, err
+	}
+	directory := workspace.CanonicalPath(item.Process.Directory)
+	rel, err := filepath.Rel(workspace.CanonicalPath(w.Path), directory)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return item.Process, conflict("saved process directory is outside its current workspace; create a new process explicitly")
+	}
+	if info, err := os.Stat(directory); err != nil || !info.IsDir() {
+		return item.Process, conflict("saved process directory is unavailable")
+	}
 	pane, err := m.client.Tagged(ctx, item.Process.PaneID, item.Process.ID)
 	if err != nil && !errors.Is(err, tmux.ErrPaneMissing) {
 		return item.Process, err
