@@ -35,7 +35,7 @@ func terminalHostRole(ctx context.Context, args []string) error {
 
 func terminalCommand(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
-		return &command.Error{Code: "invalid_arguments", Message: "usage: st next terminal <host start|host serve|host status|host stop|ensure|inventory|inspect|screen|stop|restart> --state <private-dir>"}
+		return &command.Error{Code: "invalid_arguments", Message: "usage: st next terminal <host start|serve|status|diagnose|drain|resume|repair|stop> --state <private-dir>; or ensure|inventory|inspect|screen|stop|restart"}
 	}
 	host := args[0] == "host"
 	action := args[0]
@@ -59,6 +59,28 @@ func terminalCommand(ctx context.Context, args []string, stdin io.Reader, stdout
 	}
 	if host {
 		switch action {
+		case "diagnose", "repair":
+			var d terminal.Diagnostics
+			var err error
+			if action == "repair" {
+				d, err = terminal.RepairEndpoint(ctx, *dir)
+			} else {
+				d, err = terminal.Diagnose(ctx, *dir)
+			}
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(stdout).Encode(d)
+		case "drain", "resume":
+			status, err := terminal.Call(ctx, *dir, terminal.Request{Op: "hello"})
+			if err != nil {
+				return err
+			}
+			response, err := terminal.Call(ctx, *dir, terminal.Request{Op: action, Epoch: status.Status.Epoch})
+			if err != nil {
+				return err
+			}
+			return json.NewEncoder(stdout).Encode(response.Diagnostics)
 		case "serve":
 			return terminal.ServeReady(ctx, *dir, nil)
 		case "start":

@@ -173,6 +173,9 @@ func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch,
 		return terminal.Info{}, err
 	}
 	status := response.Status
+	if err = terminal.RequireCapabilities(*status, "launch-receipts-v1"); err != nil {
+		return terminal.Info{}, err
+	}
 	if !exists {
 		if len(intents) >= terminal.MaxReceipts {
 			return terminal.Info{}, &command.Error{Code: "resource_limit", Message: "native launch intent bound reached"}

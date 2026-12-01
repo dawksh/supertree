@@ -68,6 +68,7 @@ func actionCatalog() []clientAction {
 		{ID: "pane.stop", Title: "Stop program (confirm)", Keys: []string{"alt+x"}, Mutates: true},
 		{ID: "pane.force-stop", Title: "Force stop program (confirm)", Mutates: true},
 		{ID: "view.reconnect", Title: "Reconnect same programs"},
+		{ID: "view.takeover", Title: "Take over writable view (disconnect other client)", Interactive: true},
 		{ID: "actions", Title: "Action palette", Keys: []string{"alt+space"}},
 		{ID: "help", Title: "Help / effective keys", Keys: []string{"alt+/"}},
 		{ID: "detach", Title: "Detach (keep programs running)", Keys: []string{"alt+q", "alt+Q"}},
@@ -296,6 +297,15 @@ func (u *workspaceUI) dispatch(id actionID) {
 	case "view.reconnect":
 		u.claimView()
 		u.reconcile()
+	case "view.takeover":
+		if u.readOnly {
+			u.message = "Read-only attachment cannot take over a writer"
+			return
+		}
+		u.menu = &picker{title: "Disconnect the other writer? Programs keep running.", items: []menuItem{
+			{label: "Cancel", run: func() {}},
+			{label: "Take over input for this buffer", run: func() { u.claimViewWithTakeover(true); u.reconcile() }},
+		}}
 	case "actions", "help":
 		u.help()
 	}

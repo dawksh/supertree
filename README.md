@@ -239,6 +239,16 @@ than copying a conversation. Detach retains loans. Conflicting views and stale
 revisions fail explicitly. Background updates preserve selection and never
 redirect input to a newly selected pane.
 
+If another terminal still owns a buffer, ordinary attachment reports a conflict.
+Use `st native open --takeover` (or `st native workspace --workspace <id>
+--takeover`) to explicitly disconnect that buffer's old writer. The palette and
+Option-o offer **Take over writable view**, with Cancel selected first. Takeover
+revokes the old view/input tokens and waits for its already accepted writes to
+finish before granting the replacement. It preserves program identities, saved
+placements and PTY sizes; the new writable client's ordinary layout may then
+resize the programs to fit its terminal. Read-only attachment cannot take over,
+send input or resize programs. This control is optional and has no default key.
+
 Managed buffers use `pane.edit`, `pane.split`, `tab.reorder`, `tab.merge`,
 `terminal.borrow` and `terminal.return`; raw metadata saves cannot bypass their
 input fences. Each operation needs a stable request ID and expected revisions
@@ -385,6 +395,62 @@ host epoch reports old active receipts as `lost` and never replays them; host
 crash/reboot does not preserve PTYs. Stop inventories the owned job-control
 session, including background groups; jobs that deliberately create another
 session are outside that scope. Stubborn jobs require explicit force.
+
+Native recovery uses the explicitly selected private host directory. For the
+default native root that is `~/.local/state/supertree-native/native-host`; when
+using `--native-state`, append `/native-host` to that root. These commands never
+search for or stop a different host:
+
+```sh
+st next terminal host diagnose --state /absolute/private/native-host
+st next terminal host drain    --state /absolute/private/native-host
+st next terminal host resume   --state /absolute/private/native-host
+st next terminal host repair   --state /absolute/private/native-host
+st next terminal host stop     --state /absolute/private/native-host
+```
+
+`diagnose` reads the process-held lock, negotiated capabilities, inventory,
+receipt health, writer terminal IDs, writable workspace IDs and pending placement
+IDs. It works without the control daemon, including with an unavailable or older
+host. It omits argv, environment values, view/input tokens, screens and raw logs.
+The private receipt journal still contains launch definitions needed for restart;
+keep its directory private and review it before sharing. Host errors do not echo
+launch payloads or damaged journal contents.
+
+`drain` pauses new launches and restarts for the current host epoch. Existing
+programs, attachment, input, resize, stop and same-request receipt reconciliation
+continue working. `resume` explicitly reopens admission. Drain does not stop jobs,
+wait for completion, persist across host restarts, or automatically replace a
+binary. `host stop` refuses while owned jobs remain; stop selected programs first.
+Adding `--force` explicitly terminates that namespace's owned sessions, including
+unsaved editor/harness work. Stopping only `st native daemon` leaves programs up.
+
+`repair` acquires both startup and host locks, verifies the receipt journal, and
+removes only a socket proven abandoned by a refused connection. It refuses live
+or starting hosts, responsive/uncertain endpoints, non-socket paths and damaged,
+unsafe or unsupported receipt state. It never deletes replay guards, repairs a
+database by guessing, changes an epoch, signals a recorded PID or starts a host.
+Preserve corrupt/future state for investigation and choose a separate namespace
+for new work. An ordinary explicit host start can also replace its stale socket.
+
+| Failure or update | Recovery behavior |
+|---|---|
+| Client dies / outer terminal closes | Socket leases expire or close; reopen the same programs. Explicit takeover can revoke a still-connected writer. |
+| Control dies during launch or a layout/loan phase | Durable intent and host receipts reconcile on retry/reconnect; committed metadata completes its transfer; uncommitted transfers abort. Existing PTY streams keep working. |
+| Input reply is lost | Delivery is uncertain. The client closes that input stream; reconnect explicitly and inspect. It never replays unacknowledged input. |
+| Slow viewer | Bounded snapshots coalesce; a blocked writer connection times out independently. Other programs continue reading output. |
+| Host crashes / machine reboots | Old active receipts become `lost`, historical PIDs are cleared, and no launch is replayed. PTYs and unsaved editor contents are not recovered. Restart/resume requires an explicit action. |
+| Owning worktree moves or disappears | Existing programs are preserved; new managed execution/restart requires an available owning worktree and a valid directory inside it. Reconcile old receipts without launching. |
+| CLI binary replaced while host is loaded | The loaded host keeps its own executable/process lifetime. Clients check wire version and operation capabilities before effects. Compatible v1 clients attach; mismatches explain keeping the host and using its matching client. |
+
+The native wire version remains 1; additive operations require advertised
+capabilities and do not change existing hello/attachment/journal fields. A new
+client checks the control schema and required host features before opening new
+programs. An older loaded host can lack takeover, drain and extended diagnostics;
+that does not prevent its existing attachment features from working. A restart
+is never forced to obtain a capability. Keep a matching client binary available
+before replacing an experimental installation; automatic installer retention,
+rollback and uninstall handling remain part of the native packaging milestone.
 
 Host limits are 24 retained terminal identities, 128 launch/restart receipts,
 2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per

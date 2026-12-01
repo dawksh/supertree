@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net"
-	"slices"
 	"sync"
 	"time"
 
@@ -47,11 +46,15 @@ func DialManagedAttachment(ctx context.Context, dir string, target Target, readO
 			conn.Close()
 		}
 	}()
-	if (view != "" || binding != 0) && !slices.Contains(status.Capabilities, "native-placement-v1") {
-		return nil, failure("protocol_mismatch", "host lacks managed placements; preserve its programs and use its compatible client")
+	capabilities := []string{"screen-stream-v1"}
+	if !readOnly {
+		capabilities = append(capabilities, "single-writer-input-v1")
 	}
-	if !slices.Contains(status.Capabilities, "screen-stream-v1") {
-		return nil, failure("protocol_mismatch", "host does not support attachment; keep its programs and use a compatible client")
+	if view != "" || binding != 0 {
+		capabilities = append(capabilities, "native-placement-v1", "native-view-v1")
+	}
+	if err = RequireCapabilities(*status, capabilities...); err != nil {
+		return nil, err
 	}
 	request := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "attach", Target: &target, ReadOnly: readOnly, View: view, Binding: binding}
 	if err = writeFrame(conn, request); err != nil {

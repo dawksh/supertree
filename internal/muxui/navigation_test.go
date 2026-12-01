@@ -24,6 +24,27 @@ func navigationFixture() *workspaceUI {
 	u.keys, _ = buildKeymap(nativeconfig.Config{})
 	return u
 }
+
+func TestTakeoverIsExplicitConfirmedAndUnavailableToReadOnlyClients(t *testing.T) {
+	u := navigationFixture()
+	u.dispatch("view.takeover")
+	if u.menu == nil || len(u.menu.items) != 2 || u.menu.items[0].label != "Cancel" || !strings.Contains(u.menu.title, "Disconnect") {
+		t.Fatal("takeover did not ask for an explicit decision")
+	}
+	u.key(uv.Key{Code: uv.KeyEnter})
+	if u.menu != nil || u.viewEpoch != 0 || len(u.requests) != 0 {
+		t.Fatal("default choice took over a writer")
+	}
+	u.readOnly = true
+	u.dispatch("view.takeover")
+	if u.menu != nil || !strings.Contains(u.message, "Read-only") || u.viewEpoch != 0 {
+		t.Fatal("read-only client could escalate to a writer")
+	}
+	keys, err := buildKeymap(nativeconfig.Config{Bindings: map[string]string{"view.takeover": "ctrl+t"}})
+	if err != nil || keys.keys[keyName(uv.Key{Code: 't', Mod: uv.ModCtrl})] != "view.takeover" {
+		t.Fatal("takeover is not available through the semantic binding catalog", err)
+	}
+}
 func TestNavigationRestoresFocusAndUsesStableOrderWithoutCore(t *testing.T) {
 	u := navigationFixture()
 	u.selectBuffer("b")

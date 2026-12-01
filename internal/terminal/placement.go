@@ -225,33 +225,95 @@ func (h *host) placement(ctx context.Context, req Request) Response {
 	return r
 }
 
+// revokeViewWriters runs under h.mu. The caller waits for every input reader
+// outside the mutex before releasing a view or granting a replacement writer.
+func (h *host) revokeViewWriters(view string) []<-chan struct{} {
+	var waits []<-chan struct{}
+	for id, w := range h.writerHandles {
+		if w.view == view {
+			delete(h.writers, id)
+			w.conn.Close()
+			waits = append(waits, w.done)
+		}
+	}
+	return waits
+}
+func waitReaders(ctx context.Context, waits []<-chan struct{}) error {
+	for _, done := range waits {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
 // A view connection is the host-held authority for a selected buffer. Its
 // lifetime is independent of the control daemon and bounded by idle timeout.
 func (h *host) serveView(ctx context.Context, conn net.Conn, req Request) {
 	h.mu.Lock()
-	if req.Epoch != h.journal.Epoch || req.Claim == nil || !identifier(req.Claim.WorkspaceID) {
+	if h.stopping || req.Epoch != h.journal.Epoch || req.Claim == nil || !identifier(req.Claim.WorkspaceID) {
 		h.mu.Unlock()
 		_ = writeFrame(conn, responseError(failure("invalid_arguments", "view requires current epoch and workspace")))
 		return
 	}
-	for _, v := range h.viewClaims {
-		if v.WorkspaceID == req.Claim.WorkspaceID {
+	workspace := req.Claim.WorkspaceID
+	if h.viewChanges[workspace] {
+		h.mu.Unlock()
+		_ = writeFrame(conn, responseError(failure("writer_busy", "buffer writer is being fenced; retry attachment explicitly")))
+		return
+	}
+	var waits []<-chan struct{}
+	for id, v := range h.viewClaims {
+		if v.WorkspaceID != workspace {
+			continue
+		}
+		if !req.Force {
 			h.mu.Unlock()
-			_ = writeFrame(conn, responseError(failure("writer_busy", "buffer already has a writable view; open read-only")))
+			_ = writeFrame(conn, responseError(failure("writer_busy", "buffer already has a writable view; open read-only or explicitly take over")))
 			return
 		}
+		waits = append(waits, h.revokeViewWriters(id)...)
+		if c := h.viewHandles[id]; c != nil {
+			c.Close()
+		}
+		delete(h.viewClaims, id)
+		delete(h.viewHandles, id)
 	}
-	claim := ViewClaim{WorkspaceID: req.Claim.WorkspaceID, Token: token()}
+	// Reserve this buffer while old readers finish. Repeated takeovers cannot
+	// grant a new lease while bytes from the previous owner are still in flight.
+	h.viewChanges[workspace] = true
+	h.mu.Unlock()
+	err := waitReaders(ctx, waits)
+	h.mu.Lock()
+	delete(h.viewChanges, workspace)
+	if err != nil || h.stopping || ctx.Err() != nil {
+		h.mu.Unlock()
+		return
+	}
+	claim := ViewClaim{WorkspaceID: workspace, Token: token()}
 	h.viewClaims[claim.Token] = claim
+	h.viewHandles[claim.Token] = conn
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
+		waits := h.revokeViewWriters(claim.Token)
 		delete(h.viewClaims, claim.Token)
-		for id, w := range h.writerHandles {
-			if w.view == claim.Token {
-				delete(h.writers, id)
-				w.conn.Close()
-			}
+		delete(h.viewHandles, claim.Token)
+		// A takeover may already own the transition reservation. Only release
+		// a reservation created here; an old view cannot unlock a newer fence.
+		ownsFence := !h.viewChanges[workspace]
+		if ownsFence {
+			h.viewChanges[workspace] = true
+		}
+		h.mu.Unlock()
+		// Keep the buffer reserved until the final checked write has drained.
+		// Host cancellation closes all readers, so shutdown cannot deadlock here.
+		_ = waitReaders(ctx, waits)
+		h.mu.Lock()
+		if ownsFence {
+			delete(h.viewChanges, workspace)
 		}
 		h.mu.Unlock()
 	}()
@@ -281,15 +343,28 @@ type View struct {
 }
 
 func OpenView(ctx context.Context, dir, workspace string) (*View, error) {
+	return openView(ctx, dir, workspace, false)
+}
+
+// TakeoverView explicitly revokes the current human writer. It never stops or
+// restarts a program, replays input, changes a placement or resizes a PTY.
+func TakeoverView(ctx context.Context, dir, workspace string) (*View, error) {
+	return openView(ctx, dir, workspace, true)
+}
+func openView(ctx context.Context, dir, workspace string, takeover bool) (*View, error) {
 	conn, status, err := dialHost(ctx, dir)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(status.Capabilities, "native-view-v1") {
-		conn.Close()
-		return nil, failure("protocol_mismatch", "host lacks native views; preserve its programs and use its compatible client")
+	capabilities := []string{"native-view-v1"}
+	if takeover {
+		capabilities = append(capabilities, "native-view-takeover-v1")
 	}
-	req := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "view", Claim: &ViewClaim{WorkspaceID: workspace}}
+	if err = RequireCapabilities(*status, capabilities...); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	req := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "view", Claim: &ViewClaim{WorkspaceID: workspace}, Force: takeover}
 	if err = writeFrame(conn, req); err != nil {
 		conn.Close()
 		return nil, err
@@ -303,7 +378,7 @@ func OpenView(ctx context.Context, dir, workspace string) (*View, error) {
 		conn.Close()
 		return nil, reply.Error
 	}
-	if reply.View == nil || reply.View.Token == "" {
+	if reply.View == nil || !identifier(reply.View.Token) || reply.View.WorkspaceID != workspace {
 		conn.Close()
 		return nil, failure("protocol_mismatch", "missing view claim")
 	}

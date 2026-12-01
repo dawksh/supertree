@@ -165,8 +165,8 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 	if err != nil {
 		return NativeSession{}, err
 	}
-	if !slices.Contains(response.Status.Capabilities, "native-placement-v1") {
-		return NativeSession{}, &command.Error{Code: "protocol_mismatch", Message: "host lacks native placements; preserve its programs and use its compatible client"}
+	if err = terminal.RequireCapabilities(*response.Status, "native-placement-v1", "native-view-v1", "screen-stream-v1", "single-writer-input-v1"); err != nil {
+		return NativeSession{}, err
 	}
 	ops, revs, err := c.placementOperations(ctx)
 	if err != nil {
