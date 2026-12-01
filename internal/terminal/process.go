@@ -32,6 +32,7 @@ type process struct {
 	exitCode                        *int
 	signal                          int
 	inputError                      string
+	focused                         bool
 	subscribers                     map[chan struct{}]bool
 	disposed                        bool
 	writeBudget                     atomic.Int64

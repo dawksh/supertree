@@ -31,6 +31,7 @@ import (
 )
 
 type paneInput struct {
+	focused       *bool
 	key           *uv.Key
 	text          string
 	paste         bool
@@ -40,6 +41,7 @@ type paneInput struct {
 	retire        bool
 }
 type livePane struct {
+	focused                    *bool // client event-loop state, not host authority.
 	placement                  buffer.Placement
 	binding                    terminal.Binding
 	target                     terminal.Target
@@ -129,6 +131,11 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 				p.err = nil
 				p.mu.Unlock()
 				signal()
+			} else if in.focused != nil {
+				if err = a.SendFocus(p.ctx, *in.focused); err != nil {
+					fail(err)
+					return
+				}
 			} else if err = a.SendInput(p.ctx, in.key, in.text, in.paste); err != nil {
 				fail(err)
 				return
@@ -204,6 +211,7 @@ type picker struct {
 	inspectScroll int
 }
 type workspaceReply struct {
+	copy           *copyReply
 	data           core.NativeSession
 	err            error
 	mutation       bool
@@ -247,6 +255,8 @@ type workspaceUI struct {
 	width, height                  int
 	geometry                       buffer.Geometry
 	menu                           *picker
+	copy                           *copyView
+	outerBlurred                   bool
 	message                        string
 	requests                       chan func() workspaceReply
 	replies                        chan workspaceReply
@@ -413,6 +423,17 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			u.reconcile()
 			dirty()
 		case r := <-u.replies:
+			if r.copy != nil {
+				if u.copy == r.copy.view {
+					if r.copy.err != nil {
+						u.copy.message = r.copy.err.Error()
+					} else {
+						u.copy.loaded(r.copy.history)
+					}
+					dirty()
+				}
+				continue
+			}
 			if !r.mutation && r.err == nil && reflect.DeepEqual(u.data, r.data) {
 				continue
 			}
@@ -471,11 +492,19 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				}
 				dirty()
 			case uv.PasteEvent:
-				if u.menu != nil {
+				if u.copy != nil {
+					// Browsing never sends pasted text to the live program.
+				} else if u.menu != nil {
 					u.pickerQuery(e.Content)
 				} else if u.draft == nil && !u.sidebarFocused && !u.prefixPending {
 					u.send(paneInput{text: e.Content, paste: true})
 				}
+			case uv.FocusEvent:
+				u.outerBlurred = false
+				dirty()
+			case uv.BlurEvent:
+				u.outerBlurred = true
+				dirty()
 			}
 		}
 	}
@@ -812,6 +841,10 @@ func (u *workspaceUI) key(k uv.Key) {
 	name := keyName(k)
 	if id, ok := u.keys.keys[name]; ok && id == "detach" {
 		u.dispatch(id)
+		return
+	}
+	if u.copy != nil {
+		u.copyKey(k)
 		return
 	}
 	if u.menu != nil {
@@ -1297,7 +1330,15 @@ func (u *workspaceUI) confirmStop(force bool) {
 func (u *workspaceUI) help() { u.actionHelp() }
 
 func (u *workspaceUI) paint() error {
+	u.syncFocus()
 	screen := u.outer.screen
+	if u.copy != nil {
+		u.paintCopy(screen)
+		if err := screen.Render(); err != nil {
+			return err
+		}
+		return screen.Flush()
+	}
 	defaults := u.style("text")
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, defaults)
 	u.paintChrome(screen)

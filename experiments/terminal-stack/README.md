@@ -127,7 +127,7 @@ SSH, font, or daily-use acceptance.
 ## Explicit Unicode repair trial
 
 `trial` copies the checksum-pinned `x/vt v0.1.0` sources to a temporary directory,
-applies [a two-file patch](patches/x-vt-unicode.patch), and uses a temporary Go
+applies [the maintained Unicode/compatibility patch](patches/x-vt-unicode.patch), and uses a temporary Go
 module replacement. It changes neither Go module file and never writes to the
 original module cache. The [upstream MIT notice](patches/LICENSE.x-vt) is retained.
 

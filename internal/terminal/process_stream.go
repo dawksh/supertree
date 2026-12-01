@@ -52,7 +52,10 @@ func validateInput(input *Input) error {
 	if input.Key != nil && (input.Paste || input.Text != "" || len(input.Key.Text) > 64<<10 || !utf8.ValidString(input.Key.Text)) {
 		return failure("invalid_arguments", "input must contain one key or text/paste")
 	}
-	if input.Key == nil && input.Text == "" && !input.Paste {
+	if input.Focus != nil && (input.Key != nil || input.Text != "" || input.Paste) {
+		return failure("invalid_arguments", "focus cannot contain a key or text/paste")
+	}
+	if input.Key == nil && input.Text == "" && !input.Paste && input.Focus == nil {
 		return failure("invalid_arguments", "terminal input is empty")
 	}
 	return nil
@@ -67,14 +70,27 @@ func (p *process) input(input *Input) error {
 		return failure("stale_generation", "terminal was replaced")
 	}
 	if p.exitCode != nil {
+		if input.Focus != nil {
+			return nil // exited screens remain attachable; no focus bytes to send.
+		}
 		return failure("terminal_exited", "terminal has exited; restart is an explicit action")
 	}
 	if p.inputError != "" {
 		return failure("delivery_uncertain", "terminal input is unavailable; inspect before reconnecting")
 	}
+	if input.Focus != nil && p.focused == *input.Focus {
+		return nil
+	}
 	p.writeBudget.Store(time.Now().Add(250 * time.Millisecond).UnixNano())
 	defer p.writeBudget.Store(0)
 	switch {
+	case input.Focus != nil:
+		p.focused = *input.Focus
+		if *input.Focus {
+			p.vt.Focus()
+		} else {
+			p.vt.Blur()
+		}
 	case input.Key != nil:
 		p.vt.SendKey(uv.KeyPressEvent(*input.Key))
 	case input.Paste:

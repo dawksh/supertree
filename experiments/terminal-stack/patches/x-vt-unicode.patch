@@ -159,3 +159,61 @@
 +	tail.end, tail.phantom = e.scr.cur.Position, e.atPhantom
 +	e.tail = tail
  }
+--- a/csi_mode.go
++++ b/csi_mode.go
+@@ -22 +22,6 @@
+-		setting := e.modes[mode]
++		setting, known := e.modes[mode]
++		if !known {
++			// Unknown private modes are not capabilities. Retaining arbitrary
++			// numeric keys lets an output-only producer grow the mode map.
++			continue
++		}
+--- a/key.go
++++ b/key.go
+@@ -3,0 +4 @@
++	"fmt"
+@@ -4,0 +6 @@
++	"unicode"
+@@ -34,0 +37,5 @@
++		key.Mod &^= uv.ModCapsLock | uv.ModNumLock
++		if modified := legacyModifiedKey(key.Key()); modified != "" {
++			_, _ = io.WriteString(e.pw, modified)
++			return
++		}
+@@ -301 +308 @@
+-			case key.Text == "" && key.Mod == 0:
++			case key.Text == "" && key.Mod == 0 && key.Code <= unicode.MaxRune && unicode.IsPrint(key.Code):
+@@ -307,0 +315,27 @@
++}
++
++// xterm's legacy modifier parameters do not require enhanced-key negotiation.
++// Keep ordinary application-cursor/keypad handling in SendKey above.
++func legacyModifiedKey(k uv.Key) string {
++	if k.Mod == 0 || k.Mod & ^(ModShift|ModAlt|ModCtrl) != 0 {
++		return ""
++	}
++	modifier := 1
++	if k.Mod&ModShift != 0 {
++		modifier++
++	}
++	if k.Mod&ModAlt != 0 {
++		modifier += 2
++	}
++	if k.Mod&ModCtrl != 0 {
++		modifier += 4
++	}
++	final := map[rune]byte{KeyUp: 'A', KeyDown: 'B', KeyRight: 'C', KeyLeft: 'D', KeyHome: 'H', KeyEnd: 'F', KeyF1: 'P', KeyF2: 'Q', KeyF3: 'R', KeyF4: 'S'}
++	if f, ok := final[k.Code]; ok {
++		return fmt.Sprintf("\x1b[1;%d%c", modifier, f)
++	}
++	tilde := map[rune]int{KeyInsert: 2, KeyDelete: 3, KeyPgUp: 5, KeyPgDown: 6, KeyF5: 15, KeyF6: 17, KeyF7: 18, KeyF8: 19, KeyF9: 20, KeyF10: 21, KeyF11: 23, KeyF12: 24}
++	if n, ok := tilde[k.Code]; ok {
++		return fmt.Sprintf("\x1b[%d;%d~", n, modifier)
++	}
++	return ""
+--- a/mode.go
++++ b/mode.go
+@@ -26,0 +27,2 @@
++		ansi.ModeInBandResize:        ansi.ModeReset,
++		ansi.ModeUnicodeCore:         ansi.ModeReset,

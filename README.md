@@ -221,6 +221,7 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-h/l or Option-arrows | Focus a pane |
 | Option-Shift-h/j/k/l | Move the focused pane |
 | Option-z | Zoom the focused pane |
+| Option-c | Frozen scrollback, keyboard selection and copy |
 | Option-r | New worktree (repository → name → base → tabs → review) |
 | Option-Shift-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
 | Option-o | Restart a stopped program, hide, restore, move, tab reorder, and confirmed close/force close |
@@ -399,17 +400,60 @@ and retains text markers and inverse selection. The terminal application still
 controls fonts and line spacing. These visual changes do not change the host,
 saved layouts, program definitions or existing workspace shortcuts.
 
-The provisional binary still imports the legacy UI's startup color probe;
-terminals that ignore that query can add about five seconds before attachment.
+Native and noninteractive commands do not query the outer terminal's colours
+at startup. The legacy control UI performs its existing probe only when opened.
+
+Option-c opens a frozen, text-only view of the focused terminal's retained
+output. Programs keep running and draining output. Arrows (or h/j/k/l) move by
+whole graphemes; Page Up/Down scroll, g/G goes to the beginning/end, and
+Home/End moves within a row. Space or v anchors/cancels a selection; y or Enter
+copies the selection (the current row when no anchor is set). Escape, Ctrl-g
+or q returns to live output. These keys and paste never reach the program while
+browsing. The view includes up to 256 primary scrollback rows plus the visible
+screen, with a 1 MiB text budget that drops whole oldest rows when exceeded.
+Alternate-screen applications expose their visible screen without mixing in
+shell history. Rows retain terminal wrapping; this foundation does not yet
+search or reconstruct logical unwrapped lines.
+
+Copy explicitly sends an OSC 52 clipboard-write request, limited to 64 KiB, to
+the outer terminal. It works over SSH when that terminal permits clipboard writes;
+it never reads the clipboard. Terminal policy can ignore the request, so the
+status reports that it was sent, rather than claiming the clipboard changed.
+Child OSC 52 remains blocked. The action is `pane.copy` in effective help and
+reloadable bindings; older loaded hosts report an unavailable capability without
+being restarted or losing their existing input/attachment features.
 
 Screen updates use bounded, complete snapshots with geometry revisions; slow
 viewers coalesce updates while the host continues reading every PTY. Input has
 per-attachment leases, sequence numbers and acknowledgements. Unacknowledged
 input is never automatically replayed. Paste is limited to 64 KiB; an oversized
-bracketed paste is drained and rejected before sending it to the program. Mouse
+bracketed paste is drained and rejected before sending it to the program.
+Outer incomplete controls are bounded to 4 KiB and oversized controls are drained
+to their terminator before detaching. Child control-string storage is capped at
+4 MiB; unknown mode numbers are ignored without retaining state. Mouse
 forwarding and advanced graphics are not implemented. Use the workspace
 client for multi-pane composition. Child clipboard, title and hyperlink escapes
 cannot pass through to the outer terminal.
+
+The native child profile is independent of the outer terminal:
+
+| Surface | Contract |
+|---|---|
+| Environment | `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=supertree-native`; outer tmux/WezTerm/Kitty/iTerm session markers are removed. |
+| Terminfo | Standard OS `xterm-256color`; no Supertree entry or `tic` installation is required. Applications that consult terminfo still need the OS's standard entry. A missing/unknown outer entry uses the built-in key decoder; it never changes the child profile. |
+| Screen | UTF-8 graphemes (including wide, combining and ZWJ), 256-byte grapheme bound, wrapping, scrolling regions, main/alternate screens, resize without logical-line reflow, SGR ANSI/256/RGB colour and cursor visibility/shape. |
+| Input | Legacy xterm press events, application cursor/keypad modes, Shift-Tab, xterm modifier parameters for navigation/F1–F12, Ctrl-c/Ctrl-z job control and mode-aware bracketed paste. Ctrl-j is the portable Codex newline binding; Shift-Enter is not guaranteed by legacy terminals. |
+| Focus | Child-requested mode 1004 follows the focused writable pane, outer focus, and overlays; detaching/disconnecting blurs the previous writer. Older loaded hosts simply omit focus events. |
+| Queries | Cursor position, device/status/mode reports are answered by the host, including while detached. Unknown modes report unrecognized and are not retained. |
+| Unsupported | Kitty/CSI-u/modifyOtherKeys negotiation and release events, mouse forwarding, graphics, child clipboard/title/hyperlink passthrough. An outer decoder recognizing an enhanced key does not advertise that protocol to the child. |
+
+Stage 10 verification (2026-12-01) is scoped to these checks:
+
+| Environment | Verified | Remaining acceptance |
+|---|---|---|
+| macOS arm64, WezTerm `20240203-110809-5046fc22`, Codex `0.172.0` | Real multiline/Unicode paste, model submission, transcript paging, interruption, client death/reconnect with the same conversation, approval UI and declined write; isolated full vet/race/shell suite. | Broader daily use and other terminal profiles, including cmux. |
+| macOS and Linux amd64, Nvim `0.11.3`, Vim `9.1`, Bash and Zsh `5.9` | Real unsaved editor text and resize, shell suspend/foreground/interrupt, host/UI tests, input-mode fixtures, terminal cleanup after detach and rejected oversized paste. Linux tests use a private binary/runtime without installing Go or a terminal app. | Other versions, distributions and personal editor/shell configuration. |
+| Plain SSH to Linux | Keyboard attachment, frozen history and explicit clipboard-write transport, unchanged host/program identities after reattachment and exactly-once acknowledged fixture input. | Live Linux Codex `0.171.0` model/approval sequence: stopped by that account's quota guard before model calls. |
 
 Low-level `terminal
 ensure`, `inspect`, `screen`, `stop` and `restart` consume a single JSON request
@@ -500,9 +544,12 @@ grapheme. Admission reserves 64 MiB per retained emulator (1.5 GiB per namespace
 this is a conservative reservation, not a hard process-RSS or child-memory cap.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified
-Unicode patch; its MIT notice is retained. `experiments/terminal-stack/trial
-verify-source` checks that provenance. The core now requires Go 1.24.2+; its
-legacy Bubble Tea UI retains v1, with cellbuf v0.0.14 for ANSI compatibility.
+Unicode, legacy modifier-key and bounded mode-table patch; its MIT notice is
+retained. `experiments/terminal-stack/trial verify-source` checks that provenance. The core now requires Go 1.24.2+; its
+legacy Bubble Tea UI retains v1.3.10, with cellbuf v0.0.14 for ANSI compatibility.
+`third_party/bubbletea` contains that release's production source, module files
+and MIT license; only `tea_init.go` differs, moving its colour probe to
+`internal/tui.Run` before the legacy program acquires input.
 
 Try this checkout through the usual worktree, agent, Neovim, and shell workflow.
 The Go controls are an optional addition to that workspace.

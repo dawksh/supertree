@@ -3,12 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -100,6 +102,10 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	}
 	wid := snapshot.Workspaces[0].ID
 	defs := []terminal.Definition{{WorkspaceID: wid, Executable: "/bin/bash", Args: []string{"--noprofile", "--norc", "-i"}, Directory: repo, Environment: map[string]string{"HOME": os.Getenv("HOME"), "PATH": os.Getenv("PATH"), "PS1": "workspace> "}, Columns: 80, Rows: 24}, {WorkspaceID: wid, Executable: nvim, Args: []string{"--clean"}, Directory: repo, Environment: map[string]string{"HOME": os.Getenv("HOME"), "PATH": os.Getenv("PATH")}, Columns: 80, Rows: 24}, {WorkspaceID: wid, Executable: "/bin/sh", Args: []string{"-c", "while :; do printf 'NOISE_SCREEN\\n'; sleep .02; done"}, Directory: repo, Environment: map[string]string{"PATH": "/bin:/usr/bin"}, Columns: 80, Rows: 24}}
+	defs[0].Environment["LC_ALL"] = "C.UTF-8"
+	if runtime.GOOS == "darwin" {
+		defs[0].Environment["LC_ALL"] = "en_US.UTF-8"
+	}
 	infos := []terminal.Info{}
 	doc := buffer.Document{Version: 1, WorkspaceID: wid, Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}
 	for i, name := range []string{"agent", "editor", "shell"} {
@@ -133,6 +139,27 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		}
 	}
 	await("shell", func() bool { return strings.Contains(outer.text(), "workspace>") })
+	send("\x1b[200~for i in $(seq 1 60); do printf 'HISTORY_ROW_%02d 界é\\n' \"$i\"; done\x1b[201~\r")
+	await("history produced", func() bool { return strings.Contains(outer.text(), "HISTORY_ROW_60") })
+	send("\x1bc")
+	await("copy view", func() bool {
+		return strings.Contains(outer.text(), "Scroll / copy") && !strings.Contains(outer.text(), "Reading history")
+	})
+	send("g")
+	await("retained history", func() bool { return strings.Contains(outer.text(), "HISTORY_ROW_01 界é") })
+	send("j ") // select a complete grapheme range on a retained row.
+	send("\x1b[C\x1b[Cy")
+	await("copy returned live", func() bool {
+		return !strings.Contains(outer.text(), "Scroll / copy") && strings.Contains(outer.text(), "HISTORY_ROW_60")
+	})
+	outer.mu.Lock()
+	clipboard := outer.clipboard
+	outer.mu.Unlock()
+	encoded, ok := strings.CutPrefix(clipboard, "52;c;")
+	selected, decodeErr := base64.StdEncoding.DecodeString(encoded)
+	if !ok || decodeErr != nil || len(selected) == 0 {
+		t.Fatal("explicit copy did not emit an encoded clipboard request", clipboard)
+	}
 	frame, err := terminal.Call(ctx, dir, terminal.Request{Op: "screen", Epoch: infos[0].HostEpoch, Target: &terminal.Target{TerminalID: infos[0].TerminalID, Generation: infos[0].Generation}, Rows: 1})
 	if err != nil || frame.Screen == nil || frame.Screen.Columns != 92 || frame.Screen.Height != 28 {
 		t.Fatalf("120x32 workspace must reserve sidebar, workbench and pane header rows outside its PTY: %+v %v", frame.Screen, err)

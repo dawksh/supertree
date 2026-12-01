@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 	"github.com/creack/pty"
 	"github.com/dawksh/supertree/internal/terminal"
@@ -24,6 +26,8 @@ import (
 // A real outer PTY observes the actual client's ANSI, cursor and raw-mode
 // cleanup. It is not a replacement editor or fake agent transcript.
 type nativePTY struct {
+	clipboard                       string // observed inside the fixture emulator only.
+	focusReporting                  bool
 	mu, writeMu                     sync.Mutex
 	cmd                             *exec.Cmd
 	master, slave                   *os.File
@@ -79,6 +83,19 @@ func startNativeClientPTY(t *testing.T, binary string, args []string, columns, r
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	p := &nativePTY{cmd: cmd, master: master, slave: slave, vt: vt.NewEmulator(columns, rows), original: original, exited: make(chan struct{}), outputDone: make(chan struct{}), repliesDone: make(chan struct{}), code: -1, clientExit: clientExit, release: release}
 	p.vt.SetScrollbackSize(256)
+	p.vt.RegisterOscHandler(52, func(data []byte) bool { p.clipboard = string(data); return true })
+	p.vt.SetCallbacks(vt.Callbacks{
+		EnableMode: func(mode ansi.Mode) {
+			if mode == ansi.ModeFocusEvent {
+				p.focusReporting = true
+			}
+		},
+		DisableMode: func(mode ansi.Mode) {
+			if mode == ansi.ModeFocusEvent {
+				p.focusReporting = false
+			}
+		},
+	})
 	if err = cmd.Start(); err != nil {
 		master.Close()
 		slave.Close()
@@ -121,6 +138,25 @@ func startNativeClientPTY(t *testing.T, binary string, args []string, columns, r
 	}()
 	t.Cleanup(p.close)
 	return p
+}
+
+func TestCommandStartupNeverQueriesTerminalColours(t *testing.T) {
+	binary := nativeWorkspaceBinary(t, t.TempDir())
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "--version")
+	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "COLORTERM=truecolor")
+	master, err := pty.Start(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer master.Close()
+	var out bytes.Buffer
+	_, _ = io.Copy(&out, master) // deliberately never answer OSC colour queries.
+	err = cmd.Wait()
+	if err != nil || bytes.Contains(out.Bytes(), []byte("\x1b]")) || !strings.Contains(out.String(), "st-next") {
+		t.Fatalf("startup probed terminal or waited for a reply: %v %q", err, out.String())
+	}
 }
 func (p *nativePTY) write(data []byte) error {
 	p.writeMu.Lock()
@@ -188,10 +224,7 @@ func TestNativeClientRealEditorCrashReconnectAndTerminalRestore(t *testing.T) {
 		t.Skip("Neovim unavailable")
 	}
 	base := t.TempDir()
-	binary := filepath.Join(base, "st-next")
-	if out, err := exec.Command("go", "build", "-race", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, out)
-	}
+	binary := nativeWorkspaceBinary(t, base)
 	dir := filepath.Join(base, "host")
 	ctx, cancel := context.WithCancel(context.Background())
 	ready := make(chan struct{})
@@ -258,10 +291,11 @@ func TestNativeClientRealEditorCrashReconnectAndTerminalRestore(t *testing.T) {
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
 	outer.mu.Lock()
 	alt := outer.vt.IsAltScreen()
+	focusReporting := outer.focusReporting
 	outer.mu.Unlock()
 	code, _ := outer.clientCode()
-	if code != 0 || alt {
-		t.Fatalf("detach did not restore outer screen: exit=%d alt=%v", code, alt)
+	if code != 0 || alt || focusReporting {
+		t.Fatalf("detach did not restore outer screen: exit=%d alt=%v focus=%v", code, alt, focusReporting)
 	}
 	current, err := term.GetState(int(outer.slave.Fd()))
 	if err != nil || !reflect.DeepEqual(current, outer.original) {
@@ -316,4 +350,55 @@ func TestNativeClientRealEditorCrashReconnectAndTerminalRestore(t *testing.T) {
 		return strings.Contains(text, "EXITED_SCREEN") && strings.Contains(text, "exited (17)")
 	})
 	exited.close()
+}
+
+func TestNativeInputFailureRestoresOuterTerminalAndPreservesChild(t *testing.T) {
+	base := t.TempDir()
+	binary := nativeWorkspaceBinary(t, base)
+	dir := filepath.Join(base, "host")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready, done := make(chan struct{}), make(chan error, 1)
+	go func() { done <- terminal.ServeReady(ctx, dir, func() { close(ready) }) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("host startup timed out")
+	}
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	hello, err := terminal.Call(ctx, dir, terminal.Request{Op: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := terminal.Launch{RequestID: "paste-failure", TerminalID: "paste-failure", Generation: 1, Definition: terminal.Definition{WorkspaceID: "test", Executable: "/bin/sh", Args: []string{"-c", "stty -echo; printf FAILURE_READY; exec sleep 30"}, Directory: base, Environment: map[string]string{"PATH": os.Getenv("PATH")}, Columns: 80, Rows: 24}}
+	r, err := terminal.Call(ctx, dir, terminal.Request{Op: "ensure", Epoch: hello.Status.Epoch, Launch: &l})
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := terminal.Target{TerminalID: l.TerminalID, Generation: 1}
+	outer := startNativePTY(t, binary, dir, target, 100, 30)
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "FAILURE_READY") })
+	if err = outer.write([]byte("\x1b[200~" + strings.Repeat("x", (64<<10)+16) + "\x1b[201~")); err != nil {
+		t.Fatal(err)
+	}
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	code, _ := outer.clientCode()
+	outer.mu.Lock()
+	alt, focus := outer.vt.IsAltScreen(), outer.focusReporting
+	outer.mu.Unlock()
+	state, err := term.GetState(int(outer.slave.Fd()))
+	if code == 0 || alt || focus || err != nil || !reflect.DeepEqual(state, outer.original) {
+		t.Fatalf("input failure leaked outer modes: code=%d alt=%v focus=%v error=%v", code, alt, focus, err)
+	}
+	current, err := terminal.Call(ctx, dir, terminal.Request{Op: "inspect", Epoch: hello.Status.Epoch, Target: &target})
+	if err != nil || current.Info.State != "running" || current.Info.PID != r.Info.PID {
+		t.Fatal("input failure stopped/replaced program", err)
+	}
 }

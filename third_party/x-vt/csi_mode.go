@@ -19,7 +19,12 @@ func (e *Emulator) handleMode(params ansi.Params, set, isAnsi bool) {
 			mode = ansi.ANSIMode(param)
 		}
 
-		setting := e.modes[mode]
+		setting, known := e.modes[mode]
+		if !known {
+			// Unknown private modes are not capabilities. Retaining arbitrary
+			// numeric keys lets an output-only producer grow the mode map.
+			continue
+		}
 		if setting == ansi.ModePermanentlyReset || setting == ansi.ModePermanentlySet {
 			// Permanently set modes are ignored.
 			continue

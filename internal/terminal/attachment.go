@@ -19,6 +19,7 @@ type Snapshot struct {
 // complete screen. Close releases its writer lease, never the PTY/program.
 type Attachment struct {
 	Attached               Attached
+	focusEvents            bool
 	conn                   net.Conn
 	namespace, epoch       string
 	ctx                    context.Context
@@ -72,6 +73,7 @@ func DialManagedAttachment(ctx context.Context, dir string, target Target, readO
 	}
 	lifetime, cancel := context.WithCancel(ctx)
 	s := &Attachment{Attached: *welcome.Attached, conn: conn, namespace: status.Namespace, epoch: status.Epoch, ctx: lifetime, cancel: cancel, frames: make(chan Snapshot, 1), acks: make(chan Ack, 1), done: make(chan struct{}), heartbeatDone: make(chan struct{})}
+	s.focusEvents = RequireCapabilities(*status, "focus-events-v1") == nil
 	_ = conn.SetDeadline(time.Time{})
 	go s.read()
 	go s.heartbeat()
@@ -141,6 +143,16 @@ func (a *Attachment) SendInput(ctx context.Context, key *uv.Key, text string, pa
 		return err
 	}
 	_, err := a.mutate(ctx, Request{Op: "input", Input: input})
+	return err
+}
+
+// Older loaded hosts keep working without focus reports. Never send a new
+// optional input field to their strict decoder or restart them to obtain it.
+func (a *Attachment) SendFocus(ctx context.Context, focused bool) error {
+	if !a.focusEvents || a.Attached.ReadOnly {
+		return nil
+	}
+	_, err := a.mutate(ctx, Request{Op: "input", Input: &Input{Lease: a.Attached.Lease, Focus: &focused}})
 	return err
 }
 func (a *Attachment) Resize(ctx context.Context, columns, rows int) (uint64, error) {

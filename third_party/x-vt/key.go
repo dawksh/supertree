@@ -1,7 +1,9 @@
 package vt
 
 import (
+	"fmt"
 	"io"
+	"unicode"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -32,6 +34,11 @@ func (e *Emulator) SendKey(k uv.KeyEvent) {
 	// TODO: Support Kitty, CSI u, and XTerm modifyOtherKeys.
 	switch key := k.(type) {
 	case KeyPressEvent:
+		key.Mod &^= uv.ModCapsLock | uv.ModNumLock
+		if modified := legacyModifiedKey(key.Key()); modified != "" {
+			_, _ = io.WriteString(e.pw, modified)
+			return
+		}
 		if key.Mod&ModAlt != 0 {
 			// Handle alt-modified keys
 			seq = "\x1b" + seq
@@ -298,13 +305,40 @@ func (e *Emulator) SendKey(k uv.KeyEvent) {
 			switch {
 			case key.Text != "" && key.Mod&ModCtrl == 0:
 				seq += key.Text
-			case key.Text == "" && key.Mod == 0:
+			case key.Text == "" && key.Mod == 0 && key.Code <= unicode.MaxRune && unicode.IsPrint(key.Code):
 				seq += string(key.Code)
 			}
 		}
 
 		io.WriteString(e.pw, seq) //nolint:errcheck,gosec
 	}
+}
+
+// xterm's legacy modifier parameters do not require enhanced-key negotiation.
+// Keep ordinary application-cursor/keypad handling in SendKey above.
+func legacyModifiedKey(k uv.Key) string {
+	if k.Mod == 0 || k.Mod & ^(ModShift|ModAlt|ModCtrl) != 0 {
+		return ""
+	}
+	modifier := 1
+	if k.Mod&ModShift != 0 {
+		modifier++
+	}
+	if k.Mod&ModAlt != 0 {
+		modifier += 2
+	}
+	if k.Mod&ModCtrl != 0 {
+		modifier += 4
+	}
+	final := map[rune]byte{KeyUp: 'A', KeyDown: 'B', KeyRight: 'C', KeyLeft: 'D', KeyHome: 'H', KeyEnd: 'F', KeyF1: 'P', KeyF2: 'Q', KeyF3: 'R', KeyF4: 'S'}
+	if f, ok := final[k.Code]; ok {
+		return fmt.Sprintf("\x1b[1;%d%c", modifier, f)
+	}
+	tilde := map[rune]int{KeyInsert: 2, KeyDelete: 3, KeyPgUp: 5, KeyPgDown: 6, KeyF5: 15, KeyF6: 17, KeyF7: 18, KeyF8: 19, KeyF9: 20, KeyF10: 21, KeyF11: 23, KeyF12: 24}
+	if n, ok := tilde[k.Code]; ok {
+		return fmt.Sprintf("\x1b[%d;%d~", n, modifier)
+	}
+	return ""
 }
 
 // Key codes.

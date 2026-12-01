@@ -54,3 +54,5 @@ require (
 )
 
 replace github.com/charmbracelet/x/vt => ./third_party/x-vt
+
+replace github.com/charmbracelet/bubbletea => ./third_party/bubbletea

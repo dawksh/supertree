@@ -46,6 +46,22 @@ func TestPasteGuardPreservesFragmentsAndDrainsOversize(t *testing.T) {
 	}
 }
 
+func TestOuterControlGuardBoundsIncompleteSequencesAndDrainsTheirTail(t *testing.T) {
+	for _, prefix := range []string{"\x1b]", "\x1bP", "\x1b_", "\x1b^", "\x1bX", "\x1b["} {
+		end, payload := "\x1b\\", "x"
+		if prefix == "\x1b[" {
+			end, payload = "m", "1;"
+		}
+		for _, size := range []int{1, 7, 4096} {
+			source := strings.NewReader(prefix + strings.Repeat(payload, 8192) + end)
+			data, err := io.ReadAll(&pasteReader{r: fragmented{source, size}})
+			if !errors.Is(err, errEscapeLimit) || len(data) > 4096 || source.Len() != 0 {
+				t.Fatalf("control guard failed for %q/%d: bytes=%d remaining=%d error=%v", prefix, size, len(data), source.Len(), err)
+			}
+		}
+	}
+}
+
 func TestPastedDetachTextNeverBecomesWorkspaceKey(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

@@ -45,10 +45,8 @@ class NativeCheck(harness.HarnessCheck):
 
     def prepare_view(self):
         # Host inspection may be ready before the outer client acquires its
-        # terminal. In a bare PTY there is no emulator to answer the legacy
-        # Bubble Tea package's startup color query; wait for its timeout and the
-        # actual native alternate screen before typing. Real GUI terminals
-        # answer that query themselves.
+        # terminal. Wait for its actual alternate screen before typing. Native
+        # startup no longer performs the legacy UI dependency's colour probe.
         if not hasattr(self, "reader_lock"):
             return
         deadline = time.monotonic() + 15
@@ -457,7 +455,7 @@ print(json.dumps(sorted(result)))
 class NativeDesktopCheck(harness.DesktopHarnessCheck, NativeCheck):
     def prepare_view(self):
         if self.args.workspace_client:
-            self.wait(lambda text: "1 [codex]" in text and "Codex" in text and "Attaching / resizing" not in text,
+            self.wait(lambda text: "1 codex" in text.lower() and "2 nvim" in text.lower() and "Attaching / resizing" not in text,
                       "workspace pane rendered before typing", timeout=20)
 
 

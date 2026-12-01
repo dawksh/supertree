@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/dawksh/supertree/internal/command"
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/rpc"
@@ -19,6 +20,9 @@ func (t terminalExecution) SetStdout(io.Writer) {}
 func (t terminalExecution) SetStderr(io.Writer) {}
 
 func Run(ctx context.Context, options Options, socket string, meta rpc.Meta, input io.Reader, output io.Writer) error {
+	// Preserve the v1 colour-probe workaround only for the legacy UI, before
+	// Bubble Tea owns terminal input. Native/JSON/daemon commands never probe.
+	_ = lipgloss.HasDarkBackground()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	options.Context = ctx
