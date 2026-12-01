@@ -1,0 +1,352 @@
+package muxui
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image/color"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/dawksh/supertree/internal/uitheme"
+)
+
+func visualFixture(t *testing.T, width, height int, name string) (*workspaceUI, *uv.TerminalScreen) {
+	t.Helper()
+	u := navigationFixture()
+	u.width, u.height = width, height
+	u.sidebarVisible = true
+	theme := uitheme.Named(name)
+	u.theme = &theme
+	for id, w := range u.workspaces {
+		w.RepositoryPath = "/projects/supertree"
+		w.State = "available"
+		w.Branch = "feat/native-mux"
+		if id == "b" {
+			w.Branch = "fix/keyboard"
+		}
+		w.Label = "supertree/" + w.Branch
+		w.Path = "/projects/trees/" + w.Branch
+		u.workspaces[id] = w
+	}
+	for i := range u.data.Buffers.Buffers {
+		doc := &u.data.Buffers.Buffers[i].Buffer
+		for _, suffix := range []string{"agent", "editor", "shell"} {
+			id := doc.WorkspaceID + suffix
+			doc.Terminals = append(doc.Terminals, buffer.Terminal{ID: id})
+			u.data.Host.Terminals = append(u.data.Host.Terminals, terminal.Info{TerminalID: id, WorkspaceID: doc.WorkspaceID, State: "running", Generation: 1})
+		}
+	}
+	u.reconcile()
+	text := []string{"", "  You: Make switching feel instant.", "", "  Codex · terminal fixture", "", "  The programs stay put.", "  Switching trees changes your view.", "", "  + func (b *Buffer) Hide(id ID) {", "  +     b.Layout.Remove(id)", "  +     // The terminal keeps running.", "  + }", "", "  Ready for the next thought."}
+	code := []string{"", "    1  // An unsaved thought", "    2  package workspace", "    3", "    4  type Buffer struct {", "    5      ID        BufferID", "    6      Worktree  WorktreeID", "    7      Tabs      []Tab", "    8      Terminals []Terminal", "    9  }", "   10", "   11  func (b *Buffer) Hide(id ID) {", "   12      b.Layout.Remove(id)", "   13  }", "", "  NORMAL   layout.go   [+]"}
+	for i, place := range u.geometry.Panes {
+		r := paneContentRect(place.Rect)
+		frame := terminal.Screen{TerminalID: place.TerminalID, Columns: r.Width, Height: r.Height, Geometry: 1, Cells: make([]terminal.Cell, r.Width*r.Height)}
+		for n := range frame.Cells {
+			frame.Cells[n] = terminal.Cell{Text: " ", Width: 1}
+		}
+		lines := text
+		label := "codex"
+		if i > 0 {
+			lines = code
+			label = "nvim"
+		}
+		for y, line := range lines {
+			if y >= r.Height {
+				break
+			}
+			x := 0
+			for _, ch := range line {
+				if x >= r.Width {
+					break
+				}
+				if ch > 127 {
+					ch = '*'
+				}
+				c := terminal.Cell{Text: string(ch), Width: 1}
+				if strings.HasPrefix(strings.TrimSpace(line), "+") {
+					c.FG = &color.RGBA{R: 159, G: 220, B: 124, A: 255}
+					if name == "light" {
+						c.FG = &color.RGBA{R: 18, G: 108, B: 52, A: 255}
+					}
+				}
+				frame.Cells[y*r.Width+x] = c
+				x++
+			}
+		}
+		u.data.Programs = append(u.data.Programs, core.NativeProgram{TerminalID: place.TerminalID, Label: label})
+		u.panes[place.PaneID] = &livePane{placement: place, snapshot: &terminal.Snapshot{Screen: frame, Info: u.terminalInfo(place.TerminalID)}}
+	}
+	var output bytes.Buffer
+	screen := uv.NewTerminalScreen(&output, uv.Environ{"TERM=xterm-256color", "COLORTERM=truecolor"})
+	if err := screen.Resize(width, height); err != nil {
+		t.Fatal(err)
+	}
+	u.outer = &outer{screen: screen}
+	return u, screen
+}
+func screenLine(screen uv.Screen, y int) string {
+	var b strings.Builder
+	for x := 0; x < screen.Bounds().Dx(); x++ {
+		if c := screen.CellAt(x, y); c != nil {
+			b.WriteString(c.Content)
+		}
+	}
+	return b.String()
+}
+
+func TestWorkspaceHeadersReserveChildRowsAndPreserveExplicitColors(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("ST_ASCII", "")
+	u, s := visualFixture(t, 120, 32, "dark")
+	for _, place := range u.geometry.Panes {
+		p := u.panes[place.PaneID]
+		f := &p.snapshot.Screen
+		f.Cells[0] = terminal.Cell{Text: "X", Width: 1, FG: &color.RGBA{R: 255, A: 255}, BG: &color.RGBA{B: 255, A: 255}}
+		f.Cells[(f.Height-1)*f.Columns] = terminal.Cell{Text: "Z", Width: 1}
+	}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	for _, place := range u.geometry.Panes {
+		r := paneContentRect(place.Rect)
+		if s.CellAt(r.X, r.Y).Content != "X" || s.CellAt(r.X, r.Y+r.Height-1).Content != "Z" {
+			t.Fatal("chrome replaced a child row")
+		}
+		c := s.CellAt(r.X, r.Y)
+		if !sameColor(c.Style.Fg, color.RGBA{R: 255, A: 255}) || !sameColor(c.Style.Bg, color.RGBA{B: 255, A: 255}) {
+			t.Fatal("workspace theme recolored an explicit child color")
+		}
+		if c := s.CellAt(r.X, r.Y+r.Height-1); c.Style.Fg != nil || c.Style.Bg != nil {
+			t.Fatal("chrome replaced child terminal-default colours")
+		}
+		if s.CellAt(place.Rect.X, place.Rect.Y).Content == "X" {
+			t.Fatal("pane header overlaps child content")
+		}
+	}
+	if !strings.Contains(strings.ToLower(screenLine(s, u.tabRow())), "1 agent") {
+		t.Fatal("active tab lost its number/name")
+	}
+}
+func sameColor(a, b color.Color) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	r, g, bl, al := a.RGBA()
+	rr, gg, bb, aa := b.RGBA()
+	return r == rr && g == gg && bl == bb && al == aa
+}
+func TestNativeChromeSurfaceContrast(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	for _, name := range []string{"dark", "light"} {
+		u := navigationFixture()
+		theme := uitheme.Named(name)
+		u.theme = &theme
+		for _, kind := range []string{"text", "surface", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected"} {
+			s := u.style(kind)
+			if ratio := contrast(s.Fg, s.Bg); ratio < 4.5 {
+				t.Errorf("%s %s: contrast %.2f < 4.5", name, kind, ratio)
+			}
+		}
+		for _, kind := range []string{"border", "surface-border", "overlay-border"} {
+			s := u.style(kind)
+			if ratio := contrast(s.Fg, s.Bg); ratio < 3 {
+				t.Errorf("%s %s: contrast %.2f < 3", name, kind, ratio)
+			}
+		}
+	}
+}
+func contrast(a, b color.Color) float64 {
+	lum := func(c color.Color) float64 {
+		r, g, b, _ := c.RGBA()
+		linear := func(v uint32) float64 {
+			f := float64(v) / 65535
+			if f <= .04045 {
+				return f / 12.92
+			}
+			return math.Pow((f+.055)/1.055, 2.4)
+		}
+		return .2126*linear(r) + .7152*linear(g) + .0722*linear(b)
+	}
+	x, y := lum(a), lum(b)
+	if x < y {
+		x, y = y, x
+	}
+	return (x + .05) / (y + .05)
+}
+func TestPickerDetailsAreKeyboardReadableWithoutExecuting(t *testing.T) {
+	u := navigationFixture()
+	ran := false
+	u.menu = &picker{title: "Inspect full action", items: []menuItem{{label: strings.Repeat("long/", 60) + "tail", detail: "full path and context", run: func() { ran = true }}}}
+	u.pickerKey(uv.Key{Code: uv.KeyTab})
+	if !u.menu.inspect {
+		t.Fatal("Tab did not expose full text")
+	}
+	u.pickerKey(uv.Key{Code: uv.KeyEnter})
+	if ran {
+		t.Fatal("reading details executed an action")
+	}
+	u.pickerKey(uv.Key{Code: uv.KeyEscape})
+	if u.menu == nil || u.menu.inspect || u.menu.selected != 0 {
+		t.Fatal("Escape did not return to the same selection")
+	}
+	u.pickerKey(uv.Key{Code: uv.KeyEnter})
+	if !ran {
+		t.Fatal("normal selection could not execute after inspection")
+	}
+}
+func TestNativeVisualStates(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("ST_ASCII", "")
+	t.Setenv("TERM", "xterm-256color")
+	cases := []struct {
+		name, theme   string
+		width, height int
+		menu, sidebar bool
+	}{
+		{"dark", "dark", 140, 40, false, false}, {"light", "light", 140, 40, false, false},
+		{"picker", "dark", 120, 32, true, false}, {"narrow", "dark", 60, 20, false, false},
+		{"sidebar", "dark", 60, 20, false, true}, {"plain", "plain", 100, 28, true, false},
+		{"tiny", "dark", 20, 4, true, false},
+		{"empty", "dark", 100, 28, false, false},
+		{"loan", "dark", 140, 40, false, false},
+		{"stopped", "dark", 100, 28, false, false},
+		{"error", "dark", 100, 28, false, false},
+		{"read-only", "dark", 100, 28, false, false},
+		{"wizard", "dark", 110, 32, false, false},
+		{"palette", "dark", 120, 36, false, false},
+		{"ascii", "dark", 100, 28, true, false},
+		{"ansi", "ansi", 100, 28, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "ascii" {
+				t.Setenv("ST_ASCII", "1")
+			}
+			u, s := visualFixture(t, tc.width, tc.height, tc.theme)
+			u.sidebarFocused = tc.sidebar
+			if tc.menu {
+				u.bufferPicker()
+			}
+			switch tc.name {
+			case "empty":
+				u.panes = map[string]*livePane{}
+				u.geometry.Panes = nil
+			case "read-only":
+				u.readOnly = true
+			case "error":
+				u.message = "Control unavailable · programs stay running"
+				u.panes[u.focus].err = errors.New("Connection lost · reconnect from pane actions")
+			case "stopped":
+				info := u.panes[u.focus].snapshot.Info
+				code := 0
+				info.State = "exited"
+				info.ExitCode = &code
+				u.panes[u.focus].snapshot.Info = info
+			case "loan":
+				for i := range u.data.Buffers.Buffers {
+					if u.data.Buffers.Buffers[i].Buffer.WorkspaceID == "b" {
+						u.data.Buffers.Buffers[i].Buffer.Loans = []buffer.Loan{{TerminalID: u.geometry.Panes[1].TerminalID, Source: buffer.Location{WorkspaceID: "b"}}}
+					}
+				}
+			case "wizard":
+				u.menu = &picker{title: "New worktree · 2/5 — branch name", query: "feat/instant-switch", free: func(string) {}}
+			case "palette":
+				u.view = &terminal.View{Claim: terminal.ViewClaim{Token: "fixture-view"}}
+				u.help()
+			}
+			if err := u.paint(); err != nil {
+				t.Fatal(err)
+			}
+			for y := 0; y < tc.height; y++ {
+				for x := 0; x < tc.width; x++ {
+					c := s.CellAt(x, y)
+					if c == nil {
+						continue
+					}
+					if strings.ContainsAny(c.Content, "\x1b\n\r\t") {
+						t.Fatal("control byte in chrome")
+					}
+					if tc.theme == "plain" && c.Style.Bg != nil {
+						t.Fatal("plain mode forced a background")
+					}
+				}
+			}
+			// Optional gallery exports the actual compositor cells, never user programs.
+			if out := os.Getenv("ST_NATIVE_VISUAL_OUTPUT"); out != "" {
+				type cell struct {
+					Text, Fg, Bg string
+					Width        int
+					Attrs        uint8
+					Underline    bool
+				}
+				cells := []cell{}
+				hex := func(c color.Color) string {
+					if c == nil {
+						return ""
+					}
+					r, g, b, _ := c.RGBA()
+					return fmt.Sprintf("#%02x%02x%02x", r>>8, g>>8, b>>8)
+				}
+				for y := 0; y < tc.height; y++ {
+					for x := 0; x < tc.width; x++ {
+						c := s.CellAt(x, y)
+						cells = append(cells, cell{c.Content, hex(c.Style.Fg), hex(c.Style.Bg), c.Width, c.Style.Attrs, c.Style.Underline != 0})
+					}
+				}
+				data, err := json.Marshal(struct {
+					Width, Height int
+					Cells         []cell
+				}{tc.width, tc.height, cells})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = os.MkdirAll(out, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err = os.WriteFile(filepath.Join(out, tc.name+".json"), data, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestPickerKeepsQueryTailVisibleAndWrapsFullUnicodeDetails(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	u, s := visualFixture(t, 40, 12, "dark")
+	u.menu = &picker{title: "Search", query: strings.Repeat("a", 90) + "tail", items: []menuItem{{label: "item"}}}
+	u.paintPicker(s)
+	visible := ""
+	for y := 0; y < u.height; y++ {
+		visible += screenLine(s, y)
+	}
+	if !strings.Contains(visible, "tail") {
+		t.Fatal("typing cursor lost the end of a long query")
+	}
+	text := "日本語 é 👩‍💻 / this is a very long location"
+	for _, width := range []int{2, 7, 20} {
+		lines := wrapChrome(text, width)
+		if strings.Join(lines, "") != text {
+			t.Fatal("details wrapping changed a grapheme")
+		}
+		for _, line := range lines {
+			if ansi.StringWidth(line) > width {
+				t.Fatalf("details exceeded %d cells: %q", width, line)
+			}
+		}
+	}
+}

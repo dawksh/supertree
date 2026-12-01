@@ -2,7 +2,9 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-TEST_ROOT=$(mktemp -d)
+# Use an explicit template: macOS mktemp may select its system temporary
+# directory even with TMPDIR set, which falls outside the native test guard.
+TEST_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/st-identity.XXXXXX")
 trap 'rm -rf "$TEST_ROOT"' EXIT
 
 export HOME="$TEST_ROOT/home"

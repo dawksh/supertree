@@ -11,38 +11,115 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/uitheme"
 )
 
+func chromeColor(value string) color.Color {
+	if value == "" {
+		return nil
+	}
+	if index, err := strconv.Atoi(value); err == nil && index >= 0 && index <= 255 {
+		return ansi.IndexedColor(index)
+	}
+	return ansi.HexColor(value)
+}
+
 func (u *workspaceUI) style(kind string) uv.Style {
+	if u.theme == nil {
+		t := uitheme.New()
+		u.theme = &t
+	}
 	t := u.theme
-	if t == nil {
-		value := uitheme.New()
-		u.theme = &value
-		t = &value
-	}
-	if t.Plain {
-		return uv.Style{}
-	}
-	source := t.Muted
+	p := t.Workspace
+	fg, bg := p.Text, p.Canvas
 	switch kind {
-	case "active":
-		source = t.Accent
+	case "brand":
+		bg = p.Surface
+	case "surface", "tab":
+		fg, bg = p.Muted, p.Surface
+	case "raised", "disabled":
+		fg, bg = p.Muted, p.Raised
+	case "overlay":
+		bg = p.Raised
+	case "active", "tab-active":
+		fg, bg = fmt.Sprint(t.Accent.GetForeground()), p.Selection
+	case "selection":
+		bg = p.Selection
 	case "repo":
-		source = t.Repo
+		fg, bg = fmt.Sprint(t.Repo.GetForeground()), p.Surface
+	case "border":
+		fg = p.Border
+	case "surface-border":
+		fg, bg = p.Border, p.Surface
+	case "overlay-border":
+		fg, bg = p.Border, p.Raised
 	case "error":
-		source = t.Error
+		fg, bg = fmt.Sprint(t.Error.GetForeground()), p.Raised
+	case "danger-selected":
+		fg, bg = fmt.Sprint(t.Error.GetForeground()), p.Selection
+	case "warning":
+		fg, bg = fmt.Sprint(t.Warning.GetForeground()), p.Surface
+	case "success":
+		fg, bg = fmt.Sprint(t.Success.GetForeground()), p.Surface
+	case "muted":
+		fg = p.Muted
 	}
-	foreground := source.GetForeground()
-	var c color.Color = foreground
-	// Preserve ANSI indices instead of baking the terminal's palette into RGB.
-	if index, err := strconv.Atoi(fmt.Sprint(foreground)); err == nil && index >= 0 && index <= 255 {
-		c = ansi.IndexedColor(index)
+	s := uv.Style{}
+	if !t.Plain {
+		s.Fg, s.Bg = chromeColor(fg), chromeColor(bg)
 	}
-	return uv.Style{Fg: c}
+	switch kind {
+	case "brand":
+		s.Attrs = uv.AttrBold
+	case "active", "tab-active", "selection", "danger-selected":
+		s.Attrs = uv.AttrBold
+		if p.TerminalDefaults {
+			s.Attrs |= uv.AttrReverse
+		}
+	}
+	if kind == "tab-active" {
+		s.Underline = uv.UnderlineSingle
+	}
+	return s
+}
+
+func fillChrome(screen uv.Screen, rect buffer.Rect, style uv.Style) {
+	bounds := screen.Bounds()
+	for y := max(0, rect.Y); y < min(bounds.Dy(), rect.Y+rect.Height); y++ {
+		for x := max(0, rect.X); x < min(bounds.Dx(), rect.X+rect.Width); x++ {
+			c := uv.EmptyCell
+			c.Style = style
+			screen.SetCell(x, y, &c)
+		}
+	}
 }
 func (u *workspaceUI) chrome(screen uv.Screen, x, y, width int, text, kind string) {
-	putStyledText(screen, x, y, width, text, u.style(kind))
+	if width <= 0 {
+		return
+	}
+	style := u.style(kind)
+	fillChrome(screen, buffer.Rect{X: x, Y: y, Width: width, Height: 1}, style)
+	putStyledText(screen, x, y, width, u.ownedText(text), style)
+}
+func (u *workspaceUI) chromeRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
+	left, right = u.ownedText(left), u.ownedText(right)
+	u.chrome(screen, rect.X, rect.Y, rect.Width, "", kind)
+	room := rect.Width
+	rw := ansi.StringWidth(right)
+	// Identity leads; optional right metadata disappears before it squeezes the
+	// primary label to a handful of cells.
+	if right != "" && room >= rw+min(16, ansi.StringWidth(left))+3 {
+		putStyledText(screen, rect.X+room-rw-1, rect.Y, rw, right, u.style(kind))
+		room -= rw + 2
+	}
+	putStyledText(screen, rect.X, rect.Y, room, ansi.Truncate(left, max(0, room), u.ellipsis()), u.style(kind))
+}
+func (u *workspaceUI) ellipsis() string {
+	if u.theme != nil && u.theme.ASCII {
+		return "~"
+	}
+	return "…"
 }
 func (u *workspaceUI) programLabel(id string) string {
 	for _, p := range u.data.Programs {
@@ -65,6 +142,7 @@ func (u *workspaceUI) programLabel(id string) string {
 func (u *workspaceUI) tabCaption(tab buffer.Tab) string {
 	labels := []string{}
 	away := false
+	panes := 0
 	for _, n := range tab.Nodes {
 		if n.Kind == "placeholder" {
 			away = true
@@ -72,6 +150,7 @@ func (u *workspaceUI) tabCaption(tab buffer.Tab) string {
 		if n.Kind != "pane" {
 			continue
 		}
+		panes++
 		label := u.programLabel(n.TerminalID)
 		if label != "" && !strings.EqualFold(label, tab.Name) && !slices.Contains(labels, label) {
 			labels = append(labels, label)
@@ -81,181 +160,382 @@ func (u *workspaceUI) tabCaption(tab buffer.Tab) string {
 	if len(labels) > 0 {
 		caption = " " + strings.Join(labels, "+")
 	}
+	if panes > 1 {
+		caption += fmt.Sprintf(" ×%d", panes)
+	}
 	if away {
 		caption += " (away)"
 	}
 	return caption
 }
-func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
-	area := u.contentArea()
-	x := area.X
-	if saved := u.saved(); saved != nil {
-		labels := make([]string, len(saved.Buffer.Tabs))
-		active := 0
-		for i, tab := range saved.Buffer.Tabs {
-			labels[i] = fmt.Sprintf(" %d %s%s ", i+1, tab.Name, u.tabCaption(tab))
-			if tab.ID == u.tab {
-				active = i
-				labels[i] = fmt.Sprintf(" %d [%s]%s ", i+1, tab.Name, u.tabCaption(tab))
-			}
+func (u *workspaceUI) headerRows() int {
+	if u.height >= 12 {
+		return 3
+	}
+	if u.height >= 6 {
+		return 2
+	}
+	return min(1, u.height)
+}
+func (u *workspaceUI) tabRow() int { return max(0, u.headerRows()-1) }
+func (u *workspaceUI) workspaceLabel(id string) string {
+	if w, ok := u.workspaces[id]; ok {
+		if w.Label != "" {
+			return w.Label
 		}
-		start := 0
-		for start < active {
-			width := 0
-			for i := start; i <= active; i++ {
-				width += ansi.StringWidth(labels[i])
-			}
-			if width <= area.Width-2 {
-				break
-			}
-			start++
+		if w.Branch != "" {
+			return w.Branch
 		}
-		if start > 0 && x < u.width {
-			u.chrome(screen, x, 0, 2, "< ", "muted")
-			x += 2
+		if w.Path != "" {
+			return filepath.Base(w.Path)
 		}
-		for i := start; i < len(labels) && x < u.width; i++ {
-			kind := "muted"
-			if i == active {
-				kind = "active"
-			}
-			width := min(u.width-x, ansi.StringWidth(labels[i]))
-			u.chrome(screen, x, 0, width, labels[i], kind)
-			x += width
-			if x >= u.width && i+1 < len(labels) {
-				u.chrome(screen, u.width-1, 0, 1, ">", "muted")
+	}
+	return "another buffer"
+}
+func (u *workspaceUI) locationLabel(location buffer.Location) string {
+	label := u.workspaceLabel(location.WorkspaceID)
+	for _, saved := range u.data.Buffers.Buffers {
+		if saved.Buffer.WorkspaceID == location.WorkspaceID {
+			for _, tab := range saved.Buffer.Tabs {
+				if tab.ID == location.TabID {
+					return label + " / " + tab.Name
+				}
 			}
 		}
 	}
+	return label
+}
+func (u *workspaceUI) terminalCount() int { return len(u.data.Host.Terminals) }
 
-	u.paintSidebar(screen)
-	// Dividers occupy the geometry module's reserved cells; no child cell is
-	// replaced by pane chrome. Active focus also has a textual footer cue.
-	for _, pane := range u.geometry.Panes {
-		kind := "muted"
-		if pane.PaneID == u.focus {
-			kind = "active"
+func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
+	area := u.contentArea()
+	for y := 0; y < u.headerRows(); y++ {
+		u.chrome(screen, 0, y, u.width, "", "surface")
+	}
+	if u.headerRows() > 1 {
+		u.chromeRow(screen, buffer.Rect{Y: 0, Width: u.width}, " ✳ supertree", u.keyHint("help")+" keys  "+u.keyHint("detach")+" detach ", "surface")
+		u.chrome(screen, 0, 0, min(15, u.width), " ✳ supertree", "brand")
+	}
+	if u.headerRows() > 2 {
+		location := " " + u.workspaceLabel(u.workspace)
+		if w, ok := u.workspaces[u.workspace]; ok {
+			repo := filepath.Base(w.RepositoryPath)
+			branch := w.Branch
+			if branch == "" {
+				branch = w.Label
+			}
+			location = " " + repo + " / " + branch
 		}
+		mode := "native"
+		if u.readOnly {
+			mode = "read only"
+		}
+		u.chromeRow(screen, buffer.Rect{X: area.X, Y: 1, Width: area.Width}, location, mode+" ", "surface")
+	}
+	u.paintTabs(screen, area)
+	u.paintSidebar(screen)
+	for _, pane := range u.geometry.Panes {
 		r := pane.Rect
 		if r.X > area.X {
 			for y := r.Y; y < r.Y+r.Height; y++ {
-				u.chrome(screen, r.X-1, y, 1, "|", kind)
+				u.chrome(screen, r.X-1, y, 1, "│", "border")
 			}
 		}
 		if r.Y > area.Y {
-			for x := r.X; x < r.X+r.Width; x++ {
-				u.chrome(screen, x, r.Y-1, 1, "-", kind)
-			}
+			u.chrome(screen, r.X, r.Y-1, r.Width, strings.Repeat("─", max(0, r.Width)), "border")
 		}
 	}
+}
+func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect) {
+	saved := u.saved()
+	if saved == nil {
+		return
+	}
+	labels := make([]string, len(saved.Buffer.Tabs))
+	active := 0
+	for i, t := range saved.Buffer.Tabs {
+		labels[i] = u.ownedText(fmt.Sprintf(" %d %s%s ", i+1, t.Name, u.tabCaption(t)))
+		if t.ID == u.tab {
+			active = i
+		}
+	}
+	start := 0
+	for start < active {
+		n := 0
+		for i := start; i <= active; i++ {
+			n += ansi.StringWidth(labels[i])
+		}
+		if n <= area.Width-2 {
+			break
+		}
+		start++
+	}
+	x := area.X
+	y := u.tabRow()
+	if start > 0 {
+		u.chrome(screen, x, y, 2, "‹ ", "tab")
+		x += 2
+	}
+	for i := start; i < len(labels) && x < u.width; i++ {
+		kind := "tab"
+		if i == active {
+			kind = "tab-active"
+		}
+		width := min(u.width-x, ansi.StringWidth(labels[i]))
+		u.chrome(screen, x, y, width, labels[i], kind)
+		x += width
+		if x >= u.width && i+1 < len(labels) {
+			u.chrome(screen, u.width-1, y, 1, "›", "tab")
+		}
+	}
+}
+
+type sidebarRow struct{ text, right, id, kind string }
+
+func (u *workspaceUI) sidebarRows() []sidebarRow {
+	rows := []sidebarRow{}
+	repo := ""
+	detail := u.height >= 22
+	for _, e := range u.bufferEntries() {
+		if e.Repo != repo || len(rows) == 0 {
+			if len(rows) > 0 {
+				rows = append(rows, sidebarRow{kind: "surface"})
+			}
+			repo = e.Repo
+			label := filepath.Base(repo)
+			if label == "." || label == "" {
+				label = "Repository"
+			}
+			rows = append(rows, sidebarRow{text: " " + label, kind: "repo"})
+		}
+		prefix, kind := "  ", "surface"
+		if e.ID == u.workspace {
+			prefix, kind = "▸ ", "active"
+		}
+		if u.sidebarFocused && e.ID == u.sidebarSelection {
+			prefix, kind = "> ", "selection"
+		}
+		right := ""
+		if e.State != "available" {
+			right = "[" + e.State + "]"
+		}
+		rows = append(rows, sidebarRow{text: prefix + e.Label, right: right, id: e.ID, kind: kind})
+		if detail {
+			count := 0
+			for _, b := range u.data.Buffers.Buffers {
+				if b.Buffer.WorkspaceID == e.ID {
+					count = len(b.Buffer.Terminals)
+				}
+			}
+			text := fmt.Sprintf("  %d terminals", count)
+			if e.ID == u.workspace {
+				text += " · here"
+			}
+			rows = append(rows, sidebarRow{text: text, kind: "surface"})
+		}
+	}
+	return rows
 }
 func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	width := u.sidebarWidth()
 	if width == 0 || u.height < 3 {
 		return
 	}
-	for y := 0; y < u.height-1; y++ {
-		for x := 0; x < width; x++ {
-			screen.SetCell(x, y, &uv.EmptyCell)
-		}
-	}
+	fillChrome(screen, buffer.Rect{Width: width, Height: u.height - 1}, u.style("surface"))
 	title := "Buffers"
 	if u.sidebarFocused {
 		title = "[Buffers]"
 	}
-	u.chrome(screen, 0, 0, width, title, "active")
-	type row struct{ text, id, kind string }
-	rows := []row{}
-	repo := ""
-	for _, e := range u.bufferEntries() {
-		if e.Repo != repo {
-			repo = e.Repo
-			label := filepath.Base(repo)
-			if label == "." || label == "" {
-				label = "Repository"
-			}
-			rows = append(rows, row{text: label, kind: "repo"})
-		}
-		prefix := "  "
-		kind := "muted"
-		if e.ID == u.workspace {
-			prefix = "* "
-			kind = "active"
-		}
-		if u.sidebarFocused && e.ID == u.sidebarSelection {
-			prefix = "> "
-			kind = "active"
-		}
-		label := prefix + e.Label
-		if e.State != "available" {
-			label += " [" + e.State + "]"
-		}
-		rows = append(rows, row{text: label, id: e.ID, kind: kind})
+	startY := 0
+	if u.headerRows() > 1 {
+		u.chrome(screen, 0, 0, width, " ✳ supertree", "brand")
+		startY = 1
 	}
+	u.chromeRow(screen, buffer.Rect{Y: startY, Width: width}, " "+title, fmt.Sprint(len(u.bufferEntries()))+" ", "surface")
+	startY++
+	if u.headerRows() > 2 {
+		u.chrome(screen, 0, startY, width, " "+u.keyHint("buffer.pick")+" switch buffers", "surface")
+		startY++
+	}
+	rows := u.sidebarRows()
+	footer := 0
+	if u.height >= 18 {
+		footer = 3
+	}
+	if u.height >= 32 && len(rows)+startY+8 < u.height {
+		footer = 8
+	}
+	room := max(0, u.height-1-footer-startY)
 	selected := u.workspace
 	if u.sidebarFocused {
 		selected = u.sidebarSelection
 	}
-	index := slices.IndexFunc(rows, func(r row) bool { return r.id == selected })
-	room := u.height - 2
+	index := slices.IndexFunc(rows, func(r sidebarRow) bool { return r.id == selected })
 	start := max(0, index-room+1)
+	if start > 0 && room >= 3 {
+		// Keep the selected buffer's repository visible when scrolling moves
+		// its group heading off screen. This never changes navigation order.
+		for i := index; i >= 0; i-- {
+			if rows[i].kind == "repo" {
+				u.chrome(screen, 0, startY, width, rows[i].text, "repo")
+				startY++
+				room--
+				start = max(0, index-room+1)
+				break
+			}
+		}
+	}
+	// Retain the selected row and indicate both clipped ends of the list.
 	for i := start; i < len(rows) && i-start < room; i++ {
 		r := rows[i]
-		u.chrome(screen, 0, 1+i-start, width, r.text, r.kind)
+		u.chromeRow(screen, buffer.Rect{Y: startY + i - start, Width: width}, r.text, r.right, r.kind)
+	}
+	if start > 0 && room > 0 {
+		u.chrome(screen, width-2, startY, 1, "↑", "surface")
+	}
+	if start+room < len(rows) && room > 0 {
+		u.chrome(screen, width-2, startY+room-1, 1, "↓", "surface")
+	}
+	bottom := u.height - 1 - footer
+	if footer == 8 {
+		for i, line := range []string{"    ╭┬╮", "    ╰┼╯", "     │", " room to branch."} {
+			u.chrome(screen, 0, bottom+i, width, line, "success")
+		}
+	}
+	if footer > 0 {
+		u.chrome(screen, 0, u.height-3, width, fmt.Sprintf(" %d terminals · native", u.terminalCount()), "surface")
+		u.chrome(screen, 0, u.height-2, width, " "+u.keyHint("sidebar.toggle")+" hide sidebar", "surface")
 	}
 	if u.width >= 72 {
 		for y := 0; y < u.height-1; y++ {
-			u.chrome(screen, width, y, 1, "|", "muted")
+			u.chrome(screen, width, y, 1, "│", "surface-border")
 		}
 	}
 }
-func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
-	p := u.menu
-	if p == nil {
+
+// A header consumes a reserved row, never the first row of the child screen.
+// Tiny panes retain their entire content rectangle instead of unusable chrome.
+func paneContentRect(rect buffer.Rect) buffer.Rect {
+	if rect.Height >= 3 {
+		rect.Y++
+		rect.Height--
+	}
+	return rect
+}
+func (u *workspaceUI) terminalInfo(id string) terminal.Info {
+	for _, info := range u.data.Host.Terminals {
+		if info.TerminalID == id {
+			return info
+		}
+	}
+	return terminal.Info{}
+}
+func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
+	name := u.programLabel(place.TerminalID)
+	if name == "" {
+		name = u.currentTab().Name
+	}
+	if name == "" {
+		name = "terminal"
+	}
+	info := u.terminalInfo(place.TerminalID)
+	disconnected := false
+	if p := u.panes[place.PaneID]; p != nil {
+		frame, _, err, _ := p.read()
+		disconnected = err != nil
+		if frame != nil {
+			info = frame.Info
+		}
+	}
+	origin := ""
+	for _, b := range u.data.Buffers.Buffers {
+		for _, loan := range b.Buffer.Loans {
+			if loan.TerminalID == place.TerminalID && !place.Placeholder {
+				origin = " ← " + u.workspaceLabel(loan.Source.WorkspaceID) + " · " + u.keyHint("pane.return") + " return"
+			}
+		}
+	}
+	state := info.State
+	if state == "" {
+		state = "not started"
+	}
+	if state == "exited" {
+		state = "exited " + exitLabel(info)
+		if place.Rect.Width >= 48 && !u.readOnly {
+			state += " · " + u.keyHint("pane.actions") + " restart"
+		}
+	}
+	if place.Placeholder {
+		state = "away"
+	}
+	if disconnected {
+		state = "disconnected"
+	}
+	marker := "  "
+	if place.PaneID == u.focus {
+		marker = "▸ "
+	}
+	return marker + name + origin, state + " "
+}
+func (u *workspaceUI) paintPaneHeader(screen uv.Screen, place buffer.Placement) {
+	if paneContentRect(place.Rect) == place.Rect {
 		return
 	}
-	visible := p.visible()
-	height := min(len(visible)+3, max(1, u.height-2))
-	width := min(u.width, 100)
-	x, y := (u.width-width)/2, max(0, (u.height-height)/2)
-	for row := 0; row < height; row++ {
-		for col := 0; col < width; col++ {
-			screen.SetCell(x+col, y+row, &uv.EmptyCell)
+	kind := "raised"
+	if place.PaneID == u.focus && !u.sidebarFocused {
+		kind = "active"
+	}
+	left, right := u.paneHeading(place)
+	u.chromeRow(screen, buffer.Rect{X: place.Rect.X, Y: place.Rect.Y, Width: place.Rect.Width}, left, right, kind)
+}
+func (u *workspaceUI) paintEmptyPane(screen uv.Screen, rect buffer.Rect, title, detail string) {
+	u.paintPaneNotice(screen, rect, title, detail, "muted")
+}
+func (u *workspaceUI) paintPaneNotice(screen uv.Screen, rect buffer.Rect, title, detail, kind string) {
+	if rect.Width <= 0 || rect.Height <= 0 {
+		return
+	}
+	x := rect.X + min(3, max(0, rect.Width/12))
+	width := max(0, rect.Width-(x-rect.X)*2)
+	lines := wrapChrome(u.ownedText(title), width)
+	hints := wrapChrome(u.ownedText(detail), width)
+	// Keep an action hint visible even when a diagnostic needs several lines.
+	lineCount := min(len(lines), max(1, rect.Height-2))
+	hintCount := min(len(hints), max(0, rect.Height-lineCount-1))
+	total := lineCount + hintCount
+	if hintCount > 0 {
+		total++
+	}
+	y := rect.Y + max(0, (rect.Height-total)/2)
+	for i := 0; i < lineCount; i++ {
+		u.chrome(screen, x, y+i, width, lines[i], kind)
+	}
+	for i := 0; i < hintCount; i++ {
+		u.chrome(screen, x, y+lineCount+1+i, width, hints[i], "muted")
+	}
+}
+func (u *workspaceUI) placeholderText(id string) (string, string) {
+	for _, b := range u.data.Buffers.Buffers {
+		for _, loan := range b.Buffer.Loans {
+			if loan.TerminalID == id {
+				hint := "Enter returns this same program here · " + u.keyHint("buffer.pick") + " switch buffers"
+				if u.readOnly {
+					hint = "Read only · " + u.keyHint("buffer.pick") + " switch buffers"
+				}
+				return "Working in " + u.locationLabel(loan.Destination), hint
+			}
 		}
 	}
-	u.chrome(screen, x, y, width, u.ownedText(p.title), "active")
-	if height > 1 {
-		u.chrome(screen, x, y+1, width, "> "+p.query, "active")
-	}
-	room := max(0, height-2)
-	start := max(0, p.selected-room+1)
-	if len(visible) == 0 && height > 2 {
-		u.chrome(screen, x, y+2, width, "No matches; Backspace edits, Escape cancels", "muted")
-	}
-	for i := start; i < len(visible) && i-start < room; i++ {
-		item := p.items[visible[i]]
-		prefix := "  "
-		kind := "muted"
-		if i == p.selected {
-			prefix = "> "
-			kind = "active"
-		}
-		u.chrome(screen, x, y+2+i-start, width, prefix+item.label, kind)
-	}
-	if height > 1 {
-		cursor := min(width-1, 2+ansi.StringWidth(p.query))
-		_ = screen.SetCursorPosition(x+cursor, y+1)
-		_ = screen.SetCursorStyle(uv.CursorBar, false)
-		_ = screen.ShowCursor()
-	}
+	return "This program is beside another pane", "Enter returns it here"
 }
 
 func (u *workspaceUI) ownedText(text string) string {
 	if u.theme == nil {
 		u.style("muted")
 	}
+	text = strings.NewReplacer("\n", " ", "\t", " ").Replace(uitheme.Clean(text))
 	if u.theme.ASCII {
-		return strings.NewReplacer("·", "|", "↑", "up", "↓", "down", "…", "...", "›", ">").Replace(text)
+		return strings.NewReplacer("·", "|", "↑", "^", "↓", "v", "…", "~", "–", "-", "›", ">", "‹", "<", "▸", ">", "✳", "*", "│", "|", "─", "-", "╭", "+", "╮", "+", "╰", "+", "╯", "+", "┬", "+", "┼", "+", "×", "x", "←", "<").Replace(text)
 	}
 	return text
 }

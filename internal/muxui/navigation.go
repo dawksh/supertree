@@ -1,7 +1,6 @@
 package muxui
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,7 +182,8 @@ func (u *workspaceUI) contentArea() buffer.Rect {
 	if u.width >= 72 && u.sidebarVisible {
 		x = u.sidebarWidth() + 1
 	}
-	return buffer.Rect{X: x, Y: 1, Width: max(0, u.width-x), Height: max(0, u.height-2)}
+	y := min(u.headerRows(), max(0, u.height-1))
+	return buffer.Rect{X: x, Y: y, Width: max(0, u.width-x), Height: max(0, u.height-y-1)}
 }
 
 // Picker rows are cached when opened. Filtering never discovers worktrees,
@@ -199,7 +199,7 @@ func (p *picker) visible() []int {
 	type match struct{ index, score int }
 	matches := []match{}
 	for i, item := range p.items {
-		if score, ok := searchScore(p.query, item.label+" "+item.search); ok {
+		if score, ok := searchScore(p.query, item.label+" "+item.search+" "+item.meta+" "+item.detail); ok {
 			matches = append(matches, match{i, score})
 		}
 	}
@@ -240,7 +240,29 @@ func searchScore(query, text string) (int, bool) {
 }
 func (u *workspaceUI) pickerKey(k uv.Key) {
 	p := u.menu
+	if p.inspect {
+		switch k.Code {
+		case uv.KeyEscape, uv.KeyTab:
+			p.inspect = false
+		case uv.KeyUp:
+			p.inspectScroll = max(0, p.inspectScroll-1)
+		case uv.KeyDown:
+			p.inspectScroll++
+		case uv.KeyPgUp:
+			p.inspectScroll = max(0, p.inspectScroll-5)
+		case uv.KeyPgDown:
+			p.inspectScroll += 5
+		default:
+			if k.Mod == uv.ModCtrl && (k.Code == 'g' || k.Code == 'c') {
+				u.menu = nil
+			}
+		}
+		return
+	}
 	switch k.Code {
+	case uv.KeyTab:
+		p.inspect = true
+		p.inspectScroll = 0
 	case uv.KeyEscape:
 		u.menu = nil
 		if p.back != nil {
@@ -304,7 +326,7 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 	}
 }
 func (u *workspaceUI) pickerQuery(text string) {
-	if u.menu == nil {
+	if u.menu == nil || u.menu.inspect {
 		return
 	}
 	text = strings.Map(func(r rune) rune {
@@ -331,18 +353,18 @@ func (u *workspaceUI) actionHelp() {
 		if keys == "" {
 			keys = "palette"
 		}
-		label := fmt.Sprintf("%-24s %-20s %s", keys, a.ID, a.Title)
+		label := a.Title
 		disabled := ""
 		if a.Mutates && (u.readOnly || u.view == nil) {
 			disabled = "Writable view required"
 			label += " (read only)"
 		}
-		items = append(items, menuItem{label: label, search: string(a.ID), action: a.ID, disabled: disabled})
+		items = append(items, menuItem{label: label, meta: keys, detail: string(a.ID), search: string(a.ID), action: a.ID, disabled: disabled})
 	}
 	if u.keys.prefix != "" {
 		items = append(items, menuItem{label: "Prefix: " + u.keys.prefix + "; repeat it to pass through; Escape cancels", run: func() {}})
 	}
-	u.menu = &picker{title: "Actions / keys - type to filter; arrows, Enter, Esc", items: items}
+	u.menu = &picker{title: "Actions / keys", items: items}
 }
 
 func (u *workspaceUI) restorePicker() {
