@@ -474,21 +474,11 @@ func (u *workspaceUI) saveRecent() {
 		return
 	}
 	ids := append(slices.Clone(u.history), u.workspace)
-	// A private temp file per write keeps two clients from mixing their lists.
-	temp, err := os.CreateTemp(filepath.Dir(path), ".recent-buffers-*")
-	if err == nil {
-		_, err = temp.WriteString(strings.Join(ids, "\n") + "\n")
-		if closeErr := temp.Close(); err == nil {
-			err = closeErr
-		}
-		if err == nil {
-			err = os.Rename(temp.Name(), path)
-		}
-		if err != nil {
-			os.Remove(temp.Name())
-		}
+	if u.recents != nil {
+		u.recents.save(ids)
+		return
 	}
-	if err != nil {
+	if err := writeRecent(path, ids); err != nil {
 		u.message = "Could not save recent buffers: " + err.Error()
 	}
 }

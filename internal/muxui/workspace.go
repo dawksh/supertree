@@ -54,6 +54,8 @@ type livePane struct {
 	geometry                   uint64
 	desiredResize, ackedResize uint64
 	err                        error
+	initialSize                paneInput // immutable; applied before queued input.
+	initialHost                terminal.Status
 }
 
 func (p *livePane) read() (*terminal.Snapshot, uint64, error, bool) {
@@ -76,7 +78,13 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 	// A tab switch may race the previous socket's orderly lease release. Retry
 	// only attachment acquisition, never input or mutations with unknown delivery.
 	for i := 0; i < 120; i++ {
-		a, err = terminal.DialManagedAttachment(p.ctx, dir, p.target, readOnly, view, p.binding.Version)
+		if p.initialSize.width != 0 && i == 0 && p.initialHost.Version != 0 {
+			a, err = terminal.DialManagedAttachmentKnown(p.ctx, dir, p.target, view, p.binding.Version, terminal.Size{Columns: p.initialSize.width, Rows: p.initialSize.height}, p.initialHost)
+		} else if p.initialSize.width != 0 {
+			a, err = terminal.DialManagedAttachmentSized(p.ctx, dir, p.target, readOnly, view, p.binding.Version, p.initialSize.width, p.initialSize.height)
+		} else {
+			a, err = terminal.DialManagedAttachment(p.ctx, dir, p.target, readOnly, view, p.binding.Version)
+		}
 		if err == nil {
 			break
 		}
@@ -90,7 +98,33 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 		fail(err)
 		return
 	}
-	defer a.Close()
+	framesDone := make(chan struct{})
+	go func() {
+		defer close(framesDone)
+		p.receiveFrames(a, signal)
+	}()
+	defer func() { a.Close(); <-framesDone }()
+	if p.initialSize.width != 0 {
+		geometry := a.Attached.Geometry
+		if geometry == 0 {
+			// Loaded older hosts negotiate the original attach/resize sequence.
+			geometry, err = a.Resize(p.ctx, p.initialSize.width, p.initialSize.height)
+		}
+		if err != nil {
+			var coded *command.Error
+			if !errors.As(err, &coded) || coded.Code != "terminal_exited" {
+				fail(err)
+				return
+			}
+			// The program may exit between inventory and attachment. Its final
+			// screen remains usable at the geometry it actually retained.
+			geometry = 0
+		}
+		p.mu.Lock()
+		p.geometry, p.ackedResize = geometry, p.initialSize.resizeID
+		p.mu.Unlock()
+		signal()
+	}
 	for {
 		select {
 		case <-p.ctx.Done():
@@ -100,24 +134,6 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 				fail(a.Err())
 			}
 			return
-		case s, ok := <-a.Snapshots():
-			if !ok {
-				return
-			}
-			p.mu.Lock()
-			p.snapshot = &s
-			if s.Info.State == "exited" {
-				// Exited programs retain their last geometry. A resize queued as
-				// the child exited must not hide its final screen indefinitely.
-				var coded *command.Error
-				if p.err == nil || errors.As(p.err, &coded) && (coded.Code == "terminal_exited" || coded.Code == "resize_failed") {
-					p.geometry = s.Screen.Geometry
-					p.ackedResize = p.desiredResize
-					p.err = nil
-				}
-			}
-			p.mu.Unlock()
-			signal()
 		case in := <-p.queue:
 			if p.ctx.Err() != nil {
 				return
@@ -176,6 +192,35 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 					return
 				}
 			}
+		}
+	}
+}
+
+// Input acknowledgments can wait for PTY delivery. Screen delivery must remain
+// independent, including the first snapshot while a focus report is pending.
+func (p *livePane) receiveFrames(a *terminal.Attachment, signal func()) {
+	for {
+		select {
+		case <-p.ctx.Done():
+			return
+		case s, ok := <-a.Snapshots():
+			if !ok {
+				return
+			}
+			p.mu.Lock()
+			p.snapshot = &s
+			if s.Info.State == "exited" {
+				// Exited programs retain their last geometry, including when a
+				// resize was queued as their final output arrived.
+				var coded *command.Error
+				if p.err == nil || errors.As(p.err, &coded) && (coded.Code == "terminal_exited" || coded.Code == "resize_failed") {
+					p.geometry = s.Screen.Geometry
+					p.ackedResize = p.desiredResize
+					p.err = nil
+				}
+			}
+			p.mu.Unlock()
+			signal()
 		}
 	}
 }
@@ -265,6 +310,7 @@ type viewReply struct {
 	err   error
 }
 type workspaceUI struct {
+	recents                        *recentWriter
 	recording                      *workflow.Definition
 	lastWorkflow                   workflow.Definition
 	lastRunName                    string
@@ -360,14 +406,6 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	if err != nil {
 		return err
 	}
-	snapshotRaw, err := rpc.Call(ctx, socket, "workspace.inspect", json.RawMessage(`{}`), rpc.Meta{})
-	if err != nil {
-		return err
-	}
-	var snapshot workspace.Snapshot
-	if err = json.Unmarshal(snapshotRaw, &snapshot); err != nil {
-		return err
-	}
 	if !slices.ContainsFunc(data.Buffers.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == id }) {
 		return fmt.Errorf("native buffer is not saved; configure it with buffer.save before workspace attachment")
 	}
@@ -379,7 +417,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	life, cancel := context.WithCancel(o.ctx)
 	defer cancel()
 	u := &workspaceUI{ctx: life, outer: o, socket: socket, hostDir: hostDir, config: config, configPath: configPath, data: data, workspaces: map[string]workspace.Workspace{}, workspace: id, tab: tab, readOnly: readOnly, panes: map[string]*livePane{}, notify: make(chan struct{}, 1), requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2), viewReplies: make(chan viewReply, 8)}
-	for _, w := range snapshot.Workspaces {
+	for _, w := range data.Workspaces {
 		u.workspaces[w.ID] = w
 	}
 	u.keys = keys
@@ -388,6 +426,8 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	u.theme = &theme
 	u.sidebarVisible = config.SidebarVisible()
 	u.sidebarSelection = id
+	u.recents = newRecentWriter(func(ids []string) error { return writeRecent(u.recentPath(), ids) })
+	defer u.recents.close()
 	u.loadRecent()
 	u.chooseTab(tab)
 	u.claimViewWithTakeover(takeover)
@@ -434,9 +474,26 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	timer.Stop()
 	defer timer.Stop()
 	var paint <-chan time.Time
+	var lastPaint time.Time
+	awaitingFrame := true
+	awaitingSince := time.Now()
 	dirty := func() {
-		if paint == nil {
-			timer.Reset(time.Second / 60)
+		delay := max(0, time.Until(lastPaint.Add(time.Second/60)))
+		// A navigation's first authoritative frame must not wait behind an
+		// earlier placeholder/chrome frame. Ongoing output stays coalesced.
+		if awaitingFrame {
+			if u.framesReady() {
+				delay = 0
+			} else if !lastPaint.IsZero() && u.menu == nil {
+				// Give the current screen a short grace period while its
+				// replacement connects. Painting a temporary empty pane competes
+				// with the incoming authoritative frame and flashes on each switch.
+				// A stalled connection still shows its placeholder after 50 ms.
+				delay = max(delay, time.Until(awaitingSince.Add(50*time.Millisecond)))
+			}
+		}
+		if paint == nil || delay == 0 {
+			timer.Reset(delay)
 			paint = timer.C
 		}
 	}
@@ -448,6 +505,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			viewDone = u.view.Done()
 		}
 		select {
+		case err := <-u.recents.errors:
+			u.message = "Could not save recent buffers: " + err.Error()
+			dirty()
 		case <-viewDone:
 			u.closePanes()
 			u.view = nil
@@ -480,6 +540,8 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 		case err := <-o.errors:
 			return err
 		case <-o.winch:
+			awaitingFrame = true
+			awaitingSince = time.Now()
 			if err = u.resize(); err != nil {
 				return err
 			}
@@ -489,8 +551,13 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			dirty()
 		case <-paint:
 			paint = nil
+			lastPaint = time.Now()
+			readyAtStart := u.framesReady()
 			if err = u.paint(); err != nil {
 				return err
+			}
+			if readyAtStart {
+				awaitingFrame = false
 			}
 		case v := <-u.viewReplies:
 			if v.epoch != u.viewEpoch {
@@ -582,7 +649,13 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 		case e := <-o.events:
 			switch e := e.(type) {
 			case uv.KeyPressEvent:
+				beforeWorkspace, beforeTab, beforeFocus := u.workspace, u.tab, u.focus
+				beforeSidebar, beforeZoom := u.sidebarWidth(), u.zoom
 				u.key(e.Key())
+				if u.workspace != beforeWorkspace || u.tab != beforeTab || u.focus != beforeFocus || u.sidebarWidth() != beforeSidebar || u.zoom != beforeZoom {
+					awaitingFrame = true
+					awaitingSince = time.Now()
+				}
 				if u.wantDetach {
 					return nil
 				}
@@ -715,20 +788,43 @@ func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 	claimCtx, claimCancel := context.WithCancel(u.ctx)
 	u.claimCancel = claimCancel
 	wid, readOnly := u.workspace, u.readOnly
+	host := u.data.Host
+	host.Terminals = nil
+	independent := old != nil && old.Claim.WorkspaceID != wid && !readOnly
+	nextTab := u.currentTab()
+	for _, pane := range oldPanes {
+		for _, node := range nextTab.Nodes {
+			if node.TerminalID != "" && node.TerminalID == pane.target.TerminalID {
+				independent = false
+			}
+		}
+	}
 	u.views.Add(1)
 	go func() {
 		defer u.views.Done()
-		for _, p := range oldPanes {
-			select {
-			case <-p.done:
-			case <-u.ctx.Done():
+		retired := make(chan struct{})
+		retire := func() {
+			defer close(retired)
+			for _, p := range oldPanes {
+				select {
+				case <-p.done:
+				case <-u.ctx.Done():
+				}
+			}
+			if old != nil {
+				old.Close()
+			}
+			if oldCancel != nil {
+				oldCancel()
 			}
 		}
-		if old != nil {
-			old.Close()
-		}
-		if oldCancel != nil {
-			oldCancel()
+		if old != nil && old.Claim.WorkspaceID != wid && !readOnly {
+			// Different buffers have independent view claims. Acquire the next
+			// claim while queued input drains; shared-terminal publication still
+			// waits for those readers. Same-buffer acquisition waits for release.
+			go retire()
+		} else {
+			retire()
 		}
 		var v *terminal.View
 		var err error
@@ -737,7 +833,7 @@ func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 				if takeover {
 					v, err = terminal.TakeoverView(claimCtx, u.hostDir, wid)
 				} else {
-					v, err = terminal.OpenView(claimCtx, u.hostDir, wid)
+					v, err = terminal.OpenViewKnown(claimCtx, u.hostDir, wid, host)
 				}
 				if err == nil {
 					break
@@ -757,6 +853,9 @@ func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 		if err != nil {
 			claimCancel()
 		}
+		if !independent {
+			<-retired
+		}
 		select {
 		case u.viewReplies <- viewReply{epoch: epoch, view: v, err: err}:
 		case <-u.ctx.Done():
@@ -764,6 +863,10 @@ func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 				v.Close()
 			}
 		}
+		// Independent terminals keep their own ordered input queues. Their
+		// retirement need not delay the next buffer's first frame, but remains
+		// joined before this worker (or the UI's shutdown) completes.
+		<-retired
 	}()
 }
 func (u *workspaceUI) resize() error {
@@ -828,11 +931,14 @@ func (u *workspaceUI) reconcile() {
 			if u.view != nil {
 				view = u.view.Claim.Token
 			}
-			go p.run(u.hostDir, view, u.readOnly, u.notify)
 			if !u.readOnly && info.State == "running" {
 				content := paneContentRect(place.Rect)
-				p.resize(content.Width, content.Height)
+				p.desiredResize = 1
+				p.initialSize = paneInput{width: max(2, min(content.Width, terminal.MaxColumns)), height: max(2, min(content.Height, terminal.MaxRows)), resizeID: 1}
+				p.initialHost = u.data.Host
+				p.initialHost.Terminals = nil
 			}
+			go p.run(u.hostDir, view, u.readOnly, u.notify)
 		} else if p.placement.Rect != place.Rect {
 			oldRect := p.placement.Rect
 			p.placement = place
@@ -852,6 +958,39 @@ func (u *workspaceUI) reconcile() {
 		}
 	}
 }
+
+// framesReady distinguishes a current screen from an intermediate connecting
+// view. It never treats a cached screen from another binding as authoritative.
+func (u *workspaceUI) framesReady() bool {
+	for _, place := range u.geometry.Panes {
+		if place.Placeholder {
+			continue
+		}
+		active := false
+		for _, info := range u.data.Host.Terminals {
+			if info.TerminalID == place.TerminalID && info.HostEpoch == u.data.Host.Epoch && (info.State == "running" || info.State == "exited") {
+				active = true
+				break
+			}
+		}
+		if !active {
+			continue
+		}
+		p := u.panes[place.PaneID]
+		if p == nil {
+			return u.viewError
+		}
+		s, geometry, err, ready := p.read()
+		if err != nil {
+			continue
+		}
+		if s == nil || !ready || s.Screen.Geometry < geometry {
+			return false
+		}
+	}
+	return true
+}
+
 func (u *workspaceUI) send(in paneInput) {
 	if u.pending {
 		u.message = "Layout change pending; this input was not sent"
@@ -1492,17 +1631,9 @@ func (u *workspaceUI) paint() error {
 				noticeKind = "error"
 			} else if frame != nil && ready && frame.Screen.Geometry >= want {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
-				local := uv.NewScreen(w, h)
-				paintScreen(local, frame.Screen, w, h)
-				for y := 0; y < h; y++ {
-					for x := 0; x < w; x++ {
-						if cell := local.CellAt(x, y); cell != nil && cell.Width > 0 {
-							// Preserve both explicit colours and terminal-default
-							// inheritance; chrome never reinterprets a program theme.
-							screen.SetCell(rect.X+x, rect.Y+y, cell)
-						}
-					}
-				}
+				// Paint into the already bounded pane rectangle. A second full
+				// grid and cell-by-cell copy add allocation/GC to every frame.
+				paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
 				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.sidebarFocused && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
 					_ = screen.SetCursorPosition(rect.X+frame.Screen.CursorX, rect.Y+frame.Screen.CursorY)
 					_ = screen.SetCursorStyle(uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink)
