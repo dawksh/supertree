@@ -162,33 +162,42 @@ func detachKey(event uv.KeyPressEvent) bool {
 	return event.Mod&uv.ModAlt != 0 && event.Mod&^(uv.ModAlt|uv.ModShift) == 0 && (event.Code == 'q' || event.Code == 'Q')
 }
 
-func paintScreen(screen uv.Screen, frame terminal.Screen, width, height int) {
+func paintCells(screen uv.Screen, frame terminal.Screen, left, top, width, height int) {
+	// UV copies each value; reuse storage instead of allocating per cell.
+	var out uv.Cell
 	for y := 0; y < height; y++ {
+		covered := 0
 		for x := 0; x < width; x++ {
-			screen.SetCell(x, y, &uv.EmptyCell)
-		}
-	}
-	for y := 0; y < min(height, frame.Height); y++ {
-		for x := 0; x < min(width, frame.Columns); x++ {
-			cell := frame.Cells[y*frame.Columns+x]
-			if cell.Width == 0 || cell.Width > width-x {
+			if x < covered {
+				continue // SetCell already installed this wide continuation.
+			}
+			out = uv.EmptyCell
+			if y >= frame.Height || x >= frame.Columns {
+				screen.SetCell(left+x, top+y, &out)
 				continue
 			}
-			content := strings.Map(func(r rune) rune {
-				if unicode.IsControl(r) {
-					return -1
-				}
-				return r
-			}, cell.Text)
+			cell := frame.Cells[y*frame.Columns+x]
+			if cell.Width < 1 || cell.Width > 2 || cell.Width > width-x {
+				screen.SetCell(left+x, top+y, &out)
+				continue
+			}
+			content := cell.Text
 			// A wire cell is one grapheme, never an arbitrary string that can
 			// print across the next cell/pane even after controls are removed.
 			if !(len(content) == 1 && content[0] >= 0x20 && content[0] < 0x7f && cell.Width == 1) {
+				content = strings.Map(func(r rune) rune {
+					if unicode.IsControl(r) {
+						return -1
+					}
+					return r
+				}, content)
 				cluster, width := ansi.FirstGraphemeCluster(content, ansi.GraphemeWidth)
 				if len(cluster) != len(content) || width != cell.Width {
+					screen.SetCell(left+x, top+y, &out)
 					continue
 				}
 			}
-			out := uv.Cell{Content: content, Width: cell.Width, Style: uv.Style{Attrs: cell.Attrs, Underline: uv.Underline(cell.Underline)}}
+			out = uv.Cell{Content: content, Width: cell.Width, Style: uv.Style{Attrs: cell.Attrs, Underline: uv.Underline(cell.Underline)}}
 			if cell.FG != nil {
 				out.Style.Fg = *cell.FG
 			}
@@ -198,9 +207,14 @@ func paintScreen(screen uv.Screen, frame terminal.Screen, width, height int) {
 			if cell.UnderlineColor != nil {
 				out.Style.UnderlineColor = *cell.UnderlineColor
 			}
-			screen.SetCell(x, y, &out)
+			screen.SetCell(left+x, top+y, &out)
+			covered = x + cell.Width
 		}
 	}
+}
+
+func paintScreen(screen uv.Screen, frame terminal.Screen, width, height int) {
+	paintCells(screen, frame, 0, 0, width, height)
 	if terminalScreen, ok := screen.(*uv.TerminalScreen); ok {
 		if frame.CursorHidden || frame.CursorX < 0 || frame.CursorY < 0 || frame.CursorX >= width || frame.CursorY >= height {
 			_ = terminalScreen.HideCursor()
