@@ -358,6 +358,12 @@ func (c *Core) inspectBuffers(ctx context.Context, id string) (Buffers, error) {
 	if err != nil {
 		return Buffers{}, err
 	}
+	return c.inspectSavedBuffers(saved, id), nil
+}
+
+// Callers hold refresh, so a native session can reuse the documents it already
+// decoded and validated while reconciling placements.
+func (c *Core) inspectSavedBuffers(saved []SavedBuffer, id string) Buffers {
 	states := map[string]string{}
 	c.mu.Lock()
 	for _, w := range c.observed {
@@ -400,7 +406,7 @@ func (c *Core) inspectBuffers(ctx context.Context, id string) (Buffers, error) {
 	if id != "" && len(result.Buffers) == 0 {
 		result.Buffers = append(result.Buffers, SavedBuffer{Buffer: buffer.Document{Version: buffer.Version, WorkspaceID: id, Terminals: []buffer.Terminal{}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}, References: []BufferReference{{id, states[id]}}})
 	}
-	return result, nil
+	return result
 }
 
 func (c *Core) saveBuffers(ctx context.Context, args BufferSave) (Buffers, error) {

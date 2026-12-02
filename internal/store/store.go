@@ -19,7 +19,16 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db                    *sql.DB
+	repositoriesQuery     *sql.Stmt
+	documentQuery         *sql.Stmt
+	documentsQuery        *sql.Stmt
+	pendingDocumentsQuery *sql.Stmt
+	identityAnchorQuery   *sql.Stmt
+	identityLegacyQuery   *sql.Stmt
+	identityPathQuery     *sql.Stmt
+}
 
 func Open(stateDir string) (*Store, error) {
 	dir := filepath.Join(stateDir, "next")
@@ -73,13 +82,41 @@ PRAGMA user_version = 2;`)
 		db.Close()
 		return nil, err
 	}
+	// Reuse only this fixed set of reads. Statements retain their SQL plan,
+	// never document results or private launch definitions.
+	for _, read := range []struct {
+		destination **sql.Stmt
+		query       string
+	}{
+		{&s.repositoriesQuery, "SELECT DISTINCT path FROM identities WHERE kind = 'repo' ORDER BY path"},
+		{&s.documentQuery, "SELECT id,revision,data FROM documents WHERE kind=? AND id=?"},
+		{&s.documentsQuery, "SELECT id,revision,data FROM documents WHERE kind=? ORDER BY id"},
+		{&s.pendingDocumentsQuery, "SELECT id,revision,data FROM documents WHERE kind=? AND json_extract(data,'$.phase') IS NOT 'complete' ORDER BY id"},
+		{&s.identityAnchorQuery, "SELECT id,path,anchor FROM identities WHERE kind=? AND anchor=?"},
+		{&s.identityLegacyQuery, "SELECT id,path,anchor FROM identities WHERE kind=? AND path=? AND anchor='' ORDER BY rowid DESC LIMIT 1"},
+		{&s.identityPathQuery, "SELECT id,path,anchor FROM identities WHERE kind=? AND path=? ORDER BY rowid DESC LIMIT 1"},
+	} {
+		*read.destination, err = db.Prepare(read.query)
+		if err != nil {
+			s.Close()
+			return nil, fmt.Errorf("prepare workspace store read: %w", err)
+		}
+	}
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	var err error
+	for _, statement := range []*sql.Stmt{s.repositoriesQuery, s.documentQuery, s.documentsQuery, s.pendingDocumentsQuery, s.identityAnchorQuery, s.identityLegacyQuery, s.identityPathQuery} {
+		if statement != nil {
+			err = errors.Join(err, statement.Close())
+		}
+	}
+	return errors.Join(err, s.db.Close())
+}
 
 func (s *Store) Repositories(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT path FROM identities WHERE kind = 'repo' ORDER BY path")
+	rows, err := s.repositoriesQuery.QueryContext(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -95,16 +132,21 @@ func (s *Store) Repositories(ctx context.Context) ([]string, error) {
 	return paths, rows.Err()
 }
 
-func identity(ctx context.Context, tx *sql.Tx, kind, candidate, anchor, path string) (string, error) {
-	var id string
+func (s *Store) identity(ctx context.Context, tx *sql.Tx, kind, candidate, anchor, path string) (string, error) {
+	var id, previousPath, previousAnchor string
 	var err error
+	lookup := func(statement *sql.Stmt, args ...any) error {
+		bound := tx.StmtContext(ctx, statement)
+		defer bound.Close()
+		return bound.QueryRowContext(ctx, args...).Scan(&id, &previousPath, &previousAnchor)
+	}
 	if anchor != "" {
-		err = tx.QueryRowContext(ctx, "SELECT id FROM identities WHERE kind=? AND anchor=?", kind, anchor).Scan(&id)
+		err = lookup(s.identityAnchorQuery, kind, anchor)
 		if errors.Is(err, sql.ErrNoRows) {
-			err = tx.QueryRowContext(ctx, "SELECT id FROM identities WHERE kind=? AND path=? AND anchor='' ORDER BY rowid DESC LIMIT 1", kind, path).Scan(&id)
+			err = lookup(s.identityLegacyQuery, kind, path)
 		}
 	} else {
-		err = tx.QueryRowContext(ctx, "SELECT id FROM identities WHERE kind=? AND path=? ORDER BY rowid DESC LIMIT 1", kind, path).Scan(&id)
+		err = lookup(s.identityPathQuery, kind, path)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return "", err
@@ -119,8 +161,11 @@ func identity(ctx context.Context, tx *sql.Tx, kind, candidate, anchor, path str
 			id = fmt.Sprintf("%s_%x", kind, randomID())
 		}
 		_, err = tx.ExecContext(ctx, "INSERT INTO identities(kind,id,anchor,path) VALUES(?,?,?,?)", kind, id, anchor, path)
-	} else {
-		_, err = tx.ExecContext(ctx, "UPDATE identities SET path=?,anchor=CASE WHEN ?='' THEN anchor ELSE ? END WHERE kind=? AND id=?", path, anchor, anchor, kind, id)
+	} else if previousPath != path || (anchor != "" && previousAnchor != anchor) {
+		if anchor == "" {
+			anchor = previousAnchor
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE identities SET path=?,anchor=? WHERE kind=? AND id=?", path, anchor, kind, id)
 	}
 	return id, err
 }
@@ -141,14 +186,33 @@ func (s *Store) Reconcile(ctx context.Context, snapshot *workspace.Snapshot) err
 		return err
 	}
 	defer tx.Rollback()
+	saveWorkspace, err := tx.PrepareContext(ctx, "INSERT INTO workspaces(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data WHERE workspaces.data<>excluded.data")
+	if err != nil {
+		return err
+	}
+	defer saveWorkspace.Close()
 	seen := make(map[string]bool)
+	repositories := make(map[[3]string]string)
+	repositoryKeys := make(map[string][3]string)
 	for i := range snapshot.Workspaces {
 		w := &snapshot.Workspaces[i]
-		w.RepositoryID, err = identity(ctx, tx, "repo", w.RepositoryID, w.RepositoryKey, w.RepositoryPath)
-		if err != nil {
-			return err
+		key := [3]string{w.RepositoryID, w.RepositoryKey, w.RepositoryPath}
+		id, ok := repositories[key]
+		if !ok {
+			id, err = s.identity(ctx, tx, "repo", w.RepositoryID, w.RepositoryKey, w.RepositoryPath)
+			if err != nil {
+				return err
+			}
+			// Several trees share one repository. Keep the cache within this
+			// observation, and invalidate a prior path if this same durable
+			// repository is observed elsewhere later in the snapshot.
+			if previous, ok := repositoryKeys[id]; ok && previous != key {
+				delete(repositories, previous)
+			}
+			repositories[key], repositoryKeys[id] = id, key
 		}
-		w.ID, err = identity(ctx, tx, "ws", w.ID, w.IdentityKey, w.Path)
+		w.RepositoryID = id
+		w.ID, err = s.identity(ctx, tx, "ws", w.ID, w.IdentityKey, w.Path)
 		if err != nil {
 			return err
 		}
@@ -157,7 +221,7 @@ func (s *Store) Reconcile(ctx context.Context, snapshot *workspace.Snapshot) err
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO workspaces(id,data) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data", w.ID, string(data)); err != nil {
+		if _, err := saveWorkspace.ExecContext(ctx, w.ID, string(data)); err != nil {
 			return err
 		}
 	}

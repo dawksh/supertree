@@ -197,12 +197,14 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 // registeredGitDirectory verifies the checkout side and administrative side of
 // a linked registration. A copied/replaced .git file can point at a valid Git
 // directory belonging to a different worktree, so its inode alone is not proof.
+// DiscoverGit supplies the already-canonical repository directory. Resolve the
+// checkout's current directory and backlink again to reject replaced aliases.
 func registeredGitDirectory(path, repository string, main, bare bool) string {
 	directory := gitDirectory(path, bare)
 	if directory == "" || fileIdentity(directory) == "" {
 		return ""
 	}
-	directory, repository = canonical(directory), canonical(repository)
+	directory = canonical(directory)
 	if main {
 		if directory == repository {
 			return directory
@@ -225,7 +227,7 @@ func registeredGitDirectory(path, repository string, main, bare bool) string {
 		return filepath.Clean(value)
 	}
 	common, backlink := readPath("commondir"), readPath("gitdir")
-	if common == "" || backlink == "" || canonical(common) != repository {
+	if common == "" || backlink == "" || (common != repository && canonical(common) != repository) {
 		return ""
 	}
 	// Resolve directory aliases without following a replaced .git symlink.

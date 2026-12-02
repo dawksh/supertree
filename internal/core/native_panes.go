@@ -261,21 +261,14 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 	if err != nil {
 		return NativeSession{}, err
 	}
-	inspected, err := c.inspectBuffers(ctx, "")
+	inspected := c.inspectSavedBuffers(saved, "")
 	snapshot, _ := c.Snapshot("")
 	programs := []NativeProgram{}
-	intents := []store.Document{}
-	var loadErr error
+	requestIDs := make([]string, 0, len(response.Status.Terminals))
 	for _, info := range response.Status.Terminals {
-		d, ok, e := c.store.Document(ctx, terminalIntentKind, info.RequestID)
-		if e != nil {
-			loadErr = e
-			break
-		}
-		if ok {
-			intents = append(intents, d)
-		}
+		requestIDs = append(requestIDs, info.RequestID)
 	}
+	intents, loadErr := c.store.DocumentsByID(ctx, terminalIntentKind, requestIDs)
 	if loadErr == nil {
 		for _, doc := range intents {
 			var intent terminalIntent
