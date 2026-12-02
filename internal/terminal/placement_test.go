@@ -2,13 +2,100 @@ package terminal
 
 import (
 	"context"
+	"fmt"
 	"net"
+	"os"
 	"testing"
 	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dawksh/supertree/internal/buffer"
 )
+
+func TestAuthoritativePlacementPrunesOnlyProvenUnusedBindings(t *testing.T) {
+	dir := privateTestDir(t)
+	h, err := loadHost(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	ctx := context.Background()
+	live := testLaunch(dir, "owned", "exec cat")
+	info, err := h.ensure(ctx, live, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Model a durable receipt whose commit acknowledgement was lost before
+	// h.current was installed. It must survive even without a cached identity.
+	save := h.save
+	h.save = func(dir string, j journal) error {
+		if err := save(dir, j); err != nil {
+			return err
+		}
+		return os.ErrPermission
+	}
+	_, err = h.ensure(ctx, testLaunch(dir, "uncertain", "exit 0"), false)
+	assertCode(t, err, "receipt_uncertain")
+	h.save = save
+	if h.current["uncertain"] != "" || h.processes["uncertain"] != nil {
+		t.Fatal("uncertain receipt fixture has an in-memory runtime")
+	}
+	kept := []string{"owned", "uncertain", "writer", "reader", "prepared-before", "prepared-after"}
+	for _, id := range kept {
+		h.bindings[id] = Binding{TerminalID: id, Version: 1}
+	}
+	h.writers["writer"] = "lease"
+	h.writerHandles["reader"] = &writerHandle{}
+	h.prepared["pending"] = Placement{OperationID: "pending", Before: []Binding{{TerminalID: "prepared-before"}}, After: []Binding{{TerminalID: "prepared-after"}}}
+	for n := len(kept); n < 128; n++ {
+		id := fmt.Sprintf("never-admitted-%d", n)
+		h.bindings[id] = Binding{TerminalID: id, Version: 1}
+	}
+	request := Request{Epoch: h.journal.Epoch, Op: "placement", Placement: &Placement{OperationID: "partial", After: []Binding{{TerminalID: "new", Version: 1}}}}
+	if r := h.placement(ctx, request); r.Error == nil || r.Error.Code != "resource_limit" || len(h.bindings) != 128 {
+		t.Fatal("partial reconciliation pruned bindings", r.Error)
+	}
+	request.Placement.OperationID = "initial"
+	request.Placement.After[0].Version = 2
+	if r := h.placement(ctx, request); r.Error == nil || r.Error.Code != "invalid_arguments" || len(h.bindings) != 128 {
+		t.Fatal("invalid authoritative reconciliation changed bindings", r.Error)
+	}
+	request.Placement.After[0].Version = 1
+	if r := h.placement(ctx, request); r.Error != nil {
+		t.Fatal(r.Error)
+	}
+	if len(h.bindings) != len(kept)+1 {
+		t.Fatal("unused bindings were not reclaimed at capacity", len(h.bindings))
+	}
+	for _, id := range append(kept, "new") {
+		if _, ok := h.bindings[id]; !ok {
+			t.Fatal("reconciliation pruned a protected binding", id)
+		}
+	}
+	now := h.info(h.journal.Receipts[h.current["owned"]])
+	if now.PID != info.PID || now.Generation != info.Generation || now.State != "running" {
+		t.Fatal("binding cleanup replaced an existing program", now)
+	}
+	if err := h.processes["owned"].writeBytes([]byte("still usable\n")); err != nil {
+		t.Fatal("binding cleanup disrupted existing input", err)
+	}
+}
+
+func TestBindingPrunePreservesStateWhenLedgerCannotBeInspected(t *testing.T) {
+	h, err := loadHost(privateTestDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	h.bindings["preserve"] = Binding{TerminalID: "preserve", Version: 1}
+	if err := h.ledger.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := h.placement(context.Background(), Request{Epoch: h.journal.Epoch, Op: "placement", Placement: &Placement{OperationID: "initial"}})
+	if r.Error == nil || r.Error.Code != "receipt_uncertain" || len(h.bindings) != 1 {
+		t.Fatal("uncertain ledger lookup discarded a binding", r.Error)
+	}
+}
 
 func TestManagedPlacementFencesWriterAndPreservesPTY(t *testing.T) {
 	dir, status := testHost(t)

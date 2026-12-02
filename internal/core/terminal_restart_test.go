@@ -113,7 +113,7 @@ func (f nativeRestartFixture) moveAndReuseOldPath(t *testing.T) {
 }
 
 func TestNativeRestartRejectsUnsafeWorkingDirectory(t *testing.T) {
-	for _, name := range []string{"moved", "removed", "missing-directory", "symlink-outside"} {
+	for _, name := range []string{"moved", "removed", "removed-outside-git", "replaced-git-file", "replaced-git-symlink", "foreign-git-file", "missing-directory", "symlink-outside"} {
 		t.Run(name, func(t *testing.T) {
 			f := stoppedNativeTerminal(t)
 			code := "invalid_arguments"
@@ -124,6 +124,47 @@ func TestNativeRestartRejectsUnsafeWorkingDirectory(t *testing.T) {
 				git(t, f.repo, "worktree", "remove", "--force", f.tree)
 				if err := os.MkdirAll(f.cwd, 0700); err != nil {
 					t.Fatal(err)
+				}
+				code = "workspace_unavailable"
+			case "removed-outside-git":
+				// Git's registration survives external cleanup. Recreating the old
+				// path must not authorize a program in an unrelated directory.
+				if err := os.RemoveAll(f.tree); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(f.cwd, 0700); err != nil {
+					t.Fatal(err)
+				}
+				code = "workspace_unavailable"
+			case "replaced-git-file", "replaced-git-symlink", "foreign-git-file":
+				other := filepath.Join(f.options.WorktreeRoot, "another checkout")
+				if name == "foreign-git-file" {
+					if err := os.MkdirAll(other, 0700); err != nil {
+						t.Fatal(err)
+					}
+					git(t, other, "init", "-q", "-b", "main")
+					marker := "gitdir: " + filepath.Join(other, ".git") + "\n"
+					if err := os.WriteFile(filepath.Join(f.tree, ".git"), []byte(marker), 0600); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					git(t, f.repo, "worktree", "add", "-q", "-b", "other", other)
+					if name == "replaced-git-symlink" {
+						if err := os.Remove(filepath.Join(f.tree, ".git")); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.Symlink(filepath.Join(other, ".git"), filepath.Join(f.tree, ".git")); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						data, err := os.ReadFile(filepath.Join(other, ".git"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(filepath.Join(f.tree, ".git"), data, 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
 				}
 				code = "workspace_unavailable"
 			case "missing-directory":

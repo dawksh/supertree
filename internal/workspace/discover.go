@@ -135,8 +135,24 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 		if seenRepos[repoPath] {
 			continue
 		}
+		// Ask the repository we actually scanned rather than trusting the main
+		// checkout's .git entry: that checkout may itself have been replaced.
+		gitCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		common, err := exec.CommandContext(gitCtx, "git", "-C", path, "rev-parse", "--git-common-dir").Output()
+		cancel()
+		if ctx.Err() != nil {
+			return snapshot, ctx.Err()
+		}
+		if err != nil || len(common) == 0 {
+			snapshot.Warnings = append(snapshot.Warnings, Warning{"repository_scan_failed", path, "cannot verify Git administrative directory"})
+			continue
+		}
+		repoDir := strings.TrimSuffix(string(common), "\n")
+		if !filepath.IsAbs(repoDir) {
+			repoDir = filepath.Join(path, repoDir)
+		}
+		repoDir = canonical(repoDir)
 		seenRepos[repoPath] = true
-		repoDir := gitDirectory(repoPath, trees[0].bare)
 		for j, tree := range trees {
 			tree.path = canonical(tree.path)
 			seenPaths[tree.path] = true
@@ -147,10 +163,14 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 			if tree.bare {
 				kind = "bare"
 			}
+			// Git retains registrations after a checkout is removed externally.
+			// Directory existence alone must not authorize execution at a reused
+			// pathname, or let another checkout's .git file inherit this identity.
+			identity := registeredGitDirectory(tree.path, repoDir, j == 0, tree.bare)
 			state := "available"
 			if info, err := os.Stat(tree.path); errors.Is(err, os.ErrNotExist) {
 				state = "missing"
-			} else if err != nil || !info.IsDir() {
+			} else if err != nil || !info.IsDir() || identity == "" {
 				state = "unavailable"
 			}
 			branchLabel := tree.branch
@@ -166,12 +186,54 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 				Branch: tree.branch, HEAD: tree.head, Kind: kind, State: state,
 				Managed:  kind == "main" || (kind == "worktree" && contains(snapshot.WorktreeRoot, tree.path)),
 				Detached: tree.detached, Locked: tree.locked, Prunable: tree.prunable, SessionIDs: []string{},
-				IdentityKey: fileIdentity(gitDirectory(tree.path, tree.bare)), RepositoryKey: fileIdentity(repoDir),
+				IdentityKey: fileIdentity(identity), RepositoryKey: fileIdentity(repoDir),
 			})
 		}
 	}
 	sort.Slice(snapshot.Workspaces, func(i, j int) bool { return snapshot.Workspaces[i].Path < snapshot.Workspaces[j].Path })
 	return snapshot, nil
+}
+
+// registeredGitDirectory verifies the checkout side and administrative side of
+// a linked registration. A copied/replaced .git file can point at a valid Git
+// directory belonging to a different worktree, so its inode alone is not proof.
+func registeredGitDirectory(path, repository string, main, bare bool) string {
+	directory := gitDirectory(path, bare)
+	if directory == "" || fileIdentity(directory) == "" {
+		return ""
+	}
+	directory, repository = canonical(directory), canonical(repository)
+	if main {
+		if directory == repository {
+			return directory
+		}
+		return ""
+	}
+	marker := filepath.Join(path, ".git")
+	if info, err := os.Lstat(marker); err != nil || !info.Mode().IsRegular() || filepath.Dir(directory) != filepath.Join(repository, "worktrees") {
+		return ""
+	}
+	readPath := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil || len(data) == 0 {
+			return ""
+		}
+		value := strings.TrimSuffix(string(data), "\n")
+		if !filepath.IsAbs(value) {
+			value = filepath.Join(directory, value)
+		}
+		return filepath.Clean(value)
+	}
+	common, backlink := readPath("commondir"), readPath("gitdir")
+	if common == "" || backlink == "" || canonical(common) != repository {
+		return ""
+	}
+	// Resolve directory aliases without following a replaced .git symlink.
+	backlink = filepath.Join(canonical(filepath.Dir(backlink)), filepath.Base(backlink))
+	if backlink != marker {
+		return ""
+	}
+	return directory
 }
 
 // Discover preserves legacy Git plus tmux observation. Native assembly selects

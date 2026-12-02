@@ -91,7 +91,41 @@ func (h *host) placement(ctx context.Context, req Request) Response {
 				newCount++
 			}
 		}
-		if len(h.bindings)+newCount > 128 {
+		prunable := map[string]bool{}
+		if op.OperationID == "initial" {
+			// The controller supplies the complete committed placement set.
+			// A failed fresh split may have installed a binding before launch
+			// admission. Drop only unused bindings: a host-owned identity or a
+			// reader/transfer still in flight must survive reconciliation.
+			for id := range h.bindings {
+				if seen[id] || h.current[id] != "" || h.processes[id] != nil || h.writers[id] != "" || h.writerHandles[id] != nil {
+					continue
+				}
+				prepared := false
+				for _, pending := range h.prepared {
+					for _, b := range pending.Before {
+						prepared = prepared || b.TerminalID == id
+					}
+					for _, b := range pending.After {
+						prepared = prepared || b.TerminalID == id
+					}
+				}
+				if !prepared {
+					// A receipt commit can succeed before its acknowledgement or
+					// in-memory current entry. Only indexed durable absence proves
+					// this binding has no host identity, including uncertain starts.
+					exists, err := h.ledger.hasTerminal(id)
+					if err != nil {
+						return fail("receipt_uncertain", "cannot verify unused terminal bindings; preserve them")
+					}
+					if exists {
+						continue
+					}
+					prunable[id] = true
+				}
+			}
+		}
+		if len(h.bindings)-len(prunable)+newCount > 128 {
 			return fail("resource_limit", "host binding limit reached")
 		}
 		for _, b := range op.After {
@@ -110,6 +144,9 @@ func (h *host) placement(ctx context.Context, req Request) Response {
 			if _, ok := h.bindings[b.TerminalID]; !ok {
 				h.bindings[b.TerminalID] = b
 			}
+		}
+		for id := range prunable {
+			delete(h.bindings, id)
 		}
 		r := result()
 		h.mu.Unlock()
