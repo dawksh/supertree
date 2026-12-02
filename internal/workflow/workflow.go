@@ -216,6 +216,11 @@ func knownArguments(step Step, params map[string]any) map[string]any {
 	return args
 }
 func checkData(action string, args map[string]any) error {
+	if value, ok := args["tabs"]; ok {
+		if _, err := tabSelection(value); err != nil {
+			return err
+		}
+	}
 	for field, kind := range map[string]string{"branch": "branch", "repository": "repository", "base": "base", "program": "program"} {
 		if value, ok := args[field]; ok {
 			s, yes := value.(string)
@@ -250,8 +255,25 @@ func checkData(action string, args map[string]any) error {
 	return nil
 }
 
+func tabSelection(value any) ([]string, error) {
+	raw, err := json.Marshal(value)
+	var tabs []string
+	if err != nil || json.Unmarshal(raw, &tabs) != nil || len(tabs) < 1 || len(tabs) > 32 {
+		return nil, fmt.Errorf("tabs must select 1..32 distinct program recipes")
+	}
+	seen := map[string]bool{}
+	for _, name := range tabs {
+		if _, err := ParameterValue(Parameter{Type: "program"}, name); err != nil || seen[name] {
+			return nil, fmt.Errorf("tabs must select distinct valid program recipes")
+		}
+		seen[name] = true
+	}
+	return tabs, nil
+}
+
 // Programs reports recipe names known before execution, including parameter
-// values. Dynamic prior-result selectors stay deferred to their owning step.
+// values and explicit starting tabs. Dynamic prior-result selectors stay deferred
+// to their owning step.
 func Programs(def Definition, values map[string]string) []string {
 	params := map[string]any{}
 	for name, p := range def.Parameters {
@@ -263,10 +285,24 @@ func Programs(def Definition, values map[string]string) []string {
 			params[name] = s
 		}
 	}
+	return programs(def, params)
+}
+
+// StaticPrograms reports literal recipe names without resolving parameter
+// defaults, which the user can override before a run.
+func StaticPrograms(def Definition) []string { return programs(def, nil) }
+
+func programs(def Definition, params map[string]any) []string {
 	names := []string{}
 	for _, step := range def.Steps {
-		if name, ok := knownArguments(step, params)["program"].(string); ok && name != "" {
+		args := knownArguments(step, params)
+		if name, ok := args["program"].(string); ok && name != "" {
 			names = append(names, name)
+		}
+		if value, ok := args["tabs"]; ok {
+			if tabs, err := tabSelection(value); err == nil {
+				names = append(names, tabs...)
+			}
 		}
 	}
 	return names

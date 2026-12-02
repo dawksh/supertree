@@ -161,6 +161,12 @@ func (u *workspaceUI) copyKey(k uv.Key) {
 		}
 		return
 	}
+	// UV decodes literal uppercase letters as lowercase plus Shift, including
+	// legacy terminal input. Preserve the distinct G/N copy commands.
+	if k.Mod == uv.ModShift && (k.Code == 'g' || k.Code == 'n') {
+		k.Code = unicode.ToUpper(k.Code)
+		k.Mod = 0
+	}
 	if k.Code == uv.KeyEscape || k.Code == 'g' && k.Mod == uv.ModCtrl || k.Code == 'q' && k.Mod == 0 {
 		u.copy = nil
 		return

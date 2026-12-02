@@ -48,7 +48,9 @@ func TestFrozenSearchUsesGraphemeBoundariesAndDoesNotSendInput(t *testing.T) {
 	if v.cursor.row != 1 {
 		t.Fatal("next match")
 	}
-	u.key(uv.Key{Code: 'N'})
+	for _, event := range decodedInput(t, strings.NewReader("N")) {
+		u.key(event.(uv.KeyPressEvent).Key())
+	}
 	if v.cursor.row != 0 {
 		t.Fatal("previous match")
 	}
@@ -61,6 +63,27 @@ func TestFrozenSearchUsesGraphemeBoundariesAndDoesNotSendInput(t *testing.T) {
 	u.key(uv.Key{Code: uv.KeyEscape})
 	if u.copy == nil || v.cursor.row != 0 || len(p.queue) != 0 {
 		t.Fatal("search cancel exited copy or sent input")
+	}
+}
+
+func TestCopyHistoryEndsUseRealDecodedShiftKeys(t *testing.T) {
+	u := navigationFixture()
+	p := &livePane{queue: make(chan paneInput, 8)}
+	u.panes[u.focus] = p
+	v := &copyView{}
+	v.loaded(&terminal.History{Lines: []string{"first", "middle", "last"}})
+	u.copy = v
+	for _, text := range []string{"g", "G", "g", "\x1b[103;2u"} {
+		for _, event := range decodedInput(t, strings.NewReader(text)) {
+			u.key(event.(uv.KeyPressEvent).Key())
+		}
+		want := 2
+		if text == "g" {
+			want = 0
+		}
+		if v.cursor.row != want || u.copy != v || len(p.queue) != 0 {
+			t.Fatalf("%q: row %d, want %d; copy=%v input=%d", text, v.cursor.row, want, u.copy != nil, len(p.queue))
+		}
 	}
 }
 

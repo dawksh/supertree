@@ -18,6 +18,12 @@ type CreateArgs struct {
 type WorkspaceArgs struct {
 	WorkspaceID string `json:"workspace_id"`
 }
+type OpenArgs struct {
+	WorkspaceID string `json:"workspace_id"`
+	// Omission retains the configured initial tabs. A nonempty selection
+	// preserves the starting tabs chosen while recording worktree creation.
+	Tabs []string `json:"tabs,omitempty"`
+}
 type ProgramArgs struct {
 	Program string `json:"program"`
 	Axis    string `json:"axis,omitempty"`
@@ -78,7 +84,7 @@ func register[A, R any](r *command.Registry, name string, effects []string, invo
 func Registry(invoke Invoke) *command.Registry {
 	r := command.New()
 	register[CreateArgs, TreeResult](r, "workspace.create", []string{"worktree.create"}, invoke)
-	register[WorkspaceArgs, TreeResult](r, "workspace.open", []string{"terminal.launch", "client.focus"}, invoke)
+	register[OpenArgs, TreeResult](r, "workspace.open", []string{"terminal.launch", "client.focus"}, invoke)
 	register[WorkspaceArgs, TreeResult](r, "workspace.focus", []string{"client.focus"}, invoke)
 	register[ProgramArgs, TerminalResult](r, "program.start", []string{"terminal.launch"}, invoke)
 	register[ProgramArgs, TerminalResult](r, "pane.merge", []string{"terminal.placement"}, invoke)

@@ -169,3 +169,55 @@ func TestTerminalIdentityCanReferenceAcknowledgedProgramResult(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestOpenPreservesExplicitTabsAndLegacyDefaultOmission(t *testing.T) {
+	for _, tabs := range [][]string{nil, {"shell", "editor"}} {
+		t.Run(fmt.Sprint(tabs), func(t *testing.T) {
+			d := fixtureDefinition()
+			if tabs != nil {
+				d.Steps[1].Args["tabs"] = tabs
+			}
+			out := Run(context.Background(), "run", d, map[string]string{"branch": "feature"}, 1, func(ctx context.Context, c Call) (json.RawMessage, error) {
+				if c.Action == "workspace.open" {
+					r := Registry(func(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
+						var a OpenArgs
+						if err := json.Unmarshal(raw, &a); err != nil {
+							t.Fatal(err)
+						}
+						if a.WorkspaceID != "tree" || !reflect.DeepEqual(a.Tabs, tabs) {
+							t.Fatal("open changed starting tab selection", a)
+						}
+						return json.RawMessage(`{"workspace_id":"tree","path":"/tree"}`), nil
+					})
+					_, err := r.Invoke(ctx, c.Action, c.Args)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				return json.RawMessage(`{"workspace_id":"tree","path":"/tree","terminal_id":"test"}`), nil
+			}, nil)
+			if out.Error != "" || out.Completed != 3 {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
+func TestInvalidStartingTabSelectionsFailBeforeCreating(t *testing.T) {
+	tooMany := []string{}
+	for i := 0; i < 33; i++ {
+		tooMany = append(tooMany, fmt.Sprintf("program%d", i))
+	}
+	for _, tabs := range []any{nil, []string{}, []string{"shell", "shell"}, []string{""}, []string{"unsafe\nname"}, []any{7}, tooMany, "shell"} {
+		d := fixtureDefinition()
+		d.Steps[1].Args["tabs"] = tabs
+		calls := 0
+		out := Run(context.Background(), "run", d, map[string]string{"branch": "feature"}, 1, func(context.Context, Call) (json.RawMessage, error) {
+			calls++
+			return json.RawMessage(`{}`), nil
+		}, nil)
+		if calls != 0 || out.Error == "" {
+			t.Fatalf("invalid tabs caused effects: tabs=%v calls=%d outcome=%+v", tabs, calls, out)
+		}
+	}
+}

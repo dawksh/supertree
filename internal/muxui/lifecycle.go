@@ -555,7 +555,7 @@ func (u *workspaceUI) runCreate() {
 		u.selectBuffer(created.ID)
 		u.recordInhibit = false
 		u.recordAction("workspace.create", workflow.CreateArgs{Repository: answers.repo, Branch: answers.branch, Base: answers.base}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
-		u.recordAction("workspace.open", workflow.WorkspaceArgs{WorkspaceID: created.ID}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
+		u.recordAction("workspace.open", workflow.OpenArgs{WorkspaceID: created.ID, Tabs: slices.Clone(answers.tabs)}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
 		u.message = "Opened " + created.Label
 		if partial != "" {
 			u.message = partial
