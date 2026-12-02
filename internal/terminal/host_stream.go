@@ -16,6 +16,9 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		return
 	}
 	r, p, err := h.target(req.Target)
+	if err == nil && req.InitialSize != nil && (req.ReadOnly || !sizeOK(req.InitialSize.Columns, req.InitialSize.Rows)) {
+		err = failure("invalid_arguments", "initial geometry requires a writer and supported terminal dimensions")
+	}
 	if err == nil && p == nil {
 		err = failure("terminal_lost", "this host cannot attach a historical/lost PTY")
 	}
@@ -36,7 +39,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		_ = writeFrame(conn, responseError(err))
 		return
 	}
-	initial, info, notices, unsubscribe, err := p.subscribe(r.Info)
+	initial, info, notices, unsubscribe, err := p.subscribeSized(r.Info, req.InitialSize)
 	if err != nil {
 		if lease != "" {
 			delete(h.writers, r.Info.TerminalID)
@@ -45,6 +48,10 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		h.mu.Unlock()
 		_ = writeFrame(conn, responseError(err))
 		return
+	}
+	var geometry uint64
+	if req.InitialSize != nil && info.State != "exited" {
+		geometry = initial.Geometry
 	}
 	readerDone := make(chan struct{})
 	if lease != "" {
@@ -62,33 +69,37 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		conn.Close()
 		<-readerDone
 		unsubscribe()
-		h.mu.Lock()
-		if lease != "" && h.writers[r.Info.TerminalID] == lease {
-			// A disconnected client no longer owns keyboard focus, even when
-			// it died without sending blur. This is still the old writer's turn.
-			focused := false
-			_ = p.input(&Input{Lease: lease, Number: 1, Focus: &focused})
-			delete(h.writers, r.Info.TerminalID)
-			delete(h.writerHandles, r.Info.TerminalID)
-		}
-		if w := h.writerHandles[r.Info.TerminalID]; w != nil && w.conn == conn {
-			delete(h.writerHandles, r.Info.TerminalID)
-		}
-		h.mu.Unlock()
+		h.releaseAttachment(r.Info.TerminalID, p, lease, conn)
 	}()
 	send := func(response Response) error {
 		_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		return writeFrame(conn, response)
 	}
-	if send(Response{Event: "attached", Attached: &Attached{Info: info, Lease: lease, ReadOnly: req.ReadOnly, Binding: req.Binding}}) != nil {
+	if send(Response{Event: "attached", Attached: &Attached{Info: info, Lease: lease, ReadOnly: req.ReadOnly, Binding: req.Binding, Geometry: geometry}}) != nil {
 		return
 	}
-	if sendSnapshot(send, boundScreen(initial, req.Binding), info) != nil {
+	if sendSnapshotEncoded(send, boundScreen(initial, req.Binding), info, req.ScreenRuns) != nil {
 		return
 	}
 	p.snapshots.Add(1)
 	lastPaint := time.Now()
-	lastSequence := initial.Sequence
+	lastSequence, lastGeometry := initial.Sequence, initial.Geometry
+	sendCurrent := func(force bool) bool {
+		frame, current, err := p.capture(r.Info)
+		if err != nil {
+			_ = send(responseError(err))
+			return false
+		}
+		if force || frame.Sequence != lastSequence {
+			if err = sendSnapshotEncoded(send, boundScreen(frame, req.Binding), current, req.ScreenRuns); err != nil {
+				return false
+			}
+			p.snapshots.Add(1)
+			lastPaint = time.Now()
+			lastSequence, lastGeometry = frame.Sequence, frame.Geometry
+		}
+		return true
+	}
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
@@ -102,19 +113,21 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 				return
 			}
 			if message.Event == "resnapshot" {
-				frame, current, err := p.capture(r.Info)
-				if err != nil {
-					_ = send(responseError(err))
+				if !sendCurrent(true) {
 					return
 				}
-				if sendSnapshot(send, boundScreen(frame, req.Binding), current) != nil {
+			} else {
+				if send(message) != nil {
 					return
 				}
-				p.snapshots.Add(1)
-				lastPaint = time.Now()
-				lastSequence = frame.Sequence
-			} else if send(message) != nil {
-				return
+				if message.Ack != nil && message.Ack.Error == nil && message.Ack.Geometry > lastGeometry {
+					// A resize invalidates the old grid. Deliver its current frame
+					// after the acknowledgment rather than delaying first paint
+					// behind output throttling for the obsolete geometry.
+					if !sendCurrent(false) {
+						return
+					}
+				}
 			}
 		case <-notices:
 			// A paint timer never delays acknowledgements. Idle attachments have
@@ -125,26 +138,44 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 			}
 		case <-paint:
 			paint = nil
-			frame, current, err := p.capture(r.Info)
-			if err != nil {
-				_ = send(responseError(err))
+			if !sendCurrent(false) {
 				return
-			}
-			if frame.Sequence != lastSequence {
-				if sendSnapshot(send, boundScreen(frame, req.Binding), current) != nil {
-					return
-				}
-				lastSequence = frame.Sequence
-				p.snapshots.Add(1)
-				lastPaint = time.Now()
 			}
 		}
 	}
 }
 
+func (h *host) releaseAttachment(id string, p *process, lease string, conn net.Conn) {
+	h.mu.Lock()
+	if lease != "" && h.writers[id] == lease {
+		// Pin this process before releasing host authority. A replacement
+		// writer's input must follow this blur, while unrelated terminals and
+		// view claims can proceed during its PTY delivery barrier.
+		p.mu.Lock()
+		h.mu.Unlock()
+		focused := false
+		_ = p.inputLocked(&Input{Lease: lease, Number: 1, Focus: &focused})
+		p.mu.Unlock()
+		h.mu.Lock()
+		if h.writers[id] == lease {
+			delete(h.writers, id)
+			delete(h.writerHandles, id)
+		}
+	}
+	if w := h.writerHandles[id]; w != nil && w.conn == conn {
+		delete(h.writerHandles, id)
+	}
+	h.mu.Unlock()
+}
+
 func sendSnapshot(send func(Response) error, frame Screen, info Info) error {
+	return sendSnapshotEncoded(send, frame, info, false)
+}
+
+func sendSnapshotEncoded(send func(Response) error, frame Screen, info Info, runs bool) error {
 	meta := frame
 	meta.Cells = nil
+	meta.Runs = nil
 	meta.Row = 0
 	meta.Rows = frame.Height
 	if err := send(Response{Event: "snapshot_begin", Screen: &meta, Info: &info}); err != nil {
@@ -155,6 +186,13 @@ func sendSnapshot(send func(Response) error, frame Screen, info Info) error {
 		chunk.Row = row
 		chunk.Rows = min(16, frame.Height-row)
 		chunk.Cells = frame.Cells[row*frame.Columns : (row+chunk.Rows)*frame.Columns]
+		chunk.Runs = nil
+		if runs {
+			chunk.Runs = encodeCellRuns(chunk.Cells)
+			if chunk.Runs != nil {
+				chunk.Cells = nil
+			}
+		}
 		if err := send(Response{Event: "snapshot_chunk", Screen: &chunk}); err != nil {
 			return err
 		}

@@ -102,7 +102,8 @@ type Status struct {
 }
 
 // Request is private local transport, not an agent terminal-input primitive.
-// Every connection starts with hello; mutations require its exact host epoch.
+// Connections negotiate hello; advertised streams can instead carry an already
+// observed exact host epoch. All mutations still require that epoch.
 type Binding struct {
 	TerminalID string          `json:"terminal_id"`
 	Location   buffer.Location `json:"location"`
@@ -122,22 +123,30 @@ type ViewClaim struct {
 	Token       string `json:"token,omitempty"`
 }
 type Request struct {
-	View      string     `json:"view,omitempty"`
-	Binding   int64      `json:"binding,omitempty"`
-	Placement *Placement `json:"placement,omitempty"`
-	Claim     *ViewClaim `json:"claim,omitempty"`
-	Version   int        `json:"version"`
-	Namespace string     `json:"namespace"`
-	Op        string     `json:"op"`
-	Epoch     string     `json:"epoch,omitempty"`
-	Launch    *Launch    `json:"launch,omitempty"`
-	Target    *Target    `json:"target,omitempty"`
-	Force     bool       `json:"force,omitempty"`
-	Row       int        `json:"row,omitempty"`
-	Rows      int        `json:"rows,omitempty"`
-	ReadOnly  bool       `json:"read_only,omitempty"`
-	Input     *Input     `json:"input,omitempty"`
-	Resize    *Resize    `json:"resize,omitempty"`
+	ScreenRuns  bool       `json:"screen_runs,omitempty"`
+	InitialSize *Size      `json:"initial_size,omitempty"`
+	View        string     `json:"view,omitempty"`
+	Binding     int64      `json:"binding,omitempty"`
+	Placement   *Placement `json:"placement,omitempty"`
+	Claim       *ViewClaim `json:"claim,omitempty"`
+	Version     int        `json:"version"`
+	Namespace   string     `json:"namespace"`
+	Op          string     `json:"op"`
+	Epoch       string     `json:"epoch,omitempty"`
+	Launch      *Launch    `json:"launch,omitempty"`
+	Target      *Target    `json:"target,omitempty"`
+	Force       bool       `json:"force,omitempty"`
+	Row         int        `json:"row,omitempty"`
+	Rows        int        `json:"rows,omitempty"`
+	ReadOnly    bool       `json:"read_only,omitempty"`
+	Input       *Input     `json:"input,omitempty"`
+	Resize      *Resize    `json:"resize,omitempty"`
+}
+
+// Size is an optional, capability-negotiated initial writer geometry.
+type Size struct {
+	Columns int `json:"columns"`
+	Rows    int `json:"rows"`
 }
 
 type Input struct {
@@ -155,6 +164,7 @@ type Resize struct {
 	Rows    int    `json:"rows"`
 }
 type Attached struct {
+	Geometry uint64 `json:"geometry,omitempty"`
 	Binding  int64  `json:"binding,omitempty"`
 	Info     Info   `json:"info"`
 	Lease    string `json:"lease,omitempty"`

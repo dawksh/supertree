@@ -1,9 +1,12 @@
 package terminal
 
 import (
+	"context"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExitObserverPreservesIndependentChildWaitAndOwnedStatus(t *testing.T) {
@@ -36,5 +39,40 @@ func TestExitObserverPreservesIndependentChildWaitAndOwnedStatus(t *testing.T) {
 	})
 	if info := p.info(Info{}); info.ExitCode == nil || *info.ExitCode != 17 {
 		t.Fatal("owned exit status was lost", info)
+	}
+}
+
+func TestChildExitSharedSafetyFallback(t *testing.T) {
+	if os.Getenv("ST_CHILD_EXIT_FALLBACK_HELPER") == "1" {
+		// A separate process has no children or other tests producing SIGCHLD.
+		// Prove the safety tick alone wakes every subscriber on one channel.
+		started := time.Now()
+		wake := childExitEvents()
+		for range 61 {
+			if childExitEvents() != wake {
+				t.Fatal("quiet terminals did not share the same wake channel")
+			}
+		}
+		select {
+		case <-wake:
+		case <-time.After(15 * time.Second):
+			t.Fatal("shared safety fallback did not wake quiet watchers")
+		}
+		if time.Since(started) < 9*time.Second {
+			t.Fatal("fallback fired before its ten-second safety interval")
+		}
+		select {
+		case <-childExitEvents():
+			t.Fatal("next watcher received a previously closed channel")
+		default:
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestChildExitSharedSafetyFallback$")
+	cmd.Env = append(os.Environ(), "ST_CHILD_EXIT_FALLBACK_HELPER=1")
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("isolated safety fallback: %v\n%s", err, output)
 	}
 }

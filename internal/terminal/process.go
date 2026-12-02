@@ -146,9 +146,6 @@ func (p *process) reapSession() {
 			select {
 			case <-changed:
 			case <-p.reapWake:
-			case <-time.After(10 * time.Second):
-				// A conservative fallback for delayed/coalesced notifications or
-				// temporarily unreadable OS status, without per-terminal 50 Hz scans.
 			}
 		}
 	}

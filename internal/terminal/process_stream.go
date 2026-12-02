@@ -21,6 +21,10 @@ func (p *process) notifyLocked() {
 	}
 }
 func (p *process) subscribe(info Info) (Screen, Info, chan struct{}, func(), error) {
+	return p.subscribeSized(info, nil)
+}
+
+func (p *process) subscribeSized(info Info, size *Size) (Screen, Info, chan struct{}, func(), error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disposed {
@@ -28,6 +32,11 @@ func (p *process) subscribe(info Info) (Screen, Info, chan struct{}, func(), err
 	}
 	if len(p.subscribers) >= 32 {
 		return Screen{}, Info{}, nil, nil, failure("resource_limit", "terminal subscriber limit reached")
+	}
+	if size != nil && p.exitCode == nil {
+		if _, err := p.resizeLocked(size.Columns, size.Rows); err != nil {
+			return Screen{}, Info{}, nil, nil, err
+		}
 	}
 	ch := make(chan struct{}, 1)
 	p.subscribers[ch] = true
@@ -69,6 +78,12 @@ func (p *process) input(input *Input) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.inputLocked(input)
+}
+
+// inputLocked requires p.mu and a validated input. Keeping the process pinned
+// lets attachment cleanup release the host mutex during focus delivery.
+func (p *process) inputLocked(input *Input) error {
 	if p.disposed {
 		return failure("stale_generation", "terminal was replaced")
 	}
@@ -116,6 +131,11 @@ func (p *process) resize(columns, rows int) (uint64, error) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.resizeLocked(columns, rows)
+}
+
+// resizeLocked is shared by ordinary resize and admitted initial attachments.
+func (p *process) resizeLocked(columns, rows int) (uint64, error) {
 	if p.disposed {
 		return p.geometry, failure("stale_generation", "terminal was replaced")
 	}

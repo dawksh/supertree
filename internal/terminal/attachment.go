@@ -22,6 +22,7 @@ type Attachment struct {
 	received, coalesced    atomic.Uint64
 	Attached               Attached
 	focusEvents            bool
+	screenRuns             bool
 	conn                   net.Conn
 	namespace, epoch       string
 	ctx                    context.Context
@@ -39,10 +40,34 @@ func DialAttachment(ctx context.Context, dir string, target Target, readOnly boo
 }
 
 func DialManagedAttachment(ctx context.Context, dir string, target Target, readOnly bool, view string, binding int64) (*Attachment, error) {
-	conn, status, err := dialHost(ctx, dir)
+	return dialManagedAttachment(ctx, dir, target, readOnly, view, binding, nil, nil)
+}
+
+// DialManagedAttachmentSized negotiates the first writer snapshot's geometry.
+// Older hosts leave Attached.Geometry zero; callers can use Resize afterward.
+func DialManagedAttachmentSized(ctx context.Context, dir string, target Target, readOnly bool, view string, binding int64, columns, rows int) (*Attachment, error) {
+	if readOnly || !sizeOK(columns, rows) {
+		return nil, failure("invalid_arguments", "initial geometry requires a writer and supported terminal dimensions")
+	}
+	return dialManagedAttachment(ctx, dir, target, readOnly, view, binding, &Size{Columns: columns, Rows: rows}, nil)
+}
+
+// DialManagedAttachmentKnown uses metadata already observed by the native UI.
+// Hosts lacking stream-hello-v1 retain the original negotiation path.
+func DialManagedAttachmentKnown(ctx context.Context, dir string, target Target, view string, binding int64, size Size, host Status) (*Attachment, error) {
+	if !sizeOK(size.Columns, size.Rows) {
+		return nil, failure("invalid_arguments", "initial geometry requires supported terminal dimensions")
+	}
+	return dialManagedAttachment(ctx, dir, target, false, view, binding, &size, &host)
+}
+
+func dialManagedAttachment(ctx context.Context, dir string, target Target, readOnly bool, view string, binding int64, size *Size, known *Status) (*Attachment, error) {
+	conn, status, direct, err := dialStreamHost(ctx, dir, known)
 	if err != nil {
 		return nil, err
 	}
+	stopDial := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopDial()
 	ok := false
 	defer func() {
 		if !ok {
@@ -60,6 +85,10 @@ func DialManagedAttachment(ctx context.Context, dir string, target Target, readO
 		return nil, err
 	}
 	request := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "attach", Target: &target, ReadOnly: readOnly, View: view, Binding: binding}
+	request.ScreenRuns = RequireCapabilities(*status, "screen-runs-v1") == nil
+	if size != nil && RequireCapabilities(*status, "attach-size-v1") == nil {
+		request.InitialSize = size
+	}
 	if err = writeFrame(conn, request); err != nil {
 		return nil, err
 	}
@@ -68,14 +97,22 @@ func DialManagedAttachment(ctx context.Context, dir string, target Target, readO
 		return nil, err
 	}
 	if welcome.Error != nil {
+		if direct && welcome.Error.Code == "protocol_mismatch" {
+			conn.Close()
+			return dialManagedAttachment(ctx, dir, target, readOnly, view, binding, size, nil)
+		}
 		return nil, welcome.Error
 	}
 	if welcome.Event != "attached" || welcome.Attached == nil || welcome.Attached.Info.TerminalID != target.TerminalID || welcome.Attached.Info.Generation != target.Generation || welcome.Attached.Info.HostEpoch != status.Epoch || welcome.Attached.ReadOnly != readOnly || (!readOnly && welcome.Attached.Lease == "") {
 		return nil, failure("protocol_mismatch", "invalid attachment identity/lease")
 	}
+	if welcome.Attached.Geometry != 0 && request.InitialSize == nil {
+		return nil, failure("protocol_mismatch", "unsolicited attachment geometry")
+	}
 	lifetime, cancel := context.WithCancel(ctx)
 	s := &Attachment{Attached: *welcome.Attached, conn: conn, namespace: status.Namespace, epoch: status.Epoch, ctx: lifetime, cancel: cancel, frames: make(chan Snapshot, 1), acks: make(chan Ack, 1), done: make(chan struct{}), heartbeatDone: make(chan struct{})}
 	s.focusEvents = RequireCapabilities(*status, "focus-events-v1") == nil
+	s.screenRuns = request.ScreenRuns
 	_ = conn.SetDeadline(time.Time{})
 	go s.read()
 	go s.heartbeat()
@@ -271,7 +308,7 @@ func (a *Attachment) read() {
 			}
 		case "snapshot_begin":
 			f := packet.Screen
-			if !identity(f) || packet.Info == nil || packet.Info.TerminalID != f.TerminalID || packet.Info.Generation != f.Generation || packet.Info.HostEpoch != f.HostEpoch || f.Row != 0 || f.Rows != f.Height || len(f.Cells) != 0 {
+			if !identity(f) || packet.Info == nil || packet.Info.TerminalID != f.TerminalID || packet.Info.Generation != f.Generation || packet.Info.HostEpoch != f.HostEpoch || f.Row != 0 || f.Rows != f.Height || len(f.Cells) != 0 || f.Runs != nil {
 				a.fail(failure("protocol_mismatch", "snapshot identity or dimensions differ"))
 				return
 			}
@@ -285,27 +322,28 @@ func (a *Attachment) read() {
 				a.fail(failure("protocol_mismatch", "screen chunk identity differs"))
 				return
 			}
+			if f.Runs != nil && !a.screenRuns {
+				a.fail(failure("protocol_mismatch", "unnegotiated screen encoding"))
+				return
+			}
 			if pending == nil {
 				continue
 			}
 			base := pending.Screen
-			if f.Sequence != base.Sequence || f.Geometry != base.Geometry || f.Columns != base.Columns || f.Height != base.Height || f.Row != row || f.Rows < 1 || f.Rows > 16 || row+f.Rows > f.Height || len(f.Cells) != f.Columns*f.Rows {
+			if f.Sequence != base.Sequence || f.Geometry != base.Geometry || f.Columns != base.Columns || f.Height != base.Height || f.Row != row || f.Rows < 1 || f.Rows > 16 || row+f.Rows > f.Height || (f.Runs == nil && len(f.Cells) != f.Columns*f.Rows) {
 				if !resnapshot() {
 					return
 				}
 				continue
 			}
-			for _, cell := range f.Cells {
-				if len(cell.Text) > 256 || cell.Width < 0 || cell.Width > 2 {
-					a.fail(failure("protocol_mismatch", "screen cell exceeds supported bounds"))
-					return
-				}
+			if err := copyScreenChunk(pending.Screen.Cells[row*f.Columns:(row+f.Rows)*f.Columns], f, a.screenRuns); err != nil {
+				a.fail(err)
+				return
 			}
-			copy(pending.Screen.Cells[row*f.Columns:], f.Cells)
 			row += f.Rows
 		case "snapshot_end":
 			f := packet.Screen
-			if !identity(f) {
+			if !identity(f) || len(f.Cells) != 0 || f.Runs != nil {
 				a.fail(failure("protocol_mismatch", "screen end identity differs"))
 				return
 			}
