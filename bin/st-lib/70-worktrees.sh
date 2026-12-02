@@ -445,6 +445,7 @@ cmd_remove_all() {
         [ "$found" = 1 ] || die "refusing to delete $dir; linked worktree outside removal list: $other"
       done < <(git -C "$dir" worktree list --porcelain | sed -n 's/^worktree //p')
     fi
+    native_guard "$dir"
     ! git_op_in_progress "$dir" ||
       die "$(basename "${mains[i]}")/${branches[i]:-(detached)} is mid rebase or bisect; finish or abort it first"
     if [ "$force" = 0 ] && [ -n "$(tree_dirty_report "$dir")" ]; then
@@ -464,6 +465,7 @@ cmd_remove_all() {
       [ -d "$dir" ] && [ ! -L "$dir" ] &&
         [ "$(main_worktree "$dir")" = "$main" ] ||
         die "checkout changed; refusing to remove $dir"
+      native_guard "$dir"
       if [ "$kind" = worktree ]; then
         repo=$(repo_key "$main")
         if [ -n "$branch" ]; then

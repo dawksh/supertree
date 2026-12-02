@@ -76,6 +76,8 @@ type Model struct {
 	view                                workspace.View
 	width, height                       int
 	workspaceID, processID, panel, mode string
+	moveSourceID, moveTargetID          string
+	moveTargetMissing                   bool
 	index, paletteIndex, field          int
 	fields                              []string
 	query, input, pendingName           string
@@ -301,6 +303,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.view = msg.View
 		}
 		m.normalize()
+		if m.mode == "move" {
+			m.refreshMoveTarget()
+		}
 		if (m.mode == "working" || m.mode == "confirm") && m.layoutWorkspace != "" && m.workspaceID != m.layoutWorkspace && !(m.mode == "working" && m.layoutSubmitted) {
 			m.layoutRequest++
 			m.actionRequest++
@@ -545,6 +550,8 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					break
 				}
 				m.mode = "move"
+				m.moveSourceID, m.moveTargetID, m.moveTargetMissing = p.ID, "", false
+				m.message = ""
 				m.index = 0
 				m.input = "horizontal"
 			}
@@ -665,17 +672,18 @@ func (m Model) edit(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "working":
 		return m, nil
 	case "move":
-		items := []workspace.Process{}
-		for _, p := range m.processes() {
-			if p.ID != m.processID {
-				items = append(items, p)
-			}
+		m.refreshMoveTarget()
+		if m.mode != "move" {
+			return m, nil
 		}
+		items := m.moveTargets()
 		switch key.String() {
 		case "up", "k":
 			m.index = clamp(m.index-1, 0, len(items))
+			m.chooseMoveTarget(items)
 		case "down", "j":
 			m.index = clamp(m.index+1, 0, len(items))
+			m.chooseMoveTarget(items)
 		case "tab":
 			if m.input == "horizontal" {
 				m.input = "vertical"
@@ -683,13 +691,12 @@ func (m Model) edit(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.input = "horizontal"
 			}
 		case "enter":
-			target := ""
-			if m.index > 0 {
-				target = items[m.index-1].ID
+			if m.moveTargetMissing {
+				return m, nil
 			}
 			p, _ := m.selected()
 			m.mode = "working"
-			return m, m.invoke("process.move", process.MoveArgs{ProcessID: m.processID, TargetID: target, Direction: m.input, ExpectedRevision: p.Revision})
+			return m, m.invoke("process.move", process.MoveArgs{ProcessID: m.processID, TargetID: m.moveTargetID, Direction: m.input, ExpectedRevision: p.Revision})
 		}
 		return m, nil
 	case "palette":
@@ -962,12 +969,10 @@ func (m Model) overlay(width, height int) string {
 	case "working":
 		rows = append(rows, m.theme.Accent.Render("RUNNING "+m.pendingName), "Commands run once. Reconnection never repeats a mutation.")
 	case "move":
-		rows = append(rows, m.theme.Accent.Render("MOVE PROCESS"), "Tab changes direction: "+m.input, "Enter applies · Esc cancels", "")
+		rows = append(rows, m.theme.Accent.Render("MOVE PROCESS"), "Tab changes direction: "+m.input, "Enter applies · Esc cancels", line(m.message, width-6), "")
 		names := []string{"Separate window"}
-		for _, p := range m.processes() {
-			if p.ID != m.processID {
-				names = append(names, "Beside "+p.Name)
-			}
+		for _, p := range m.moveTargets() {
+			names = append(names, "Beside "+p.Name)
 		}
 		for i, name := range names {
 			prefix := "  "
@@ -980,4 +985,46 @@ func (m Model) overlay(width, height int) string {
 		rows = append(rows, m.theme.Accent.Render("Work together"), "S save layout · R restore layout (confirmation required)", "s shell · n named program · Enter attach · x stop · m move", "c opens pairing · t shared goal · u marks goal done", "a selects this tree's agent · i shares marked context · I interrupts", "f saved file lines · d tracked diff · o process output · N note", "Space marks context · r recaptures · Enter answers a question", "st share --file path --message '...' works from the usual shell", "SupertreeAsk shares a saved selection from the usual Vim tab", "p commands · agents use the same semantic actions", "", "Esc returns · q closes controls; terminals keep running")
 	}
 	return m.theme.Frame(true).Width(width).Height(height - 2).MaxHeight(height).Render(strings.Join(rows, "\n"))
+}
+
+func (m Model) moveTargets() []workspace.Process {
+	items := []workspace.Process{}
+	for _, p := range m.processes() {
+		if p.ID != m.moveSourceID {
+			items = append(items, p)
+		}
+	}
+	return items
+}
+
+func (m *Model) refreshMoveTarget() {
+	source := false
+	for _, p := range m.processes() {
+		source = source || p.ID == m.moveSourceID
+	}
+	if !source {
+		m.mode = "browse"
+		m.message = "Move canceled: source terminal is no longer available"
+		return
+	}
+	m.processID = m.moveSourceID
+	m.index = 0
+	if m.moveTargetID == "" {
+		return
+	}
+	for i, p := range m.moveTargets() {
+		if p.ID == m.moveTargetID {
+			m.index, m.moveTargetMissing = i+1, false
+			return
+		}
+	}
+	m.moveTargetMissing = true
+	m.message = "Move target disappeared; select a destination again or Escape"
+}
+
+func (m *Model) chooseMoveTarget(items []workspace.Process) {
+	m.moveTargetID, m.moveTargetMissing, m.message = "", false, ""
+	if m.index > 0 {
+		m.moveTargetID = items[m.index-1].ID
+	}
 }
