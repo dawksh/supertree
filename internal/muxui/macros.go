@@ -503,7 +503,7 @@ func (u *workspaceUI) executeWorkflow(req *workflowRequest) error {
 		if !known {
 			return fmt.Errorf("repository is not in this workspace inventory")
 		}
-		u.menu = &picker{title: fmt.Sprintf("Create %s from %s in %s and run trusted setup?", a.Branch, a.Base, a.Repository), back: func() { u.finishWorkflowStep(fmt.Errorf("creation cancelled")) }, items: []menuItem{
+		u.menu = &picker{title: fmt.Sprintf("Create %s from %s in %s and run trusted setup?", a.Branch, a.Base, a.Repository), cancel: func() { u.finishWorkflowStep(fmt.Errorf("creation cancelled")) }, items: []menuItem{
 			{label: "Cancel", run: func() { u.finishWorkflowStep(fmt.Errorf("creation cancelled")) }},
 			{label: "Create worktree and run setup", run: func() {
 				log, err := newShellLog()
@@ -538,7 +538,7 @@ func (u *workspaceUI) executeWorkflow(req *workflowRequest) error {
 		}}
 		return nil
 	case "workspace.open", "workspace.focus":
-		var a workflow.WorkspaceArgs
+		var a workflow.OpenArgs
 		_ = json.Unmarshal(req.call.Args, &a)
 		w, ok := u.workspaces[a.WorkspaceID]
 		if !ok || w.State == "missing" {
@@ -555,8 +555,12 @@ func (u *workspaceUI) executeWorkflow(req *workflowRequest) error {
 			}
 		}
 		if req.call.Action == "workspace.open" {
+			tabs := req.config.TabOrder()
+			if a.Tabs != nil {
+				tabs = slices.Clone(a.Tabs)
+			}
 			u.background("Opening workflow buffer…", func() (core.NativeSession, error) {
-				if err := EnsureBuffer(u.ctx, u.socket, rpc.Meta{Directory: w.Path}, w, req.config, req.config.TabOrder()); err != nil {
+				if err := EnsureBuffer(u.ctx, u.socket, rpc.Meta{Directory: w.Path}, w, req.config, tabs); err != nil {
 					return core.NativeSession{}, err
 				}
 				return readNativeSession(u.ctx, u.socket)

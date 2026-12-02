@@ -157,9 +157,24 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 					fail(err)
 					return
 				}
-			} else if err = a.SendInput(p.ctx, in.key, in.text, in.paste); err != nil {
-				fail(err)
-				return
+			} else {
+				p.mu.Lock()
+				exited := p.snapshot != nil && p.snapshot.Info.State == "exited"
+				p.mu.Unlock()
+				if exited {
+					continue
+				}
+				if err = a.SendInput(p.ctx, in.key, in.text, in.paste); err != nil {
+					var coded *command.Error
+					if errors.As(err, &coded) && coded.Code == "terminal_exited" {
+						// The program can exit after input was queued, before its
+						// final snapshot arrives. Keep that screen attachable.
+						_ = a.Resnapshot()
+						continue
+					}
+					fail(err)
+					return
+				}
 			}
 		}
 	}
@@ -226,6 +241,9 @@ type picker struct {
 	// always cancels. free accepts typed text that matches no item.
 	back func()
 	free func(string)
+	// cancel completes an abandoned confirmation, including from its details
+	// view. It is separate from back so Ctrl-G/Ctrl-C can cancel a whole wizard.
+	cancel func()
 	// moved records arrow movement since the query last changed.
 	moved         bool
 	inspect       bool
@@ -1379,7 +1397,7 @@ func (u *workspaceUI) confirmStop(force bool) {
 		}
 	}
 	recordClose := u.recordSubmission("pane.close", a)
-	u.menu = &picker{title: "Close this pane? Unsaved work may be lost", back: cancelClose, items: []menuItem{{label: "Cancel", run: cancelClose}, {label: label, danger: true, run: func() {
+	u.menu = &picker{title: "Close this pane? Unsaved work may be lost", cancel: cancelClose, items: []menuItem{{label: "Cancel", run: cancelClose}, {label: label, danger: true, run: func() {
 		if u.readOnly || u.view == nil || u.pending {
 			return
 		}

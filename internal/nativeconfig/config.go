@@ -175,11 +175,9 @@ func Decode(r io.Reader) (Config, error) {
 		}
 	}
 	for name, def := range c.Macros {
-		for _, step := range def.Steps {
-			if program, ok := step.Args["program"].(string); ok && !strings.Contains(program, "${") {
-				if _, ok := c.Programs[program]; !ok {
-					return Config{}, fmt.Errorf("macros.%s: unknown program recipe %q", name, program)
-				}
+		for _, program := range workflow.StaticPrograms(def) {
+			if _, ok := c.Programs[program]; !ok {
+				return Config{}, fmt.Errorf("macros.%s: unknown program recipe %q", name, program)
 			}
 		}
 	}

@@ -256,7 +256,7 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 			p.inspectScroll += 5
 		default:
 			if k.Mod == uv.ModCtrl && (k.Code == 'g' || k.Code == 'c') {
-				u.menu = nil
+				u.cancelPicker()
 			}
 		}
 		return
@@ -269,6 +269,8 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 		u.menu = nil
 		if p.back != nil {
 			p.back()
+		} else if p.cancel != nil {
+			p.cancel()
 		}
 	case uv.KeyUp:
 		p.selected = max(0, p.selected-1)
@@ -310,7 +312,7 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 		if k.Mod == uv.ModCtrl {
 			switch k.Code {
 			case 'g', 'c':
-				u.menu = nil
+				u.cancelPicker()
 			case 'u':
 				p.query = ""
 				p.selected = 0
@@ -325,6 +327,13 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 		} else if k.Mod&^(uv.ModShift) == 0 && k.Text != "" {
 			u.pickerQuery(k.Text)
 		}
+	}
+}
+func (u *workspaceUI) cancelPicker() {
+	p := u.menu
+	u.menu = nil
+	if p != nil && p.cancel != nil {
+		p.cancel()
 	}
 }
 func (u *workspaceUI) pickerQuery(text string) {

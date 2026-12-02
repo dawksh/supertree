@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -106,8 +107,8 @@ func TestRunningWorkflowSuppressesChildInputAndCancelKeepsPrograms(t *testing.T)
 		t.Fatal("cancel killed or typed into a program")
 	}
 }
-func TestExitedPaneResizeKeepsFinalScreenVisible(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+func TestExitedPaneInputAndResizeKeepFinalScreenCopyable(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	dir := filepath.Join(t.TempDir(), "host")
 	ready, done := make(chan struct{}), make(chan error, 1)
@@ -167,6 +168,63 @@ func TestExitedPaneResizeKeepsFinalScreenVisible(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
+	// Known exited panes discard both keys and paste without closing the stream.
+	p.queue <- paneInput{key: &uv.Key{Code: 'x', Text: "x"}}
+	p.queue <- paneInput{text: "pasted after exit", paste: true}
+	if err := p.quiesce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err, _ := p.read(); err != nil {
+		t.Fatal("input hid final output", err)
+	}
+	// Also cover input accepted before the final snapshot reaches the client.
+	p.mu.Lock()
+	stale := *p.snapshot
+	stale.Info.State = "running"
+	p.snapshot = &stale
+	p.mu.Unlock()
+	p.queue <- paneInput{text: "racing exit", paste: true}
+	if err := p.quiesce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		s, _, err, _ := p.read()
+		if err != nil {
+			t.Fatal("exit racing input hid final output", err)
+		}
+		if s.Info.State == "exited" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("final snapshot not refreshed after exit raced input")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	u := navigationFixture()
+	u.ctx, u.hostDir = ctx, dir
+	u.panes[u.focus] = p
+	u.dispatch("pane.copy")
+	if u.copy == nil || len(u.requests) != 1 {
+		t.Fatal("retained output cannot be opened for copy", u.message)
+	}
+	reply := (<-u.requests)()
+	if reply.copy.err != nil {
+		t.Fatal(reply.copy.err)
+	}
+	u.copy.loaded(reply.copy.history)
+	if !strings.Contains(u.copy.selected(), "FINAL_SCREEN") {
+		t.Fatal("retained output missing from copy", u.copy.selected())
+	}
+	clipboard, err := os.CreateTemp(t.TempDir(), "clipboard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clipboard.Close()
+	u.outer = &outer{output: clipboard}
+	u.copyKey(uv.Key{Code: 'y'})
+	if u.copy != nil || !strings.Contains(u.message, "Copy sent") {
+		t.Fatal("final output could not be copied", u.message)
+	}
 }
 
 func TestWorkflowCloseUsesNormalDefaultCancelConfirmation(t *testing.T) {
@@ -183,6 +241,48 @@ func TestWorkflowCloseUsesNormalDefaultCancelConfirmation(t *testing.T) {
 	u.pickerKey(uv.Key{Code: uv.KeyEnter})
 	if result := <-req.done; result.err == nil || len(u.requests) != 0 {
 		t.Fatal("default confirmation stopped a program")
+	}
+}
+
+func TestWorkflowConfirmationsCancelWithControlCIncludingDetails(t *testing.T) {
+	for _, action := range []string{"pane.stop", "workspace.create"} {
+		for _, details := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/details=%v", action, details), func(t *testing.T) {
+				u := navigationFixture()
+				u.panes[u.focus] = &livePane{target: terminal.Target{TerminalID: "test", Generation: 1}, queue: make(chan paneInput, 8)}
+				u.workflowRun = &clientWorkflow{}
+				args := json.RawMessage(`{}`)
+				if action == "workspace.create" {
+					args = json.RawMessage(`{"repository":"/repo","branch":"new","base":"main"}`)
+				}
+				req := &workflowRequest{ctx: context.Background(), call: workflow.Call{ID: "run-step", Action: action, Args: args}, done: make(chan workflowResponse, 1), issued: true}
+				u.workflowStep = req
+				if err := u.executeWorkflow(req); err != nil {
+					t.Fatal(err)
+				}
+				if u.menu == nil {
+					t.Fatal("confirmation missing")
+				}
+				if details {
+					u.key(uv.Key{Code: uv.KeyTab})
+					if !u.menu.inspect {
+						t.Fatal("confirmation details unavailable")
+					}
+				}
+				u.key(uv.Key{Code: 'c', Mod: uv.ModCtrl})
+				if u.menu != nil || u.workflowStep != nil || len(u.requests) != 0 || len(u.panes[u.focus].queue) != 0 {
+					t.Fatal("cancellation left a pending confirmation or issued work")
+				}
+				select {
+				case result := <-req.done:
+					if result.err == nil || !strings.Contains(result.err.Error(), "cancelled") {
+						t.Fatal("workflow confirmation did not report cancellation", result.err)
+					}
+				default:
+					t.Fatal("workflow is still awaiting its confirmation")
+				}
+			})
+		}
 	}
 }
 
