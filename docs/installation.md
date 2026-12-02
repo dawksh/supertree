@@ -2,6 +2,10 @@
 
 [← SuperTree](../README.md)
 
+The current stable release is [v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38),
+the shell/tmux/fzf workspace. The Go native product will launch in a major release;
+its development commands below describe the checkout and future release assets.
+
 ## Install
 
 ```sh
@@ -21,6 +25,15 @@ Then it installs `st` and its versioned `st-lib-*` module directory to
 `~/.config/supertree/`, and adds one `source-file` line to `~/.tmux.conf`
 (backing it up first).
 
+To pin the tmux/fzf experience, including after a future Go release becomes latest:
+
+```sh
+curl -fsSL https://github.com/dawksh/supertree/releases/download/v0.4.38/install.sh | ST_VERSION=v0.4.38 bash
+```
+
+This installs that version; `st update` still follows your selected release channel
+when explicitly run. See the [Go native launch policy](releases.md#go-native-launch-policy).
+
 Overrides:
 
 ```sh
@@ -36,7 +49,7 @@ ST_WITH_NEXT=1 …        include the experimental Go core (default: shell-only)
 ST_INSTALL_MODE=native … opt-in native beta; no tmux/fzf or dotfile changes
 ```
 
-To include the workspace core without installing Go:
+For a release that includes Go core assets, the opt-in download is:
 
 ```sh
 curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | ST_WITH_NEXT=1 bash
@@ -51,9 +64,15 @@ platforms and with releases that predate the Go assets.
 
 ## Native opt-in installation
 
-The native beta uses the same command and four prebuilt binaries. This checkout's
-installer supports the following mode; a published release must contain these
-changes before its download supports it:
+Before the major release, try native mode from a checkout with Go installed:
+
+```sh
+./dev native
+```
+
+The future native release uses the same command and four prebuilt binaries.
+The current stable v0.4.38 does not include these binaries. The following install
+mode requires a release containing the Go native installer changes:
 
 ```sh
 curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | ST_INSTALL_MODE=native bash

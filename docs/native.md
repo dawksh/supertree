@@ -4,6 +4,10 @@
 
 Native mode is an opt-in terminal multiplexer with its own persistent PTY host. It uses your existing terminal without tmux or fzf. Start with [native installation](installation.md#native-opt-in-installation), or run `./dev native` from a source checkout. Ordinary `st` keeps its legacy behavior.
 
+The Go native product is in development and will launch with a
+[major version bump](releases.md#go-native-launch-policy). The current stable
+release provides the tmux/fzf workspace; use a checkout to try native mode now.
+
 The experimental workspace client composes native tabs and split panes. Run it
 inside a checkout:
 

@@ -22,7 +22,16 @@ The default workspace uses Git, tmux (3.3+) and fzf (0.45+). The installer asks
 which agent to use and offers to install missing tools. macOS and Linux are
 supported. Run `st doctor` to check your setup.
 
-[Install options, native beta, updates and repair →](docs/installation.md)
+**Current stable:** [v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38)
+uses tmux + fzf. The Go native multiplexer is in development and will launch
+with a **major version bump**. To try the tmux/fzf version and keep that version
+when the Go release arrives, pin it:
+
+```sh
+curl -fsSL https://github.com/dawksh/supertree/releases/download/v0.4.38/install.sh | ST_VERSION=v0.4.38 bash
+```
+
+[Install options, updates and repair →](docs/installation.md)
 
 ## Everyday commands
 
@@ -62,5 +71,5 @@ key bindings and appearance. Repository hooks can prepare dependencies and env
 files for new worktrees.
 
 - [Customization and repository hooks](docs/customization.md)
-- [Native workspace beta](docs/native.md) — an explicit opt-in without tmux/fzf
+- [Upcoming Go native workspace](docs/native.md) — try the development version without tmux/fzf
 - [Development and optional integrations](docs/development.md)
