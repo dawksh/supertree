@@ -1,0 +1,139 @@
+# Installation and updates
+
+[← SuperTree](../README.md)
+
+## Install
+
+```sh
+curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | bash
+```
+
+The installer first asks which coding-agent harness to use: Claude Code, Codex,
+or OpenRouter via OpenCode. It writes the choice and default window layout to
+`~/.config/supertree/config`, checks the dependencies required by that layout,
+and offers to install anything missing. Nothing is installed without a yes; if
+there is no terminal to answer on, it skips and carries on.
+In an interactive terminal, each stage fills the screen and downloads show a
+branching ASCII animation. Redirected output remains a plain log.
+
+Then it installs `st` and its versioned `st-lib-*` module directory to
+`~/.local/bin`, the tmux fragment to
+`~/.config/supertree/`, and adds one `source-file` line to `~/.tmux.conf`
+(backing it up first).
+
+Overrides:
+
+```sh
+ST_VERSION=v0.1.0 …     pin a release instead of latest
+ST_CHANNEL=canary …     follow canary releases instead of stable (remembered)
+ST_PREFIX=~/bin …       install st somewhere else
+ST_CONFDIR=~/.tmux …    put the tmux fragment somewhere else
+ST_NO_TMUX_CONF=1 …     do not touch ~/.tmux.conf
+ST_YES=1 …              answer yes to every prompt (CI, dotfile bootstraps)
+ST_HARNESS=codex …       choose claude, codex, or openrouter non-interactively
+ST_WINDOWS='agent shell' … choose and order tmux windows
+ST_WITH_NEXT=1 …        include the experimental Go core (default: shell-only)
+ST_INSTALL_MODE=native … opt-in native beta; no tmux/fzf or dotfile changes
+```
+
+To include the workspace core without installing Go:
+
+```sh
+curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | ST_WITH_NEXT=1 bash
+```
+
+Prebuilt core binaries support macOS and Linux on Intel/AMD 64-bit and ARM64.
+Updates and repairs preserve your choice. `ST_WITH_NEXT=1 st repair` adds or restores
+the core for the installed release; `ST_WITH_NEXT=0 st repair` removes it after
+checking native hosts, while keeping its workspace database and a matching client.
+Shell-only installation works on other
+platforms and with releases that predate the Go assets.
+
+## Native opt-in installation
+
+The native beta uses the same command and four prebuilt binaries. This checkout's
+installer supports the following mode; a published release must contain these
+changes before its download supports it:
+
+```sh
+curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | ST_INSTALL_MODE=native bash
+cd /path/to/your/repository
+st native
+```
+
+Installation needs Bash, curl, tar, SHA-256 (`shasum` or `sha256sum`) and Git.
+The downloaded core needs no Go compiler, C runtime toolchain, tmux, fzf, browser,
+new terminal app or system service. Install your preferred editor and coding agent
+separately; unavailable recipes are reported without preventing other tabs from
+opening. Native mode uses its own TOML configuration and built-in Codex, Neovim
+and login-shell recipes. The installer leaves legacy config, tmux bindings and
+terminal/shell dotfiles untouched. `st native config import --write` explicitly
+imports existing legacy choices without replacing an existing native config.
+
+The install mode is remembered for update and repair. Bare `st` still follows
+the legacy workflow unless you explicitly configure `ST_RUNTIME=native`.
+`st open` remains the explicit legacy entrypoint; it requires tmux/fzf and leaves
+native programs running in their separate host.
+If the install directory is missing from your shell's PATH, follow the printed
+`export PATH=...` instruction; no shell profile is edited automatically.
+
+For a first keyboard walkthrough: open `st native` inside a Git checkout;
+Option-1/2/3 select recipe tabs, Option-w opens the buffer picker, Option-r creates
+a worktree, Option-v adds a split, Option-m merges a tab, and Option-Shift-v
+borrows a terminal from another buffer. Option-u returns it. Option-x confirms
+stopping and removing a pane; Option-q detaches while programs keep running.
+Run `st native` again to reconnect. Option-/ shows effective keys and
+Option-Space opens the searchable action palette. See [terminal key settings](commands.md#keys)
+and [native configuration](native.md#configuration) for customization.
+
+## From source
+
+For a persistent installation from source:
+
+```sh
+git clone https://github.com/dawksh/supertree ~/projects/supertree
+ln -sf ~/projects/supertree/bin/st ~/.local/bin/st
+echo 'source-file ~/projects/supertree/tmux/supertree.conf' >> ~/.tmux.conf
+tmux source-file ~/.tmux.conf      # or prefix + r
+```
+
+Needs `tmux`, `git`, `fzf`, the programs used by the configured windows, and
+`~/.local/bin` on `PATH`. `st doctor` checks the active layout, generated split
+binding, and live tmux binding. If files or bindings are damaged, run `st repair`.
+It downloads and verifies the installer for the **installed release**, reinstalls
+its command and modules, regenerates bindings from your config, and reloads tmux.
+A config with invalid shell syntax is saved as `config.broken.*` before defaults
+are restored. Repair reports live keys overridden by other tmux bindings and
+duplicate `ST_KEY_*` assignments, naming each affected key and the active tmux
+action. Move the Supertree `source-file` line after conflicting bindings or
+choose a different `ST_KEY_*` value, then run repair again. Run `st update`
+separately to move to a newer release. Source installs should restore their
+checkout with Git and reload their tmux config.
+
+## Update
+
+```sh
+st update
+st update --channel canary   # switch to canary releases
+st update --channel stable   # switch back to stable
+```
+
+`st update` checks GitHub for the latest release on your channel and installs it
+immediately when a newer version is available. Switching from canary to an
+older stable release installs it anyway and says it is a downgrade. It verifies the release installer, then uses it to
+refresh the command, modules, and tmux bindings together while keeping your
+chosen harness, window layout, and optional core choice. Core downloads are
+verified before replacement and stay paired with their shell release. A running
+daemon keeps its loaded code; after upgrading the core, run `st next daemon stop`
+then `st next daemon start` to load the new version without closing terminal programs.
+Release assets are checked before the current
+executable is replaced. The update reports its network steps immediately and
+times out if a release request stalls. Run `st --version` to see the installed version.
+
+Older single-file installations migrate on the first command after `st update`.
+The compatibility entrypoint installs the module bundle and then runs that command.
+
+Source installs made with the symlink instructions above are not overwritten;
+update those with `git pull` instead.
+
+For release assets, channels and publishing, see [Releases](releases.md). Native host retention and recovery are covered in [Native runtime](native-runtime.md#recovery).
