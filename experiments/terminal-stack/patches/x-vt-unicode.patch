@@ -253,3 +253,25 @@
 -	s.scroll.Max.Y = bottom
 +	s.scroll.Min.Y = min(max(top, 0), max(s.Height()-1, 0))
 +	s.scroll.Max.Y = min(max(bottom, s.scroll.Min.Y+1), s.Height())
+--- a/utf8.go
++++ b/utf8.go
+@@ -62,2 +62,2 @@
+-			// Wrapping/scrolling already happened at this actual cell. Do not
+-			// do it a second time when the cluster's width changes.
++			// Resume at the actual cell, after any earlier wrap or scroll. Only
++			// a newly overflowing width may move this cluster to the next row.
+@@ -112 +112,6 @@
+-	if e.atPhantom && awm {
++	if awm && (e.atPhantom || x+width > e.scr.Width()) {
++		if !e.atPhantom {
++			// A wide cluster cannot occupy a partial cell at the margin. This
++			// also removes a narrow predecessor when a continuation widens it.
++			e.scr.SetCell(x, y, e.scr.blankCell())
++		}
+@@ -158,2 +163,4 @@
+-	e.atPhantom = awm && x >= e.scr.Width()-1
+-	if !e.atPhantom {
++	e.atPhantom = awm && x+cell.Width >= e.scr.Width()
++	if e.atPhantom {
++		x = e.scr.Width() - 1
++	} else {
