@@ -543,6 +543,8 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		}
 		return c.inspectBuffers(ctx, "")
 	}
+	var rollback []store.DocumentUpdate
+	var rollbackBindings []terminal.Binding
 	finish := func(cause error) (Buffers, error) {
 		var coded *command.Error
 		if cause != nil {
@@ -557,8 +559,24 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		op.Recipe = ""
 		op.Edits = nil
 		op.Placement = terminal.Placement{OperationID: id}
-		if _, err := c.store.PutDocument(ctx, placementOperationKind, id, op, revision); err != nil {
-			return Buffers{}, err
+		if len(rollback) == 0 {
+			if _, err := c.store.PutDocument(ctx, placementOperationKind, id, op, revision); err != nil {
+				return Buffers{}, err
+			}
+		} else {
+			// Keep the failed request's replay guard and remove only its proven
+			// unstarted identity in the same commit. Launch intents, including
+			// definite host refusals, retain their definitions and fingerprints.
+			updates := append(rollback, store.DocumentUpdate{Kind: placementOperationKind, ID: id, Value: op, ExpectedRevision: revision})
+			if _, err := c.store.PutDocuments(ctx, updates); err != nil {
+				return Buffers{}, err
+			}
+			c.bufferChanged(ctx, []string{rollback[0].ID})
+			// If this reply is lost, native.session repeats the authoritative
+			// binding reconciliation from the already committed document set.
+			if _, err := c.hostCall(ctx, epoch, "placement", &terminal.Placement{OperationID: "initial", After: rollbackBindings}); err != nil {
+				return Buffers{}, err
+			}
 		}
 		if cause != nil {
 			return Buffers{}, cause
@@ -566,6 +584,16 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		return c.inspectBuffers(ctx, "")
 	}
 	if op.Epoch != epoch {
+		if op.Phase == "committed" && op.Kind == "pane.split" && op.Launch != nil && len(op.Edits) > 0 {
+			if _, exists, err := c.store.Document(ctx, terminalIntentKind, id); err != nil {
+				return Buffers{}, err
+			} else if !exists {
+				rollback, rollbackBindings, err = c.unstartedSplitRollback(ctx, op)
+				if err != nil {
+					return Buffers{}, err
+				}
+			}
+		}
 		// Host loss cannot preserve PTYs. Retain desired committed metadata and
 		// settle the old operation without dispatching a launch to the new epoch.
 		_, err := finish(&command.Error{Code: "host_lost", Message: "placement host was lost; no program was relaunched"})
@@ -658,12 +686,82 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		if _, err := c.ensureTerminal(ctx, id, *op.Launch, "ensure"); err != nil {
 			var coded *command.Error
 			if errors.As(err, &coded) && (coded.Code == "resource_limit" || coded.Code == "workspace_unavailable" || coded.Code == "invalid_arguments") {
-				return finish(err)
+				_, dispatched, readErr := c.store.Document(ctx, terminalIntentKind, id)
+				if readErr != nil {
+					return Buffers{}, readErr
+				}
+				// Validation without an intent precedes every host dispatch. A
+				// resource_limit reply also proves admission was refused: the host
+				// reconciles an existing request before checking its quota. Other
+				// dispatched/uncertain requests keep their definition and reservation.
+				if !dispatched || coded.Code == "resource_limit" {
+					rollback, rollbackBindings, readErr = c.unstartedSplitRollback(ctx, op)
+					if readErr != nil {
+						return Buffers{}, readErr
+					}
+					return finish(err)
+				}
 			}
 			return Buffers{}, err
 		}
 	}
 	return finish(nil)
+}
+
+// unstartedSplitRollback removes the new leaf rather than restoring an old
+// whole-buffer snapshot. Its committed revision must still match, so cleanup
+// cannot erase a newer arrangement, a loan, or any existing terminal identity.
+func (c *Core) unstartedSplitRollback(ctx context.Context, op placementOperation) ([]store.DocumentUpdate, []terminal.Binding, error) {
+	if op.Kind != "pane.split" || op.Phase != "committed" || op.Launch == nil {
+		return nil, nil, &command.Error{Code: "conflict", Message: "only a committed unstarted split can be removed"}
+	}
+	saved, err := c.loadBuffers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	id, owner := op.Launch.TerminalID, op.Launch.Definition.WorkspaceID
+	updates := []store.DocumentUpdate{}
+	documents := []buffer.Document{}
+	for i := range saved {
+		doc := saved[i].Buffer
+		if doc.WorkspaceID == owner {
+			expected := int64(0)
+			for _, edit := range op.Edits {
+				if edit.Buffer.WorkspaceID == owner {
+					expected = edit.ExpectedRevision + 1
+				}
+			}
+			if expected == 0 || saved[i].Revision != expected || !slices.ContainsFunc(doc.Terminals, func(t buffer.Terminal) bool { return t.ID == id }) {
+				return nil, nil, &command.Error{Code: "conflict", Message: "failed split buffer changed; preserve its pending operation"}
+			}
+			for _, loan := range doc.Loans {
+				if loan.TerminalID == id {
+					return nil, nil, &command.Error{Code: "conflict", Message: "failed split has a loan; preserve its pending operation"}
+				}
+			}
+			for _, tab := range doc.Tabs {
+				for _, node := range tab.Nodes {
+					if node.TerminalID == id {
+						doc, err = buffer.Edit(doc, buffer.Change{Operation: "hide", TabID: tab.ID, PaneID: node.ID})
+						if err != nil {
+							return nil, nil, err
+						}
+					}
+				}
+			}
+			doc.Terminals = slices.DeleteFunc(slices.Clone(doc.Terminals), func(t buffer.Terminal) bool { return t.ID == id })
+			saved[i].Buffer = doc
+			updates = append(updates, store.DocumentUpdate{Kind: nativeBufferKind, ID: owner, Value: doc, ExpectedRevision: saved[i].Revision})
+		}
+		documents = append(documents, doc)
+	}
+	if len(updates) != 1 {
+		return nil, nil, &command.Error{Code: "conflict", Message: "failed split owner is unavailable"}
+	}
+	if err := buffer.ValidateSet(documents); err != nil {
+		return nil, nil, err
+	}
+	return updates, nativeBindings(saved), nil
 }
 
 const terminalRecipeKind = "native-terminal-recipe-v1"

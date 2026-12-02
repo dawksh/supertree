@@ -30,6 +30,13 @@ func (l *receiptLedger) count() (int, error) {
 	err := l.db.QueryRow("SELECT count(*) FROM receipts").Scan(&n)
 	return n, err
 }
+
+func (l *receiptLedger) hasTerminal(id string) (bool, error) {
+	var exists bool
+	err := l.db.QueryRow("SELECT EXISTS(SELECT 1 FROM terminals WHERE id=?)", id).Scan(&exists)
+	return exists, err
+}
+
 func (l *receiptLedger) commits() (uint64, error) {
 	var n uint64
 	err := l.db.QueryRow("SELECT value FROM metadata WHERE key='commits'").Scan(&n)
