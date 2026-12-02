@@ -81,11 +81,15 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	from := flags.String("from", "", "base for a new branch")
 	repository := flags.String("repo", "", "repository for a new worktree")
 	write := flags.Bool("write", false, "write the imported config if none exists")
+	checkRemoval := flags.Bool("check-removal", false, "installation inventory: refuse live or uncertain native namespaces")
 	if err = flags.Parse(args[offset:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("native takes no positional arguments")
+	}
+	if *checkRemoval && action != "installation" {
+		return fmt.Errorf("--check-removal requires native installation")
 	}
 	if *takeover && (*readOnly || (action != "open" && action != "workspace")) {
 		return fmt.Errorf("--takeover requires a writable native open or workspace attachment")
@@ -113,6 +117,8 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	}
 	options.TmuxSocket = ""
 	switch action {
+	case "installation":
+		return nativeInstallation(ctx, legacyState, options.StateDir, *checkRemoval, out)
 	case "config":
 		return nativeConfigCommand(ctx, branch, *config, *write, out)
 	case "guard":

@@ -277,6 +277,17 @@ cmd_update() {
   bash -n "$tmp/install.sh" || die "downloaded installer is not valid bash"
   (
     unset ST_HARNESS ST_WINDOWS ST_CONFIG
+    export ST_STATE ST_WORKTREE_ROOT
+    # A historical installer cannot inventory native hosts. Retain the current
+    # client before invoking it, and refuse a native downgrade it cannot manage.
+    if native_install_has_state "$ST_STATE" ||
+       { [ -f "$self.install" ] && [ "$(sed -n '4p' "$self.install")" = native ]; }; then
+      grep -q 'ST_INSTALL_MODE' "$tmp/install.sh" ||
+        die "target installer predates safe native packaging; use a retained matching client instead"
+    fi
+    if ! grep -q 'ST_INSTALL_MODE' "$tmp/install.sh"; then
+      native_install_retain "$prefix" "$ST_VERSION" || die "could not retain the matching native client"
+    fi
     ST_VERSION=$latest ST_CHANNEL=$channel ST_PREFIX=$prefix ST_CONFDIR=$confdir \
       TMUX_CONF="$(installed_tmux_conf)" ST_YES=1 ST_UPDATE=1 \
       bash "$tmp/install.sh"
@@ -433,6 +444,11 @@ cmd_uninstall() {
   # uninstalls remove only the link; their binary remains in the checkout.
   local next_binary=$st_lib_dir/st-next
   [ "$ST_VERSION" != dev ] || next_binary=$st_bin_dir/st-next
+  native_install_check "$next_binary" "$ST_STATE" --check-removal ||
+    die "cannot uninstall while native hosts are running or uncertain; inspect st native installation"
+  if [ "$ST_VERSION" != dev ]; then
+    native_install_retain "$(dirname "$self")" "$ST_VERSION" || die "could not retain the matching native client"
+  fi
   if [ -x "$next_binary" ] && [ -d "$ST_STATE/next" ]; then
     ( export ST_STATE ST_WORKTREE_ROOT; "$next_binary" daemon stop ) ||
       die "could not stop the workspace core; stop it before uninstalling"
@@ -488,7 +504,12 @@ EOF
     tmux set-option -gu @st_need_text 2>/dev/null || true
     [ ! -f "$tmux_conf" ] || tmux source-file "$tmux_conf" 2>/dev/null || true
   fi
-  rm -rf -- "$ST_STATE"
+  if { [ "$ST_VERSION" != dev ] && [ -x "$next_binary" ]; } || native_install_has_state "$ST_STATE"; then
+    printf 'st: preserved native state/registry at %s and matching clients in %s/st-native-clients\n' \
+      "$ST_STATE" "$(dirname "$self")" >&2
+  else
+    rm -rf -- "$ST_STATE"
+  fi
   if [ "$ST_VERSION" != dev ]; then
     for module_dir in "$(dirname "$self")"/st-lib-*; do
       [ -d "$module_dir" ] && [ ! -L "$module_dir" ] &&
