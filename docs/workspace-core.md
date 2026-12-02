@@ -271,8 +271,11 @@ in a single existing managed window after checking both the saved revision and a
 caller-supplied live tmux layout token. It refuses unrelated panes, unsupported
 pane order, zoomed windows, cross-window layouts and layouts that do not fit;
 it never starts, stops or adopts terminals. Failures after application may require
-inspecting tmux before retrying. See [layout status](../WORKSPACE_LAYOUT_STATUS.md)
-for arguments, concurrency limits and unsupported cases.
+inspecting tmux before retrying. `layout.live` takes `workspace_id` and an anchor
+`process_id`, and returns the saved `revision` and live `expected_layout` token.
+Pass `workspace_id`, `expected_revision` and that `expected_layout` to
+`layout.restore`. A stale revision or live token refuses the operation. Use
+`st next commands --json` to inspect the current command schemas.
 
 ## Go workspace TUI
 
@@ -299,7 +302,7 @@ Ctrl-E acknowledges it; inspect tmux before retrying. Stale revisions, live
 tokens, and other errors are shown; review the state before retrying. Both
 operations are limited to one existing window and do not adopt or stop terminals.
 The daemon must provide `layout.capture`, `layout.live`, and `layout.restore`.
-See [layout status](../WORKSPACE_LAYOUT_STATUS.md) for safety limits.
+The [capture and restore limits](#capturing-a-live-window-layout) also apply here.
 
 The TUI subscribes to changes, reconnects with a fresh snapshot when required,
 and never repeats a mutation on reconnect. Background process actions preserve
