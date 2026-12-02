@@ -63,6 +63,67 @@ func recoveryTmuxWrapper(t *testing.T, script string) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+func TestStartRetryKeepsReceiptAfterDaemonDefaultsChange(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		name := "current receipt"
+		if legacy {
+			name = "legacy receipt"
+		}
+		t.Run(name, func(t *testing.T) {
+			w, client := recoveryWorkspace(t)
+			m, s := recoveryManager(t, w, client)
+			m.Defaults = map[string]string{"PATH": "/usr/bin:/bin", "ST_CONFIG": "old-config"}
+			ctx := command.WithOrigin(context.Background(), command.Origin{Actor: "human:test", RequestID: "start-once"})
+			args := process.StartArgs{WorkspaceID: w.ID, Name: "once", Command: []string{"/bin/sleep", "120"}, Environment: map[string]string{"FIXTURE_TOKEN": "private-fixture-value"}}
+			first, err := m.Start(ctx, args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if legacy {
+				docs, err := s.Documents(ctx, "process")
+				if err != nil || len(docs) != 1 {
+					t.Fatalf("read receipt: %v (%d documents)", err, len(docs))
+				}
+				var original map[string]json.RawMessage
+				if err := json.Unmarshal(docs[0].Data, &original); err != nil {
+					t.Fatal(err)
+				}
+				delete(original, "argument_hash")
+				if _, err := s.PutDocument(ctx, "process", first.ID, original, docs[0].Revision); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// Reopen the manager against its durable receipt, as a new daemon does.
+			m = process.New(s, client, func(string) (workspace.Workspace, error) { return w, nil })
+			m.Defaults = map[string]string{"PATH": "/new/bin:/usr/bin:/bin", "CODEX_HOME": "new-home"}
+			retry, err := m.Start(ctx, args)
+			if err != nil || retry.ID != first.ID || retry.PaneID != first.PaneID {
+				t.Fatalf("unchanged request lost original launch: %v, %s %s", err, retry.ID, retry.PaneID)
+			}
+			changed := args
+			changed.Command = []string{"/bin/sleep", "121"}
+			if _, err := m.Start(ctx, changed); err == nil {
+				t.Fatal("changed command reused the same request")
+			}
+			changed = args
+			changed.Environment = map[string]string{"FIXTURE_TOKEN": "different-private-value"}
+			if _, err := m.Start(ctx, changed); err == nil || strings.Contains(err.Error(), "private") {
+				t.Fatalf("changed environment was accepted or exposed: %v", err)
+			}
+			if !legacy {
+				changed.Environment = nil
+				if _, err := m.Start(ctx, changed); err == nil {
+					t.Fatal("removed caller environment reused the same request")
+				}
+			}
+			panes, err := client.Panes(ctx)
+			if err != nil || len(panes) != 1 || panes[0].ID != first.PaneID {
+				t.Fatalf("retry changed terminal inventory: %v, %#v", err, panes)
+			}
+		})
+	}
+}
+
 func TestRestartDoesNotLaunchOnUncertainInspection(t *testing.T) {
 	for _, failure := range []string{"query failure", "malformed listing"} {
 		t.Run(failure, func(t *testing.T) {

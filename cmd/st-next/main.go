@@ -41,9 +41,21 @@ func registry(options workspace.Options) (*command.Registry, error) {
 }
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	args := os.Args[1:]
+	shutdownSignals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if len(args) > 0 && (args[0] == "harness" || args[0] == "mcp") {
+		// The foreground harness receives terminal SIGINT itself. Keep its
+		// wrapper and stdio tools alive while it handles interruption; raw-mode
+		// Ctrl+C remains ordinary harness input. Notify, rather than Ignore, so
+		// executed programs retain their own normal signal disposition.
+		interrupts := make(chan os.Signal, 1)
+		signal.Notify(interrupts, os.Interrupt)
+		defer signal.Stop(interrupts)
+		shutdownSignals = []os.Signal{syscall.SIGTERM}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals...)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(ctx, args, os.Stdout, os.Stderr))
 }
 
 const usage = `st next — experimental workspace core

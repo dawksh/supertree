@@ -188,8 +188,9 @@ and re-reads the running programs before stopping anything. If the worktree stil
 session, it refuses and asks you to close it with `st down` first, rather than
 closing tmux programs it did not list. It stops the native programs, waits for
 them to exit, runs `st rm --native`, then forgets the buffer and frees the
-host's slots for its terminals; historical launch receipts remain replay guards. Ordinary `st rm` refuses while native programs
-still run in that worktree, and also refuses when it cannot check a native host
+host's slots for its terminals; historical launch receipts remain replay guards.
+`st rm` and `st remove all` refuse while native programs still run in that
+worktree, and also refuse when they cannot check a native host
 that exists but does not answer. It checks the default native state and any
 root that `st native` was run with. For a worktree that no longer exists, the
 same action offers to forget its saved layout. Creation and removal stop waiting for setup output
@@ -342,6 +343,12 @@ before applying bindings, prefix, theme and sidebar together. Errors name the
 file and the field or line, and the last good config stays active, so help and
 detach stay reachable. Recipe changes affect only future starts and restarts;
 running programs, their PIDs and conversations are untouched.
+New execution also verifies the checkout's Git registration and administrative
+backlink; recreating a deleted checkout's directory does not reauthorize it.
+If a fresh split is definitively refused before admission, its new pane and
+identity are removed together while its failed request outcome remains saved.
+Use a fresh explicit split to try again. Uncertain launches retain their recovery
+information and are never assumed safe to repeat from missing inventory alone.
 
 The sidebar groups saved buffers by repository in a stable order. Its arrows
 change the highlighted row; Enter switches, and Escape returns to the same
@@ -435,6 +442,9 @@ It never stores terminal keystrokes, pasted prompts, clipboard contents, writer
 tokens, argv/environment captures or approval responses. Starting a new program
 records its recipe name. Stop recording waits for the current action's reply.
 Unsupported operations stop recording instead of inventing a replay step.
+Ctrl-C and Ctrl-G cancel workflow confirmations, including from their details.
+Escape first closes details; another Escape or the Cancel row cancels the
+confirmation. Ctrl-C in a live program remains child input.
 
 Set `keyboard.profile = "emacs"` to opt into F3 (start) and F4 (end recording,
 then replay on subsequent presses). Function keys remain child input by default.
@@ -488,6 +498,12 @@ action = "program.start"
 [macros.feature.steps.args]
 program = "tests"
 ```
+
+`workspace.open` optionally accepts an ordered `tabs = ["editor", "shell"]`
+selection of configured program names. Omission keeps the configured starting tabs.
+Recorded worktree creation saves the selection made in the wizard; replay does
+not add programs that were deselected. Empty, duplicate or unknown selections
+are rejected before effects.
 
 Parameters have string, branch, repository, base, program or integer types, with
 optional defaults. Selectors occupy a complete argument value and reference a

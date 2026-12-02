@@ -489,9 +489,13 @@ func (w *worker) handle(req workerRequest) workerResponse {
 		if _, err := w.provider.call(ctx, "turn/interrupt", map[string]any{"threadId": a.ThreadID, "turnId": a.TurnID}); err != nil {
 			return fail(err)
 		}
-		w.change(true, func(a *workspace.Agent) {
-			a.State = "interrupted"
-			appendMessage(a, process.ID("message"), "system", "Turn interrupted", req.Actor)
+		w.change(true, func(current *workspace.Agent) {
+			// Completion can arrive before the interrupt acknowledgment, allowing
+			// another turn to start. The acknowledgment belongs only to this turn.
+			if current.ThreadID == a.ThreadID && current.TurnID == a.TurnID && (current.State == "running" || current.State == "waiting") {
+				current.State = "interrupted"
+				appendMessage(current, process.ID("message"), "system", "Turn interrupted", req.Actor)
+			}
 		})
 		return workerResponse{Agent: w.snapshot()}
 	case "answer":
