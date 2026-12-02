@@ -28,6 +28,7 @@ import (
 // cleanup. It is not a replacement editor or fake agent transcript.
 type nativePTY struct {
 	outputBytes                     atomic.Uint64 // observed ANSI bytes, not logical frames.
+	lastOutputRead                  time.Time     // protected by mu; before observer parsing.
 	clipboard                       string        // observed inside the fixture emulator only.
 	focusReporting                  bool
 	mu, writeMu                     sync.Mutex
@@ -122,9 +123,11 @@ func startNativeClientPTY(t *testing.T, binary string, args []string, columns, r
 		for {
 			n, err := master.Read(buf)
 			if n > 0 {
+				received := time.Now()
 				p.outputBytes.Add(uint64(n))
 				p.mu.Lock()
 				_, _ = p.vt.Write(buf[:n])
+				p.lastOutputRead = received
 				p.mu.Unlock()
 			}
 			if err != nil {

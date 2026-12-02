@@ -647,7 +647,7 @@ for new work. An ordinary explicit host start can also replace its stale socket.
 |---|---|
 | Client dies / outer terminal closes | Socket leases expire or close; reopen the same programs. Explicit takeover can revoke a still-connected writer. |
 | Control dies during launch or a layout/loan phase | Durable intent and host receipts reconcile on retry/reconnect; committed metadata completes its transfer; uncommitted transfers abort. Existing PTY streams keep working. |
-| Input reply is lost | Delivery is uncertain. The client closes that input stream; reconnect explicitly and inspect. It never replays unacknowledged input. |
+| Input reply is lost | Delivery is uncertain. The client closes that input stream; reconnect explicitly and inspect. It never replays unacknowledged input. Returning while an earlier stream is still draining can briefly report `writer_busy`. |
 | Slow viewer | Bounded snapshots coalesce; a blocked writer connection times out independently. Other programs continue reading output. |
 | Host crashes / machine reboots | Old active receipts become `lost`, historical PIDs are cleared, and no launch is replayed. PTYs and unsaved editor contents are not recovered. Restart/resume requires an explicit action. |
 | Owning worktree moves or disappears | Existing programs are preserved; new managed execution/restart requires an available owning worktree and a valid directory inside it. Reconcile old receipts without launching. |
@@ -662,6 +662,33 @@ that does not prevent its existing attachment features from working. A restart
 is never forced to obtain a capability. Keep a matching client binary available
 before replacing an experimental installation; automatic installer retention,
 rollback and uninstall handling remain part of the native packaging milestone.
+
+New hosts also advertise `compact-hello-v1`, `attach-size-v1`, `screen-runs-v1`
+and `stream-hello-v1`.
+Clients learn those features through the original full-inventory hello. Compact
+handshakes then avoid transferring every terminal's status for each attachment;
+ordinary hello and inventory still return the complete inventory. A writer can
+request its first snapshot at the pane's size, after host admission and ownership
+checks. Sparse screen chunks encode repeated cells as bounded runs, preserving
+the complete current screen, colors and Unicode; dense chunks retain individual
+cells. Older clients receive the original fields, and older loaded hosts use
+the original attach/resize sequence. No feature requires restarting live programs.
+An already-observed host epoch can negotiate a view or attachment in its first
+request when `stream-hello-v1` is advertised; namespace, epoch and writer/binding
+checks still run before granting it. Launch, stop, input and placement retain
+their original handshake. A refused stream renegotiates before input; a lost
+welcome never causes input replay. Explicit takeover also retains full negotiation.
+
+Navigation paints the first current screen as soon as it arrives. It keeps the
+previous frame for up to 50 ms before showing a connecting placeholder, avoiding
+an extra empty-pane repaint while a fast connection finishes. Output still
+coalesces at 60 Hz. Distinct worktree terminals can gain focus while the old
+terminals' ordered input queues drain. A shared terminal replacement waits for
+the old readers to finish; all retirement workers are joined at shutdown.
+Recent-picker order writes run off the input loop with one pending update;
+graceful detach flushes the latest order. A hard client kill can lose an unflushed
+convenience-order update. The compositor clears or paints each cell once and
+preserves wide-cell continuations, program colors and control filtering.
 
 Default host capacity is 24 retained terminal identities, 4,096 launch/restart
 receipts, 1,536 MiB of emulator reservations and a 128 MiB receipt database.
@@ -710,6 +737,12 @@ ST_NATIVE_PERF_IDLE_SECONDS=10 ST_NATIVE_PERF_SAMPLES=80 \
 # Scale and exercise the same host for five minutes (model-free):
 ST_NATIVE_PERF_TREES=20 ST_NATIVE_PERF_IDLE_SECONDS=10 ST_NATIVE_PERF_SOAK_SECONDS=300 \
   bash scripts/benchmark-native.sh .dev/native-performance/scale-soak
+# Check every latency and idle budget for the named 20-tree reference workload:
+ST_NATIVE_PERF_TREES=20 ST_NATIVE_PERF_IDLE_SECONDS=120 ST_NATIVE_PERF_SAMPLES=80 \
+  bash scripts/benchmark-native.sh .dev/native-performance/targets
+python3 scripts/check-native-performance.py \
+  .dev/native-performance/targets/workload.json \
+  .dev/native-performance/targets/composition.txt
 ```
 
 It builds without the race detector, runs through the isolated test runner, and
@@ -726,12 +759,27 @@ successful measurement. Reports omit terminal contents, argv and environment.
 
 Keep terminal size, binary, machine and sample count comparable between runs.
 `ST_NATIVE_PERF_TREES` accepts 1–20 (default 6), `ST_NATIVE_PERF_SAMPLES` accepts
-10–200 (default 40), and idle sampling accepts 2–30 seconds (default 3). These
-measure warm local Unix-socket paths at 120×36; the endpoint is ANSI parsed by
-an outer PTY fixture, including observer overhead, rather than physical terminal
-pixels or SSH/network latency. CPU uses BSD `ps` hundredths or Linux process
+10–200 (default 40), and idle sampling accepts 2–300 seconds (default 3). These
+measure warm local Unix-socket paths at 120×36. Version-2 reports retain parsed
+outer-PTY frame timings and add paired PTY-output arrival times. A marker-confirmed
+read happens after the client has composed its cells and generated ANSI, so it
+provides a conservative composition bound including local delivery and reader
+scheduling. It excludes parsing that read and later polling; no estimated
+observer time is subtracted. Neither endpoint measures physical terminal pixels
+or SSH/network latency. CPU uses BSD `ps` hundredths or Linux process
 ticks; very small deltas can be below that resolution. RSS samples exclude
 fixture children and are neither a hard memory cap nor a peak measurement.
+Worktree switching reports first visits, cached returns, and their combined
+series separately. The 16.7 ms gate applies to the output-arrival bound for cached
+returns, tab switches and sidebar toggles; observed echo/reconnect keep their
+50/250 ms gates. Output and observed samples must pair with output arriving first.
+Version-1 reports lack this endpoint and cannot satisfy the version-2 gate;
+compare earlier parsed results only with the retained parsed series. Use 80 samples at
+20 worktrees to retain at least 40 returns after the first visits. First visits
+can resize a never-viewed PTY and remain visible in the report. The gate checks
+raw samples, routing/composition microbenchmarks, aggregate idle CPU and idle
+writes/receipt commits; it does not certify physical display, network, RSS or
+indefinite stability. A report is complete only after fixture cleanup succeeds.
 Incremental host RSS per retained terminal includes shared-host allocation;
 it does not isolate emulator memory. `ST_NATIVE_PERF_SOAK_SECONDS` accepts 0–1,800
 (default 0); a positive soak requires at least three worktrees. With 20 worktrees,
@@ -748,6 +796,13 @@ parsed into the authoritative screen. No typing path invokes Git or SQLite.
 Native background Git discovery backs off from one to ten seconds while unchanged;
 explicit workspace requests refresh immediately. The UI polls inventory every
 five seconds and observes view disconnection immediately.
+Direct `native workspace` reconnect uses that cached worktree metadata from
+`native.session`, so it can initially show the previously observed path, branch
+or availability until discovery and the next inventory poll. `native open` and
+explicit workspace inspection still refresh discovery. New execution and restart
+always revalidate the owning Git worktree; cached sidebar metadata cannot
+authorize a launch. Unchanged discovery skips identity updates and physical
+workspace-row rewrites, and each refresh resolves a shared repository once.
 
 Initial Stage 12A sample, December 1, 2026: Go 1.24.6, 40 samples per latency path,
 eight reconnects, ten-second idle interval, six trees/19 terminals. The local
@@ -755,7 +810,7 @@ reference is an Apple M3 Pro (11 logical CPUs, Darwin 27 arm64); the Linux
 reference is `u1` (two vCPUs, Xeon E5-2660 v2, Linux 6.8 amd64). Neither machine
 has CPU isolation; this is a reproducible workload, not an OS speed comparison.
 The separate in-process benchmarks use two cached buffers and two pane snapshots;
-they exclude socket attachment and terminal display.
+they exclude input decoding/event-queue delay, socket attachment and terminal display.
 
 | Measurement | M3 Pro | Linux VM |
 |---|---:|---:|
@@ -790,7 +845,7 @@ on the VM; reconnect p95 was 49.0 / 232.1 ms. CPU and scheduling vary on these
 shared machines: follow-up client/control/host idle CPU was 0.3/2.4/0.9% and
 0.4/2.2/1.2%, with zero idle terminal writes on both. The proposed one-frame
 visible-switch, aggregate idle CPU below 1%, and noisy-input latency below 50 ms
-on Linux are not yet met. These samples do not establish physical-display
+on Linux were not yet met in those samples. These samples do not establish physical-display
 latency or long-running stability.
 
 Stage 12 scale/soak sample, December 2, 2026, on the same reference machines:
@@ -824,9 +879,38 @@ separate behavioral tests. Alternate screens retain only their live grid;
 resource counters account for both grids, and out-of-range scroll margins are
 clamped to the live grid before scroll operations.
 These runs establish the measured five-minute interval only. Visible switching,
-aggregate idle CPU, Linux echo and Linux reconnect still miss proposed budgets;
-further tuning and hours-long real daily-use evidence remain necessary before a
+aggregate idle CPU, Linux echo and Linux reconnect missed proposed budgets at
+that point. Hours-long real daily-use evidence remains necessary before a
 stable performance claim.
+
+Latency/CPU acceptance follow-up, December 2, 2026: version-2 release-mode
+working-tree builds on the same M3 Pro and two-vCPU Linux reference machines,
+20 worktrees/61 programs, 200 samples per interactive path, 181 cached worktree
+returns, 19 first visits, eight reconnects and a 120-second idle sample. The
+strict budget checker passes on both machines. Separate microbenchmarks use
+500 iterations. Neither machine has CPU isolation.
+
+| Measurement | Budget | M3 Pro | Linux VM |
+|---|---|---:|---:|
+| In-process routing p95 | < 5 ms | 0.00275 ms | 0.01659 ms |
+| Compose/diff/write-to-discard p95 | < 16.7 ms | 0.328 ms | 2.630 ms |
+| Tab switch bound / parsed p95 | < 16.7 ms bound | 1.12 / 1.35 ms | 11.46 / 12.73 ms |
+| Cached worktree return bound / parsed p95 | < 16.7 ms bound | 1.05 / 1.33 ms | 13.20 / 13.69 ms |
+| Sidebar toggle bound / parsed p95 | < 16.7 ms bound | 1.20 / 1.23 ms | 10.00 / 10.38 ms |
+| First worktree visit bound / parsed p95 | recorded | 1.92 / 2.32 ms | 17.27 / 17.75 ms |
+| Quiet / noisy echo, parsed p95 | < 50 ms each | 18.75 / 18.86 ms | 34.52 / 37.46 ms |
+| Three-screen reconnect, parsed p95 | < 250 ms | 21.41 ms | 105.42 ms |
+| Aggregate idle CPU, one-core percent | < 1% | 0.475% | 0.842% |
+| Idle terminal bytes / idle receipt commits / input-output-navigation receipt commits | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+
+“Bound” is the marker-confirmed PTY-output arrival upper bound on composition;
+“parsed” retains the full VT parsing/polling endpoint. In this run even the
+parsed cached switches fit 16.7 ms. Do not compare an older parsed number with
+a new output-arrival bound. CPU includes the client, control daemon and host,
+excludes fixture processes, and remains subject to clock-tick resolution.
+The workload preserves original program identities and checks receipt writes;
+its finite measurements do not establish physical-display, SSH or indefinite
+stability guarantees. The native path remains opt-in.
 
 Try this checkout through the usual worktree, agent, Neovim, and shell workflow.
 The Go controls are an optional addition to that workspace.

@@ -88,7 +88,8 @@ func TestNativeRecordedWorkflowCreatesTwoTreesAndPreservesPrograms(t *testing.T)
 			if pred() {
 				return
 			}
-			if code, done := outer.clientCode(); done {
+			// Completion can race the first predicate check, especially detach.
+			if code, done := outer.clientCode(); done && !pred() {
 				t.Fatalf("%s: client exited %d: %s", label, code, outer.text())
 			}
 			time.Sleep(25 * time.Millisecond)
