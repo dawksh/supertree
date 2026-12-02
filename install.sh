@@ -13,9 +13,11 @@
 #   ST_HARNESS=codex     choose claude, codex, or openrouter without a prompt
 #   ST_WINDOWS='agent shell'  choose and order tmux windows
 #   ST_WITH_NEXT=1      include the experimental Go core (0 to omit; default preserves existing choice)
+#   ST_INSTALL_MODE=native  install the opt-in native beta without tmux/fzf or dotfile changes
 # tmux keys are read from ST_KEY_* in the config (see README "Keys")
 set -euo pipefail
 
+INSTALL_CALLER_PATH=$PATH
 PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
 
 REPO=dawksh/supertree
@@ -25,6 +27,24 @@ PREFIX=${ST_PREFIX:-$HOME/.local/bin}
 CONFDIR=${ST_CONFDIR:-$HOME/.config/supertree}
 TMUX_CONF=${TMUX_CONF:-$HOME/.tmux.conf}
 CONFIG="$CONFDIR/config"
+previous_version=''
+[ ! -f "$PREFIX/st" ] ||
+  previous_version=$(sed -n "s/^ST_VERSION='\([A-Za-z0-9._-]*\)'$/\1/p" "$PREFIX/st" | head -1)
+INSTALL_MODE=${ST_INSTALL_MODE:-auto}
+if [ "$INSTALL_MODE" = auto ]; then
+  INSTALL_MODE=legacy
+  if { { [ -f "$PREFIX/st.install" ] && [ "$(sed -n '4p' "$PREFIX/st.install")" = native ]; } ||
+       { [ -n "$previous_version" ] && [ -f "$PREFIX/st-lib-$previous_version/.native-install" ]; }; } &&
+     [ "${ST_WITH_NEXT:-auto}" != 0 ]; then INSTALL_MODE=native; fi
+fi
+case $INSTALL_MODE in
+  legacy) ;;
+  native)
+    [ "${ST_WITH_NEXT:-1}" != 0 ] || { printf 'st: native installation requires ST_WITH_NEXT=1\n' >&2; exit 1; }
+    ST_WITH_NEXT=1
+    ST_NO_TMUX_CONF=1;;
+  *) printf 'st: ST_INSTALL_MODE must be legacy, native, or auto\n' >&2; exit 1;;
+esac
 CHANNEL=${ST_CHANNEL:-}
 [ -n "$CHANNEL" ] || [ ! -f "$CONFDIR/channel" ] || CHANNEL=$(sed -n '1p' "$CONFDIR/channel")
 CHANNEL=${CHANNEL:-stable}
@@ -431,6 +451,7 @@ next_asset() {
 # ------------------------------------------------------------ dependencies
 
 DEPS="tmux git fzf"
+[ "$INSTALL_MODE" != native ] || DEPS=git
 
 dep_why() {
   case $1 in
@@ -476,6 +497,7 @@ version_at_least() { # actual required
 
 check_minimum_versions() {
   local tool minimum actual
+  [ "$INSTALL_MODE" != native ] || return 0
   for tool in tmux fzf; do
     command -v "$tool" >/dev/null 2>&1 || continue
     minimum=$(minimum_tool_version "$tool")
@@ -551,14 +573,22 @@ trap cleanup_install EXIT
 LOG="$tmpdir/install.log"
 
 title
-step "01" "Workspace" "Choose what every new tree opens."
-select_harness
-select_windows
-row "harness" "${GRN}✔${R}" "$(harness_label "$HARNESS")"
-row "windows" "${GRN}✔${R}" "${WINDOWS// / · }"
+if [ "$INSTALL_MODE" = native ]; then
+  step "01" "Native beta" "Use your terminal with optional agent, editor and shell recipes."
+  HARNESS=codex WINDOWS='agent vim shell'
+  CONFIG_HARNESS_NEEDS_WRITE=0 CONFIG_WINDOWS_NEEDS_WRITE=0
+else
+  step "01" "Workspace" "Choose what every new tree opens."
+  select_harness
+  select_windows
+  row "harness" "${GRN}✔${R}" "$(harness_label "$HARNESS")"
+  row "windows" "${GRN}✔${R}" "${WINDOWS// / · }"
+fi
 harness_cmd=$(harness_bin "$HARNESS")
-windows_include vim && DEPS="$DEPS nvim"
-windows_include agent && [ -n "$harness_cmd" ] && DEPS="$DEPS $harness_cmd"
+if [ "$INSTALL_MODE" != native ]; then
+  windows_include vim && DEPS="$DEPS nvim"
+  windows_include agent && [ -n "$harness_cmd" ] && DEPS="$DEPS $harness_cmd"
+fi
 
 if [ "${ST_UPDATE:-0}" != 1 ]; then
 step "02" "Dependencies" "Checking the tools this workspace needs."
@@ -619,9 +649,6 @@ else
   step "03" "Install" "Putting supertree in the right places."
 fi
 
-previous_version=''
-[ ! -f "$PREFIX/st" ] ||
-  previous_version=$(sed -n "s/^ST_VERSION='\([A-Za-z0-9._-]*\)'$/\1/p" "$PREFIX/st" | head -1)
 WITH_NEXT=${ST_WITH_NEXT:-auto}
 HAD_NEXT=0
 if { [ -f "$PREFIX/st.install" ] && [ "$(sed -n '3p' "$PREFIX/st.install")" = 1 ]; } ||
@@ -674,6 +701,30 @@ bash -n "$tmpdir/package/st" || die "downloaded st has invalid shell syntax"
 sed "s|^ST_VERSION='dev'$|ST_VERSION='$VERSION'|" "$tmpdir/package/st" > "$tmpdir/stamped"
 grep -qx "ST_VERSION='$VERSION'" "$tmpdir/stamped" || die "downloaded st has invalid version metadata"
 
+# The helper comes from the verified archive, so repair works with damaged modules.
+install_state=${ST_STATE:-$HOME/.local/state/supertree}
+if [ -f "$tmpdir/package/st-lib/85-native-install.sh" ]; then
+  . "$tmpdir/package/st-lib/85-native-install.sh"
+else
+  # Historical shell archives predate native lifecycle handling. Never use them
+  # to replace an installation which could own native programs or replay state.
+  [ "$HAD_NEXT" = 0 ] && [ ! -e "$install_state-native" ] &&
+    [ ! -e "$install_state/native-roots" ] && [ -z "${ST_NATIVE_STATE:-}" ] ||
+    die "this release predates safe native packaging; use a retained matching client instead"
+  native_install_check() { return 0; }
+  native_install_retain() { return 0; }
+fi
+inventory_binary="$PREFIX/st-lib-$previous_version/st-next"
+[ "$WITH_NEXT" != 1 ] || inventory_binary="$tmpdir/$NEXT_ASSET"
+if [ "$WITH_NEXT" = 0 ]; then
+  native_install_check "$inventory_binary" "$install_state" --check-removal ||
+    die "cannot omit the native core while native hosts are running or uncertain"
+else
+  native_install_check "$inventory_binary" "$install_state" ||
+    warn "native inventory unavailable; retaining the previous client and all native state"
+fi
+native_install_retain "$PREFIX" "$previous_version" || die "could not retain the matching native client; nothing was replaced"
+
 if [ "$WITH_NEXT" = 0 ] && [ "$HAD_NEXT" = 1 ] && [ -x "$PREFIX/st-lib-$previous_version/st-next" ]; then
   activity "stopping workspace core" "$PREFIX/st" next daemon stop ||
     die "could not stop the workspace core before removing it; stop it before opting out"
@@ -694,6 +745,7 @@ if [ -f "$tmpdir/package/st-lib/program-theme.lua" ]; then cp "$tmpdir/package/s
 if [ "$WITH_NEXT" = 1 ]; then
   install -m 0755 "$tmpdir/$NEXT_ASSET" "$staged_modules/st-next"
   : > "$staged_modules/.with-next"
+  [ "$INSTALL_MODE" != native ] || : > "$staged_modules/.native-install"
 fi
 previous_modules=''
 if [ -e "$PREFIX/st-lib-$VERSION" ]; then
@@ -716,14 +768,16 @@ if [ -n "$previous_version" ] && [ "$previous_version" != "$VERSION" ] &&
   rm -rf -- "$PREFIX/st-lib-$previous_version"
 fi
 # Keep custom install paths for st uninstall.
-printf '%s\n%s\n%s\n' "$CONFDIR" "$TMUX_CONF" "$WITH_NEXT" > "$PREFIX/st.install"
+printf '%s\n%s\n%s\n%s\n' "$CONFDIR" "$TMUX_CONF" "$WITH_NEXT" "$INSTALL_MODE" > "$PREFIX/st.install"
 printf '%s\n' "$CHANNEL" > "$CONFDIR/channel"
 row "command" "${GRN}✔${R}" "$PREFIX/st"
 if [ "$WITH_NEXT" = 1 ]; then
   row "core" "${GRN}✔${R}" "$PREFIX/st-lib-$VERSION/st-next"
 fi
 
-if [ "${ST_REPAIR:-0}" = 1 ] && [ "$CONFIG_BROKEN" = 0 ]; then
+if [ "$INSTALL_MODE" = native ]; then
+  row "native" "${GRN}✔${R}" "opt-in beta; tmux bindings and dotfiles untouched"
+elif [ "${ST_REPAIR:-0}" = 1 ] && [ "$CONFIG_BROKEN" = 0 ]; then
   if ! render_bindings 2>"$tmpdir/render-error"; then
     cat "$tmpdir/render-error" >&2
     grep -q 'invalid key binding in' "$tmpdir/render-error" ||
@@ -736,11 +790,13 @@ if [ "${ST_REPAIR:-0}" = 1 ] && [ "$CONFIG_BROKEN" = 0 ]; then
 else
   render_bindings
 fi
-row "bindings" "${GRN}✔${R}" "$CONFDIR/supertree.conf"
+[ "$INSTALL_MODE" = native ] || row "bindings" "${GRN}✔${R}" "$CONFDIR/supertree.conf"
 
-write_config
-row "harness" "${GRN}✔${R}" "$(harness_label "$HARNESS") · $CONFIG"
-row "windows" "${GRN}✔${R}" "${WINDOWS// / · }"
+if [ "$INSTALL_MODE" != native ]; then
+  write_config
+  row "harness" "${GRN}✔${R}" "$(harness_label "$HARNESS") · $CONFIG"
+  row "windows" "${GRN}✔${R}" "${WINDOWS// / · }"
+fi
 
 if [ "${ST_NO_TMUX_CONF:-0}" != 1 ]; then
   source_line=$(tmux_source_line "$CONFDIR/supertree.conf")
@@ -767,10 +823,10 @@ if [ "${ST_NO_TMUX_CONF:-0}" != 1 ]; then
   fi
 fi
 
-case ":$PATH:" in
+case ":$INSTALL_CALLER_PATH:" in
   *":$PREFIX:"*) ;;
   *) printf '\n'; warn "$PREFIX is not on your PATH"
-     printf '         %sexport PATH="%s:$PATH"%s\n' "$D" "$PREFIX" "$R";;
+     printf '         %sexport PATH=%q:"$PATH"%s\n' "$D" "$PREFIX" "$R";;
 esac
 
 rule
@@ -779,8 +835,14 @@ if [ "${ST_UPDATE:-0}" = 1 ]; then
 else
   step "04" "Ready" "supertree $VERSION is installed."
 fi
-printf '      %sst doctor%s          verify the install\n' "$B" "$R"
-printf '      %sst new <branch>%s    start from any git repo\n' "$B" "$R"
+if [ "$INSTALL_MODE" = native ]; then
+  printf '      %sst native%s          open from a Git checkout (explicit opt-in)\n' "$B" "$R"
+  printf '      %sst native installation%s  inventory native hosts before maintenance\n' "$B" "$R"
+  printf '      Install your preferred editor/agent separately; missing recipes can be added later.\n'
+else
+  printf '      %sst doctor%s          verify the install\n' "$B" "$R"
+  printf '      %sst new <branch>%s    start from any git repo\n' "$B" "$R"
+fi
 if [ "$WITH_NEXT" = 1 ]; then
   printf '      %sst next --version%s  inspect the optional workspace core\n' "$B" "$R"
   printf '      Restart a running core after updating: st next daemon stop; st next daemon start\n'
@@ -788,6 +850,10 @@ fi
 if [ "$HARNESS" = openrouter ]; then
   printf '      %sopencode%s           run /connect and select OpenRouter once\n' "$B" "$R"
 fi
-printf '\n      %sM-w%s picker   %sM-e%s toggle   %sM-q%s / %sM-Q%s leave tmux\n\n' "$B" "$R" "$B" "$R" "$B" "$R" "$B" "$R"
+if [ "$INSTALL_MODE" = native ]; then
+  printf '\n      Option-w picker   Option-/ keys   Option-q detach (programs keep running)\n\n'
+else
+  printf '\n      %sM-w%s picker   %sM-e%s toggle   %sM-q%s / %sM-Q%s leave tmux\n\n' "$B" "$R" "$B" "$R" "$B" "$R" "$B" "$R"
+fi
 rule
 printf '\n'

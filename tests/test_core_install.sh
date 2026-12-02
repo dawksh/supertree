@@ -29,7 +29,8 @@ printf '%s\n' "$url" >> "$ST_TEST_DOWNLOADS"
 case $url in
   */releases/latest) printf '%s/releases/tag/%s' "$ST_RELEASE_ROOT" "$ST_TEST_LATEST";;
   */SHA256SUMS) cp "${ST_TEST_SUMS:-$ST_TEST_ASSETS/SHA256SUMS}" "$output";;
-  *) cp "$ST_TEST_ASSETS/${url##*/}" "$output";;
+  *) cp "$ST_TEST_ASSETS/${url##*/}" "$output"
+     [ "${ST_TEST_INTERRUPT:-}" != "${url##*/}" ] || exit 23;;
 esac
 CURL
 chmod +x "$HOME/.local/bin/curl"
@@ -51,6 +52,9 @@ make_core_assets() {
       cat <<'CORE'
 case ${1:-} in
   --version) printf 'st-next %s (fixture)\n' "$version";;
+  native) [ "${2:-}" = installation ] || exit 1
+    [ "${ST_TEST_NATIVE_BUSY:-0}" = 0 ] || exit 1
+    printf '{"version":1,"safe_removal":true,"roots":[]}\n';;
   daemon) [ "${2:-}" = stop ] || exit 1; printf '%s\n' "$ST_STATE" >> "$ST_TEST_CORE_STOP";;
   *) printf '%s\n' "$*";;
 esac
@@ -92,6 +96,8 @@ assert_unchanged() {
   [ "$(cksum "$ST_PREFIX/st-lib-$ST_VERSION/st-next")" = "$before_core" ] || fail 'failed install replaced core'
   [ "$(cksum "$ST_CONFDIR/supertree.conf")" = "$before_conf" ] || fail 'failed install replaced bindings'
 }
+if ST_TEST_INTERRUPT=st-next-linux-arm64 ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/bad.out" 2>&1; then fail 'interrupted download accepted'; fi
+assert_unchanged
 export ST_TEST_OS=Linux ST_TEST_ARCH=riscv64
 if ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/bad.out" 2>&1; then fail 'unsupported architecture accepted'; fi
 grep -q 'ST_WITH_NEXT=0' "$task_tmp/bad.out" || fail 'unsupported architecture has no shell-only hint'
@@ -113,6 +119,15 @@ grep -q 'workspace core version does not match' "$task_tmp/bad.out" || fail 'wro
 assert_unchanged
 export ST_TEST_LATEST=$ST_VERSION
 make_core_assets
+
+# Retention must fail closed instead of replacing an executable whose matching
+# client cannot be kept in a private, real directory.
+mv "$ST_PREFIX/st-native-clients" "$task_tmp/retained-clients"
+ln -s "$task_tmp/retained-clients" "$ST_PREFIX/st-native-clients"
+if ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/bad.out" 2>&1; then fail 'unsafe retained-client directory accepted'; fi
+assert_unchanged
+rm "$ST_PREFIX/st-native-clients"
+mv "$task_tmp/retained-clients" "$ST_PREFIX/st-native-clients"
 
 # A final command replacement failure rolls back the matching versioned core.
 export ST_TEST_REAL_MV=$task_real_mv
@@ -147,13 +162,44 @@ mkdir -p "$ST_STATE/next"
 printf 'y\n' | "$ST_PREFIX/st" uninstall > "$task_tmp/uninstall.out" 2>&1
 [ -f "$ST_TEST_CORE_STOP" ] || fail 'uninstall did not stop core'
 grep -qxF "$ST_STATE" "$ST_TEST_CORE_STOP" || fail 'uninstall stopped a different state'
-[ ! -e "$ST_STATE" ] && [ ! -e "$ST_PREFIX/st-lib-$ST_VERSION" ] || fail 'uninstall left state or core'
+[ -d "$ST_STATE" ] && [ ! -e "$ST_PREFIX/st-lib-$ST_VERSION" ] || fail 'uninstall did not preserve the core registry or left current modules'
+find "$ST_PREFIX/st-native-clients" -name st-next | read -r _ || fail 'uninstall left no matching client'
 
 # Explicit opt-out overrides remembered choice and writes a shell-only manifest.
 ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/reinstall.out"
+mkdir -p "$ST_STATE-native"
+if ST_TEST_NATIVE_BUSY=1 ST_WITH_NEXT=0 "$task_repo/install.sh" > "$task_tmp/opt-out-busy.out" 2>&1; then fail 'opt-out ignored live native hosts'; fi
+[ -x "$ST_PREFIX/st-lib-$ST_VERSION/st-next" ] || fail 'busy opt-out removed current core'
+if printf 'y\n' | ST_TEST_NATIVE_BUSY=1 "$ST_PREFIX/st" uninstall > "$task_tmp/uninstall-busy.out" 2>&1; then fail 'uninstall ignored live native hosts'; fi
+[ -x "$ST_PREFIX/st" ] && [ -d "$ST_STATE-native" ] || fail 'busy uninstall removed installation or native state'
 ST_WITH_NEXT=0 "$task_repo/install.sh" > "$task_tmp/opt-out.out"
 [ ! -e "$ST_PREFIX/st-lib-$ST_VERSION/st-next" ] || fail 'opt-out kept the optional core'
 [ "$(sed -n '3p' "$ST_PREFIX/st.install")" = 0 ] || fail 'opt-out did not clear remembered choice'
 "$task_repo/install.sh" > "$task_tmp/shell-again.out"
 [ ! -e "$ST_PREFIX/st-lib-$ST_VERSION/st-next" ] || fail 'auto install forgot opt-out'
-printf 'ok: optional core platforms, checksums, rollback, update, repair, uninstall and opt-out\n'
+
+# Native beta installs only require Git. Even known-old tmux/fzf must not be
+# invoked, auto-installed, configured or reloaded. Bare st remains legacy.
+for tool in tmux fzf; do
+  printf '#!/bin/sh\nprintf "%%s\\n" %s >> "$ST_TEST_LEGACY_CALLS"\nexit 42\n' "$tool" > "$HOME/.local/bin/$tool"
+done
+export ST_TEST_LEGACY_CALLS="$task_tmp/legacy-calls"
+printf '# untouched terminal settings\n' > "$HOME/.tmux.conf"
+cp "$ST_CONFDIR/supertree.conf" "$task_tmp/bindings-before"
+cp "$ST_CONFDIR/config" "$task_tmp/config-before"
+ST_INSTALL_MODE=native "$task_repo/install.sh" > "$task_tmp/native-install.out"
+[ "$(sed -n '4p' "$ST_PREFIX/st.install")" = native ] || fail 'native install mode not recorded'
+[ -x "$ST_PREFIX/st-lib-$ST_VERSION/st-next" ] || fail 'native install did not select the core'
+[ ! -e "$ST_TEST_LEGACY_CALLS" ] || fail 'native installer invoked a legacy tool'
+grep -qx '# untouched terminal settings' "$HOME/.tmux.conf" || fail 'native installer changed tmux dotfile'
+cmp -s "$task_tmp/bindings-before" "$ST_CONFDIR/supertree.conf" || fail 'native installer changed legacy bindings'
+cmp -s "$task_tmp/config-before" "$ST_CONFDIR/config" || fail 'native installer changed legacy config'
+! grep -q '^ST_RUNTIME=' "$ST_CONFDIR/config" || fail 'native install changed ordinary launch defaults'
+grep -q 'st native' "$task_tmp/native-install.out" || fail 'native install has no first-use command'
+# A partial manifest still recovers the selected mode from versioned modules.
+head -3 "$ST_PREFIX/st.install" > "$task_tmp/partial-manifest"
+cp "$task_tmp/partial-manifest" "$ST_PREFIX/st.install"
+"$ST_PREFIX/st" repair > "$task_tmp/native-repair.out"
+[ "$(sed -n '4p' "$ST_PREFIX/st.install")" = native ] || fail 'repair forgot native installation mode'
+[ ! -e "$ST_TEST_LEGACY_CALLS" ] || fail 'native repair invoked a legacy tool'
+printf 'ok: optional core platforms, checksums, retention, failures, update, repair, guarded uninstall/opt-out and native-only installation\n'

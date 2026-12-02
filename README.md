@@ -67,6 +67,7 @@ ST_YES=1 …              answer yes to every prompt (CI, dotfile bootstraps)
 ST_HARNESS=codex …       choose claude, codex, or openrouter non-interactively
 ST_WINDOWS='agent shell' … choose and order tmux windows
 ST_WITH_NEXT=1 …        include the experimental Go core (default: shell-only)
+ST_INSTALL_MODE=native … opt-in native beta; no tmux/fzf or dotfile changes
 ```
 
 To include the workspace core without installing Go:
@@ -77,9 +78,47 @@ curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.
 
 Prebuilt core binaries support macOS and Linux on Intel/AMD 64-bit and ARM64.
 Updates and repairs preserve your choice. `ST_WITH_NEXT=1 st repair` adds or restores
-the core for the installed release; `ST_WITH_NEXT=0 st repair` stops and removes it
-while keeping its workspace database. Shell-only installation works on other
+the core for the installed release; `ST_WITH_NEXT=0 st repair` removes it after
+checking native hosts, while keeping its workspace database and a matching client.
+Shell-only installation works on other
 platforms and with releases that predate the Go assets.
+
+### Native opt-in installation
+
+The native beta uses the same command and four prebuilt binaries. This checkout's
+installer supports the following mode; a published release must contain these
+changes before its download supports it:
+
+```sh
+curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | ST_INSTALL_MODE=native bash
+cd /path/to/your/repository
+st native
+```
+
+Installation needs Bash, curl, tar, SHA-256 (`shasum` or `sha256sum`) and Git.
+The downloaded core needs no Go compiler, C runtime toolchain, tmux, fzf, browser,
+new terminal app or system service. Install your preferred editor and coding agent
+separately; unavailable recipes are reported without preventing other tabs from
+opening. Native mode uses its own TOML configuration and built-in Codex, Neovim
+and login-shell recipes. The installer leaves legacy config, tmux bindings and
+terminal/shell dotfiles untouched. `st native config import --write` explicitly
+imports existing legacy choices without replacing an existing native config.
+
+The install mode is remembered for update and repair. Bare `st` still follows
+the legacy workflow unless you explicitly configure `ST_RUNTIME=native`.
+`st open` remains the explicit legacy entrypoint; it requires tmux/fzf and leaves
+native programs running in their separate host.
+If the install directory is missing from your shell's PATH, follow the printed
+`export PATH=...` instruction; no shell profile is edited automatically.
+
+For a first keyboard walkthrough: open `st native` inside a Git checkout;
+Option-1/2/3 select recipe tabs, Option-w opens the buffer picker, Option-r creates
+a worktree, Option-v adds a split, Option-m merges a tab, and Option-Shift-v
+borrows a terminal from another buffer. Option-u returns it. Option-x confirms
+stopping and removing a pane; Option-q detaches while programs keep running.
+Run `st native` again to reconnect. Option-/ shows effective keys and
+Option-Space opens the searchable action palette. Terminal Option/Alt mappings
+and configuration examples are described below.
 
 ### From source
 
@@ -660,8 +699,32 @@ client checks the control schema and required host features before opening new
 programs. An older loaded host can lack takeover, drain and extended diagnostics;
 that does not prevent its existing attachment features from working. A restart
 is never forced to obtain a capability. Keep a matching client binary available
-before replacing an experimental installation; automatic installer retention,
-rollback and uninstall handling remain part of the native packaging milestone.
+before replacing an experimental installation. The installer now retains the
+previous command and its complete versioned modules under
+`<prefix>/st-native-clients/<version>-<id>/`, including same-version repairs.
+It prints the retained `st` path. These copies are never automatically pruned.
+Use that command with the original `--native-state` to reconnect with a matching
+client; the colocated `st-lib-<version>/st-next` also provides low-level
+`native attach` and `terminal host diagnose` when control versions differ.
+
+`st native installation` inventories the default native root, `ST_NATIVE_STATE`
+or `--native-state`, and every root registered under the selected `ST_STATE`.
+It reports control/startup locks, host compatibility, writers, views, and pending
+placements without starting a service or printing argv, secrets or screens.
+`--check-removal` exits unsuccessfully for running, starting, damaged or uncertain
+namespaces. Updates/repairs preserve programs and state even if inspection is
+unavailable. Core opt-out and uninstall refuse an unsafe inventory; they never
+force-stop native programs. Stop selected programs, stop the host, then stop the
+native control daemon explicitly before trying again. Explicit `host stop
+--force` remains available when you intend to terminate unsaved work.
+
+Uninstall retains native state, the registry and saved matching clients; it
+does not erase receipts or native TOML. Custom native roots inside `ST_STATE`
+are protected as well. Review retained clients/state manually before removing
+them. Older installers without native lifecycle support are refused by update
+when native state exists. A retained client is the rollback/attachment path;
+rollback never downgrades private receipt databases, replaces a loaded host,
+replays launches or restores PTYs after a host crash.
 
 New hosts also advertise `compact-hello-v1`, `attach-size-v1`, `screen-runs-v1`
 and `stream-hello-v1`.
@@ -2153,6 +2216,9 @@ It closes known Supertree sessions. Worktrees and coding-agent installs remain;
 run `st remove all` first if you want the worktrees removed. The installer
 records custom config locations for uninstall. A source install removes only
 the `st` symlink, not the checkout.
+Native hosts must be stopped explicitly first. An installation with a core retains
+its state/registry and a matching client for recovery; native configuration and
+receipt state are not deleted. Shell-only uninstall keeps its existing cleanup.
 
 ---
 

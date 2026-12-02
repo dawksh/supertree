@@ -49,7 +49,7 @@ cmd_control() {
 
 st_register_command next cmd_next 'use the experimental workspace core' 'next <inspect|commands|invoke|daemon|events> [args]'
 cmd_native() { cmd_next native "$@"; }
-st_register_command native cmd_native 'use the opt-in native terminal workspace' 'native [open|new|config|daemon|workspace|invoke|attach] [args]'
+st_register_command native cmd_native 'use the opt-in native terminal workspace' 'native [open|new|config|daemon|workspace|invoke|attach|installation] [args]'
 # NUL-separated resolved legacy settings for `st native config import`; Go never
 # sources the shell config itself.
 cmd_native_settings() {

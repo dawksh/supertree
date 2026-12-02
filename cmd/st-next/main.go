@@ -74,6 +74,7 @@ const usage = `st next — experimental workspace core
   st native config [show|path|import [--write]] [--native-config <file>]
   st native invoke --native-state <root> --method <command> < arguments.json
   st native attach --state <host-dir> --terminal <id> --generation <n>
+  st native installation [--check-removal] [--native-state <root>]
   st next events [--workspace <id>] [--epoch <epoch> --after <sequence>] [--json]
   st next process <list|start|register|stop|restart|attach|move|output> [args]
   st next tui [--workspace <id>]

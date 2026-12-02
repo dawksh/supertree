@@ -12,7 +12,9 @@ package_release() { # source directory, output directory, version, commit
   src=$(cd "$src" && pwd -P) || return 1
 
   # Keep the shell bundle usable by existing installers and legacy upgraders.
-  tar -czf "$assets/st.tar.gz" -C "$src/bin" st st-lib || return 1
+  # macOS tar otherwise adds AppleDouble metadata entries which are neither
+  # executable assets nor accepted paths in the cross-platform installer.
+  COPYFILE_DISABLE=1 tar -czf "$assets/st.tar.gz" -C "$src/bin" st st-lib || return 1
   cp "$src/scripts/legacy-upgrade.sh" "$assets/st" || return 1
   cp "$src/install.sh" "$assets/install.sh" || return 1
   cp "$src/tmux/supertree.conf" "$assets/supertree.conf" || return 1
