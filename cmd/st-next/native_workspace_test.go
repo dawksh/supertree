@@ -125,7 +125,8 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 			if predicate() {
 				return
 			}
-			if code, done := outer.clientCode(); done {
+			// Completion can race the first predicate check, especially detach.
+			if code, done := outer.clientCode(); done && !predicate() {
 				t.Fatalf("%s: client exited %d: %s", label, code, outer.text())
 			}
 			time.Sleep(20 * time.Millisecond)

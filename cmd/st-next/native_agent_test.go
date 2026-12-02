@@ -130,10 +130,7 @@ func TestNativePairingDeliveryQuestionsInterruptAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(sockets) })
-	binary := filepath.Join(base, "st-next")
-	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
-		t.Fatalf("build: %s %v", out, err)
-	}
+	binary := nativeWorkspaceBinary(t, base)
 	testExe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

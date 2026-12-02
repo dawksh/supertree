@@ -176,10 +176,11 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	if soakSeconds > 0 && trees < 3 {
 		t.Fatal("soak requires at least three worktrees")
 	}
-	idleSeconds := setting("ST_NATIVE_PERF_IDLE_SECONDS", 3, 2, 30)
-	r := nativePerformance{Version: 1, OS: runtime.GOOS, Architecture: runtime.GOARCH, LogicalCPUs: runtime.NumCPU(), GoVersion: runtime.Version(), Revision: os.Getenv("ST_NATIVE_PERF_REVISION"), Dirty: os.Getenv("ST_NATIVE_PERF_DIRTY") == "1", TimeUTC: time.Now().UTC().Format(time.RFC3339), Trees: trees, Terminals: trees*3 + 1, Columns: 120, Rows: 36, TerminalLimit: terminal.MaxTerminals, ReceiptLimit: terminal.MaxReceipts, Latencies: map[string]nativeLatency{}, Resources: map[string]map[string]nativeResource{}, IdleCPUPercent: map[string]float64{}, Notes: []string{
+	idleSeconds := setting("ST_NATIVE_PERF_IDLE_SECONDS", 3, 2, 300)
+	r := nativePerformance{Version: 2, OS: runtime.GOOS, Architecture: runtime.GOARCH, LogicalCPUs: runtime.NumCPU(), GoVersion: runtime.Version(), Revision: os.Getenv("ST_NATIVE_PERF_REVISION"), Dirty: os.Getenv("ST_NATIVE_PERF_DIRTY") == "1", TimeUTC: time.Now().UTC().Format(time.RFC3339), Trees: trees, Terminals: trees*3 + 1, Columns: 120, Rows: 36, TerminalLimit: terminal.MaxTerminals, ReceiptLimit: terminal.MaxReceipts, Latencies: map[string]nativeLatency{}, Resources: map[string]map[string]nativeResource{}, IdleCPUPercent: map[string]float64{}, Notes: []string{
 		"Warm local Unix sockets; 120x36 emulated outer xterm-256color; three tabs per worktree plus one hidden producer.",
-		"Latency ends at parsed outer-PTY ANSI, not physical terminal pixels. Polling/fixture emulation adds observer overhead; no network RTT.",
+		"Echo/reconnect and *_to_frame end at parsed outer-PTY ANSI, including observer parsing/polling, not physical terminal pixels or network RTT.",
+		"Version 2 *_to_output pairs the confirmed current frame with its source PTY read time, an upper bound on completed composition/ANSI generation including local delivery and reader scheduling. It excludes parsing that read and later polling, without subtracting estimated overhead.",
 		"Single-character echo uses raw cat with kernel echo disabled; no Codex/model/editor computation is included.",
 		"CPU is cumulative process time delta / wall interval, expressed as percent of one core; BSD ps hundredths or Linux /proc ticks, with getconf CLK_TCK.",
 		"RSS is sampled process residency, not a hard memory cap or peak; fixture children and the measuring process are excluded.",
@@ -188,7 +189,10 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	}}
 	machine, _ := exec.Command("uname", "-srm").Output()
 	r.Machine = strings.TrimSpace(string(machine))
-	defer func() {
+	t.Cleanup(func() {
+		// Register before the fixture cleanups so this report runs last. A body
+		// that passed but failed to stop its owned host is not a complete run.
+		r.Complete = r.Complete && !t.Failed()
 		if path := os.Getenv("ST_NATIVE_PERF_OUTPUT"); path != "" {
 			raw, err := json.MarshalIndent(r, "", "  ")
 			if err == nil {
@@ -198,12 +202,12 @@ func TestNativePerformanceWorkload(t *testing.T) {
 				t.Error(err)
 			}
 		}
-	}()
+	})
 	base := workspace.CanonicalPath(t.TempDir())
 	binary := nativeWorkspaceBinary(t, base)
 	repo, treeRoot, root := filepath.Join(base, "repo"), filepath.Join(base, "trees"), filepath.Join(base, "native")
 	t.Setenv("ST_NATIVE_CONFIG", filepath.Join(base, "native.toml"))
-	if err := os.WriteFile(os.Getenv("ST_NATIVE_CONFIG"), []byte("version=1\n[bindings]\n'config.reload'='f9'\n"), 0600); err != nil {
+	if err := os.WriteFile(os.Getenv("ST_NATIVE_CONFIG"), []byte("version=1\n[bindings]\n'config.reload'='f9'\n'sidebar.toggle'='f10'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	runGit := func(args ...string) {
@@ -250,7 +254,20 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		if err != nil {
 			t.Error(err)
 		}
-		nativeAwait(t, func() bool { running, err := terminal.Running(dir); return err == nil && !running })
+		// Stopping many owned sessions is sequential and can exceed the UI's
+		// eight-second frame wait on a loaded VM. Match the runner's bounded
+		// host cleanup budget; this wait is excluded from latency samples.
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			running, err := terminal.Running(dir)
+			if err == nil && !running {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("performance fixture host did not finish stopping")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
 	})
 	invoke := func(method string, args any, result any) {
 		t.Helper()
@@ -343,6 +360,18 @@ func TestNativePerformanceWorkload(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	observe := func(start time.Time) (time.Duration, time.Duration) {
+		t.Helper()
+		// Match these endpoints only after the VT confirms the requested
+		// current screen. The same lock ties its cells to the source read.
+		outer.mu.Lock()
+		readAt, observedAt := outer.lastOutputRead, time.Now()
+		outer.mu.Unlock()
+		if readAt.Before(start) {
+			t.Fatal("matched screen did not require fresh terminal output")
+		}
+		return observedAt.Sub(start), readAt.Sub(start)
+	}
 	marker := func(i, j int) string { return fmt.Sprintf("PERF_TREE_%02d_TAB_%d", i, j) }
 	await("warm first frame", func() bool { return strings.Contains(outer.text(), marker(0, 0)) })
 	// Find only the direct child of our terminal's wrapper; never inspect argv.
@@ -407,17 +436,57 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		r.Latencies[phase] = latencySamples(values)
 	}
 	echo("quiet_echo")
-	var tabs []time.Duration
+	var tabs, tabOutput []time.Duration
 	for i := 0; i < samples; i++ {
 		j := (i + 1) % 3
 		start := time.Now()
 		send(fmt.Sprintf("\x1b%d", j+1))
 		await("tab frame", func() bool { return strings.Contains(outer.text(), marker(0, j)) })
-		tabs = append(tabs, time.Since(start))
+		observed, output := observe(start)
+		tabs, tabOutput = append(tabs, observed), append(tabOutput, output)
 	}
 	r.Latencies["tab_switch_to_frame"] = latencySamples(tabs)
+	r.Latencies["tab_switch_to_output"] = latencySamples(tabOutput)
 	send("\x1b1")
 	await("return first tab", func() bool { return strings.Contains(outer.text(), marker(0, 0)) })
+	// Check the current child at its new column as well as the chrome. Seeing
+	// only the sidebar disappear would accept an intermediate connecting frame.
+	markerAt := func(column int) bool {
+		outer.mu.Lock()
+		defer outer.mu.Unlock()
+		for y := 0; y < r.Rows; y++ {
+			found := true
+			for x, ch := range marker(0, 0) {
+				cell := outer.vt.CellAt(column+x, y)
+				if cell == nil || cell.Content != string(ch) {
+					found = false
+					break
+				}
+			}
+			if found {
+				return true
+			}
+		}
+		return false
+	}
+	var sidebar, sidebarOutput []time.Duration
+	for i := 0; i < samples; i++ {
+		column := 0
+		if i%2 != 0 {
+			column = 28 // default 27-column sidebar and separator.
+		}
+		start := time.Now()
+		send("\x1b[21~") // F10, explicitly configured by this fixture.
+		await("sidebar current frame", func() bool { return markerAt(column) })
+		observed, output := observe(start)
+		sidebar, sidebarOutput = append(sidebar, observed), append(sidebarOutput, output)
+	}
+	if samples%2 != 0 {
+		send("\x1b[21~")
+		await("restore sidebar", func() bool { return markerAt(28) })
+	}
+	r.Latencies["sidebar_toggle_to_frame"] = latencySamples(sidebar)
+	r.Latencies["sidebar_toggle_to_output"] = latencySamples(sidebarOutput)
 	f, err := os.OpenFile(fifo, os.O_WRONLY|unix.O_NONBLOCK, 0600)
 	if err != nil {
 		t.Fatal(err)
@@ -430,15 +499,31 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	noiseStart := time.Now()
 	time.Sleep(250 * time.Millisecond)
 	echo("noisy_echo")
-	var switches []time.Duration
+	var switches, firstVisits, cachedSwitches, switchOutput, firstOutput, cachedOutput []time.Duration
 	for i := 0; i < samples && trees > 1; i++ {
 		j := (i + 1) % trees
 		start := time.Now()
 		send("\x1bj")
 		await("tree frame", func() bool { return strings.Contains(outer.text(), marker(j, 0)) })
-		switches = append(switches, time.Since(start))
+		elapsed, output := observe(start)
+		switches = append(switches, elapsed)
+		switchOutput = append(switchOutput, output)
+		if i < trees-1 {
+			firstVisits = append(firstVisits, elapsed)
+			firstOutput = append(firstOutput, output)
+		} else {
+			cachedSwitches = append(cachedSwitches, elapsed)
+			cachedOutput = append(cachedOutput, output)
+		}
 	}
 	r.Latencies["tree_switch_to_frame"] = latencySamples(switches)
+	r.Latencies["tree_switch_to_output"] = latencySamples(switchOutput)
+	// The one-frame budget applies to cached returns. Keep the combined and
+	// first-visit samples too: a first visit can resize its never-viewed PTY.
+	r.Latencies["tree_first_visit_to_frame"] = latencySamples(firstVisits)
+	r.Latencies["tree_first_visit_to_output"] = latencySamples(firstOutput)
+	r.Latencies["tree_cached_switch_to_frame"] = latencySamples(cachedSwitches)
+	r.Latencies["tree_cached_switch_to_output"] = latencySamples(cachedOutput)
 	// Return via the same stable cached order, then merge the three existing
 	// terminals so reconnect really waits for three current screens.
 	current := 0
