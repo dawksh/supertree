@@ -4,6 +4,21 @@
 
 This is the maintainer reference for packaging and publication. For installing or updating the command, see [Installation](installation.md).
 
+## Go native launch policy
+
+The Go native multiplexer will launch with a **major version bump**. Apply
+`release:major` to the launch PR; a minor or patch release does not satisfy this
+decision. Promoting a minor-version canary does not turn it into the major launch.
+The release tooling already supports the required bump (for example, v0.x.y → v1.0.0).
+
+Until then, stable users get the shell/tmux/fzf workspace; Go native development
+previews remain explicitly opt-in. When a new tmux/fzf stable version ships,
+update the README's stable version and pinned install example. Keep that pinned
+legacy installation path available after the Go launch as well. The standing
+release decision is also recorded in [AGENTS.md](../AGENTS.md#release-policy).
+
+## Packaging and automation
+
 Pull requests to `main` run Go and shell tests on Ubuntu and macOS, cross-build
 the release matrix, and verify the native binary and asset checksums. A merge
 to `main` triggers the release workflow, which checks each released commit with

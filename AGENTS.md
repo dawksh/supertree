@@ -17,6 +17,12 @@ The released v0.4.34 workflow is the compatibility baseline: preserve existing k
 
 Saving a desired layout currently records metadata; it does not change live tmux panes. Check the implementation as this feature evolves.
 
+## Release policy
+
+- The Go native multiplexer launch must use a **major version bump** (`release:major`), never a minor or patch bump. Do not promote a minor-version canary as the Go product launch. This is a standing user decision.
+- Until that launch, the stable release remains the shell/tmux/fzf experience. Development previews stay explicitly opt-in. Keep the README's latest stable version and pinned tmux/fzf install command current whenever a new legacy stable release ships.
+- Preserve a documented, version-pinned installation path for the tmux/fzf release after the Go launch.
+
 ## Working conventions
 
 - Inspect nearby code and existing tests first; make focused changes that fit the existing design. Keep interfaces and observable behavior stable unless a change is requested.
