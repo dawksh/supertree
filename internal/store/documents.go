@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+
 	"github.com/dawksh/supertree/internal/command"
 )
 
@@ -20,12 +22,55 @@ type Document struct {
 func (s *Store) Document(ctx context.Context, kind, id string) (Document, bool, error) {
 	var d Document
 	var data string
-	err := s.db.QueryRowContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? AND id=?", kind, id).Scan(&d.ID, &d.Revision, &data)
+	err := s.documentQuery.QueryRowContext(ctx, kind, id).Scan(&d.ID, &d.Revision, &data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, false, nil
 	}
 	d.Data = json.RawMessage(data)
 	return d, err == nil, err
+}
+
+// DocumentsByID reads only the requested documents through their (kind,id)
+// primary key. Results follow the requested order, omitting missing IDs. The
+// bound covers the largest native host inventory without loading old launches.
+func (s *Store) DocumentsByID(ctx context.Context, kind string, ids []string) ([]Document, error) {
+	if len(ids) > 128 {
+		return nil, &command.Error{Code: "invalid_arguments", Message: "document lookup must contain at most 128 IDs"}
+	}
+	result := []Document{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, kind)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	rows, err := s.db.QueryContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? AND id IN ("+placeholders+")", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	found := make(map[string]Document, len(ids))
+	for rows.Next() {
+		var d Document
+		var data string
+		if err := rows.Scan(&d.ID, &d.Revision, &data); err != nil {
+			return nil, err
+		}
+		d.Data = json.RawMessage(data)
+		found[d.ID] = d
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, id := range ids {
+		if d, ok := found[id]; ok {
+			result = append(result, d)
+		}
+	}
+	return result, nil
 }
 
 func (s *Store) CountDocuments(ctx context.Context, kind string) (int, error) {
@@ -36,7 +81,7 @@ func (s *Store) CountDocuments(ctx context.Context, kind string) (int, error) {
 
 // PendingDocuments uses the phase index without reading completed histories.
 func (s *Store) PendingDocuments(ctx context.Context, kind string) ([]Document, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? AND json_extract(data,'$.phase') IS NOT 'complete' ORDER BY id", kind)
+	rows, err := s.pendingDocumentsQuery.QueryContext(ctx, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +100,7 @@ func (s *Store) PendingDocuments(ctx context.Context, kind string) ([]Document, 
 }
 
 func (s *Store) Documents(ctx context.Context, kind string) ([]Document, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id,revision,data FROM documents WHERE kind=? ORDER BY id", kind)
+	rows, err := s.documentsQuery.QueryContext(ctx, kind)
 	if err != nil {
 		return nil, err
 	}
