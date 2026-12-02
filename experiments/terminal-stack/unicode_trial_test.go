@@ -41,6 +41,8 @@ func TestUnicodeTrialEveryByteBoundary(t *testing.T) {
 	for _, data := range []string{
 		"e\u0301X", "👩\u200d💻X", "🇮🇳X", "♥\ufe0fX", "🙂\ufe0eX", "a\u0301\u0308b",
 		"1234567e\u0301X", "123456👩\u200d💻X", "1234567♥\ufe0fX",
+		"123456界X", "1234567界X", "123456❤️X", "1234567❤️X",
+		"old\r\nmid\r\nthird\r\n1234567❤️X", "\x1b[?7l123456界X",
 		"1\r\n2\r\n3\r\n4\r\ne\u0301X", "\x1b[31me\u0301\x1b[0mX",
 		"e\u0301\x1b[KX", "e\u0301\x1b[2;1HX", "\x1b[?1049he\u0301X\x1b[?1049lY",
 		"e\u0301\x1b[3b", "\x1b*0\x8eq\u0301X",

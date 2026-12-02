@@ -59,8 +59,8 @@ func (e *Emulator) handlePrint(r rune) {
 				e.handleGrapheme("\ufffd", 1)
 				return
 			}
-			// Wrapping/scrolling already happened at this actual cell. Do not
-			// do it a second time when the cluster's width changes.
+			// Resume at the actual cell, after any earlier wrap or scroll. Only
+			// a newly overflowing width may move this cluster to the next row.
 			e.scr.cur = tail.cursor
 			e.atPhantom = false
 			e.gsingle, e.lastChar = tail.single, tail.lastChar
@@ -109,7 +109,12 @@ func (e *Emulator) handleGrapheme(content string, width int) {
 	}
 
 	x, y := e.scr.CursorPosition()
-	if e.atPhantom && awm {
+	if awm && (e.atPhantom || x+width > e.scr.Width()) {
+		if !e.atPhantom {
+			// A wide cluster cannot occupy a partial cell at the margin. This
+			// also removes a narrow predecessor when a continuation widens it.
+			e.scr.SetCell(x, y, e.scr.blankCell())
+		}
 		// moves cursor down similar to [Terminal.linefeed] except it doesn't
 		// respects [ansi.LNM] mode.
 		// This will reset the phantom state i.e. pending wrap state.
@@ -155,8 +160,10 @@ func (e *Emulator) handleGrapheme(content string, width int) {
 	e.scr.SetCell(x, y, &cell)
 
 	// Handle phantom state at the end of the line
-	e.atPhantom = awm && x >= e.scr.Width()-1
-	if !e.atPhantom {
+	e.atPhantom = awm && x+cell.Width >= e.scr.Width()
+	if e.atPhantom {
+		x = e.scr.Width() - 1
+	} else {
 		x += cell.Width
 	}
 
