@@ -15,27 +15,36 @@ type Cell struct {
 	Attrs          uint8       `json:"a,omitempty"`
 	Underline      uint8       `json:"u,omitempty"`
 }
+
+// CellRun compresses repeated cells in an independently complete screen chunk.
+// It is sent only after the attachment negotiates screen-runs-v1.
+type CellRun struct {
+	Count int  `json:"n"`
+	Cell  Cell `json:"c"`
+}
+
 type Screen struct {
-	Binding           int64  `json:"binding,omitempty"`
-	HostEpoch         string `json:"host_epoch"`
-	TerminalID        string `json:"terminal_id"`
-	Generation        int64  `json:"generation"`
-	Sequence          uint64 `json:"sequence"`
-	Geometry          uint64 `json:"geometry"`
-	Columns           int    `json:"columns"`
-	Height            int    `json:"height"`
-	Row               int    `json:"row"`
-	Rows              int    `json:"rows"`
-	Cells             []Cell `json:"cells"`
-	CursorX           int    `json:"cursor_x"`
-	CursorY           int    `json:"cursor_y"`
-	CursorHidden      bool   `json:"cursor_hidden"`
-	CursorShape       int    `json:"cursor_shape"`
-	CursorBlink       bool   `json:"cursor_blink"`
-	AltScreen         bool   `json:"alt_screen"`
-	OutputBytes       uint64 `json:"output_bytes"`
-	GraphemeOverflows uint64 `json:"grapheme_overflows"`
-	InputError        string `json:"input_error,omitempty"`
+	Binding           int64     `json:"binding,omitempty"`
+	HostEpoch         string    `json:"host_epoch"`
+	TerminalID        string    `json:"terminal_id"`
+	Generation        int64     `json:"generation"`
+	Sequence          uint64    `json:"sequence"`
+	Geometry          uint64    `json:"geometry"`
+	Columns           int       `json:"columns"`
+	Height            int       `json:"height"`
+	Row               int       `json:"row"`
+	Rows              int       `json:"rows"`
+	Cells             []Cell    `json:"cells"`
+	Runs              []CellRun `json:"runs,omitempty"`
+	CursorX           int       `json:"cursor_x"`
+	CursorY           int       `json:"cursor_y"`
+	CursorHidden      bool      `json:"cursor_hidden"`
+	CursorShape       int       `json:"cursor_shape"`
+	CursorBlink       bool      `json:"cursor_blink"`
+	AltScreen         bool      `json:"alt_screen"`
+	OutputBytes       uint64    `json:"output_bytes"`
+	GraphemeOverflows uint64    `json:"grapheme_overflows"`
+	InputError        string    `json:"input_error,omitempty"`
 }
 
 func rgb(c color.Color) *color.RGBA {

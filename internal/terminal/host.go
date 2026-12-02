@@ -201,13 +201,22 @@ func (h *host) info(r receipt) Info {
 	}
 	return r.Info
 }
-func (h *host) inventory() Status {
+func (h *host) status() Status {
 	result := Status{Version: ProtocolVersion, Namespace: namespace(h.dir), Epoch: h.journal.Epoch, PID: os.Getpid(), Capabilities: []string{"launch-receipts-v1", "screen-inspect-v1", "legacy-xterm-256color", "bounded-graphemes-256"}, Terminals: []Info{}, ReservedBytes: int64(len(h.current)) * ReservationBytes}
 	result.Directory = h.dir
 	result.Capabilities = append(result.Capabilities, "screen-stream-v1", "single-writer-input-v1", "native-placement-v1", "native-view-v1", "terminal-retire-v1", "session-activity-v1")
 	result.Capabilities = append(result.Capabilities, "native-view-takeover-v1", "host-drain-v1", "host-diagnostics-v1", "history-snapshot-v1", "focus-events-v1")
 	result.Capabilities = append(result.Capabilities, "indexed-receipts-v2", "host-capacity-v1", "terminal-metrics-v1")
 	result.Capabilities = append(result.Capabilities, "terminal-retire-replay-v1")
+	result.Capabilities = append(result.Capabilities, "compact-hello-v1")
+	result.Capabilities = append(result.Capabilities, "attach-size-v1")
+	result.Capabilities = append(result.Capabilities, "screen-runs-v1")
+	result.Capabilities = append(result.Capabilities, "stream-hello-v1")
+	return result
+}
+
+func (h *host) inventory() Status {
+	result := h.status()
 	for _, id := range h.current {
 		result.Terminals = append(result.Terminals, h.info(h.journal.Receipts[id]))
 	}
@@ -373,6 +382,10 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 	defer h.mu.Unlock()
 	if h.stopping {
 		return responseError(failure("host_stopping", "terminal host is stopping")), false
+	}
+	if req.Op == "hello.compact" {
+		status := h.status()
+		return Response{Status: &status}, false
 	}
 	if req.Op == "hello" || req.Op == "inventory" {
 		status := h.inventory()

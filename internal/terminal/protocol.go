@@ -118,7 +118,8 @@ func ServeReady(ctx context.Context, dir string, ready func()) error {
 				if readFrame(conn, &req, MaxRequest) != nil {
 					return
 				}
-				if req.Version != ProtocolVersion || req.Namespace != namespace(dir) || (!hello && req.Op != "hello") {
+				streamHello := req.Epoch != "" && (req.Op == "attach" || req.Op == "view")
+				if req.Version != ProtocolVersion || req.Namespace != namespace(dir) || (!hello && req.Op != "hello" && req.Op != "hello.compact" && !streamHello) {
 					_ = writeFrame(conn, responseError(failure("protocol_mismatch", "terminal host version, namespace or handshake differs; preserve its programs and use its matching client binary")))
 					return
 				}
@@ -155,7 +156,11 @@ func ServeReady(ctx context.Context, dir string, ready func()) error {
 // Call opens a fresh authenticated-by-filesystem connection. A lost mutation
 // reply is returned to the caller; Call never retries an operation itself.
 func Call(ctx context.Context, dir string, req Request) (Response, error) {
-	conn, hello, err := dialHost(ctx, dir)
+	dial := dialHostMetadata
+	if req.Op == "hello" {
+		dial = dialHost
+	}
+	conn, hello, err := dial(ctx, dir)
 	if err != nil {
 		return Response{}, err
 	}
@@ -185,16 +190,55 @@ func Call(ctx context.Context, dir string, req Request) (Response, error) {
 }
 
 func dialHost(ctx context.Context, dir string) (net.Conn, *Status, error) {
-	dir, err := privateDir(dir, false)
+	return dialHostHandshake(ctx, dir, "hello")
+}
+
+// Setup needs identity and capabilities, not every retained terminal's status.
+// Learn support through the unchanged hello before using the compact handshake.
+var compactHosts = struct {
+	sync.Mutex
+	known map[string]bool
+}{known: make(map[string]bool)}
+
+func rememberCompactHost(dir string, supported bool) {
+	compactHosts.Lock()
+	defer compactHosts.Unlock()
+	if !supported {
+		delete(compactHosts.known, dir)
+		return
+	}
+	if len(compactHosts.known) >= 64 {
+		for key := range compactHosts.known {
+			delete(compactHosts.known, key)
+			break
+		}
+	}
+	compactHosts.known[dir] = true
+}
+
+func dialHostMetadata(ctx context.Context, dir string) (net.Conn, *Status, error) {
+	compactHosts.Lock()
+	known := compactHosts.known[dir]
+	compactHosts.Unlock()
+	if !known {
+		return dialHost(ctx, dir)
+	}
+	conn, status, err := dialHostHandshake(ctx, dir, "hello.compact")
+	var coded *command.Error
+	if errors.As(err, &coded) && coded.Code == "protocol_mismatch" {
+		// The loaded host may have changed. This handshake has no effects;
+		// renegotiate before dispatching any operation or terminal input.
+		rememberCompactHost(dir, false)
+		return dialHost(ctx, dir)
+	}
+	return conn, status, err
+}
+
+func dialHostHandshake(ctx context.Context, dir, operation string) (net.Conn, *Status, error) {
+	cacheKey := dir
+	conn, dir, err := connectHostSocket(ctx, dir)
 	if err != nil {
 		return nil, nil, err
-	}
-	if err = testScope(dir); err != nil {
-		return nil, nil, err
-	}
-	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socketPath(dir))
-	if err != nil {
-		return nil, nil, failure("host_unavailable", "native terminal host is unavailable; start or inspect it explicitly")
 	}
 	ok := false
 	defer func() {
@@ -204,13 +248,8 @@ func dialHost(ctx context.Context, dir string) (net.Conn, *Status, error) {
 	}()
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	deadline := time.Now().Add(5 * time.Second)
-	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
-		deadline = d
-	}
-	_ = conn.SetDeadline(deadline)
 	ns := namespace(dir)
-	if err = writeFrame(conn, Request{Version: ProtocolVersion, Namespace: ns, Op: "hello"}); err != nil {
+	if err = writeFrame(conn, Request{Version: ProtocolVersion, Namespace: ns, Op: operation}); err != nil {
 		return nil, nil, err
 	}
 	var hello Response
@@ -223,8 +262,50 @@ func dialHost(ctx context.Context, dir string) (net.Conn, *Status, error) {
 	if hello.Status == nil || hello.Status.Version != ProtocolVersion || hello.Status.Namespace != ns || !identifier(hello.Status.Epoch) {
 		return nil, nil, failure("protocol_mismatch", "terminal host handshake differs; preserve its programs and use the client binary matching the loaded host")
 	}
+	if operation == "hello" {
+		rememberCompactHost(cacheKey, slices.Contains(hello.Status.Capabilities, "compact-hello-v1"))
+	}
 	ok = true
 	return conn, hello.Status, nil
+}
+
+func connectHostSocket(ctx context.Context, dir string) (net.Conn, string, error) {
+	dir, err := privateDir(dir, false)
+	if err != nil {
+		return nil, "", err
+	}
+	if err = testScope(dir); err != nil {
+		return nil, "", err
+	}
+	conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "unix", socketPath(dir))
+	if err != nil {
+		return nil, "", failure("host_unavailable", "native terminal host is unavailable; start or inspect it explicitly")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	_ = conn.SetDeadline(deadline)
+	return conn, dir, nil
+}
+
+// A stream can use an already-observed host epoch when explicitly advertised.
+// The host checks that exact epoch and all view/binding/writer fences before
+// granting the stream. No launch, stop, input or placement skips its handshake.
+func dialStreamHost(ctx context.Context, dir string, known *Status) (net.Conn, *Status, bool, error) {
+	if known == nil || RequireCapabilities(*known, "stream-hello-v1") != nil {
+		conn, status, err := dialHostMetadata(ctx, dir)
+		return conn, status, false, err
+	}
+	conn, canonical, err := connectHostSocket(ctx, dir)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if known.Namespace != namespace(canonical) || !identifier(known.Epoch) {
+		conn.Close()
+		return nil, nil, false, failure("protocol_mismatch", "known stream host identity differs")
+	}
+	return conn, known, true, nil
 }
 
 // Capabilities extend a frozen wire version. Check before sending an operation

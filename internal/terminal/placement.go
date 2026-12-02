@@ -380,19 +380,25 @@ type View struct {
 }
 
 func OpenView(ctx context.Context, dir, workspace string) (*View, error) {
-	return openView(ctx, dir, workspace, false)
+	return openView(ctx, dir, workspace, false, nil)
+}
+
+func OpenViewKnown(ctx context.Context, dir, workspace string, host Status) (*View, error) {
+	return openView(ctx, dir, workspace, false, &host)
 }
 
 // TakeoverView explicitly revokes the current human writer. It never stops or
 // restarts a program, replays input, changes a placement or resizes a PTY.
 func TakeoverView(ctx context.Context, dir, workspace string) (*View, error) {
-	return openView(ctx, dir, workspace, true)
+	return openView(ctx, dir, workspace, true, nil)
 }
-func openView(ctx context.Context, dir, workspace string, takeover bool) (*View, error) {
-	conn, status, err := dialHost(ctx, dir)
+func openView(ctx context.Context, dir, workspace string, takeover bool, known *Status) (*View, error) {
+	conn, status, direct, err := dialStreamHost(ctx, dir, known)
 	if err != nil {
 		return nil, err
 	}
+	stopDial := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stopDial()
 	capabilities := []string{"native-view-v1"}
 	if takeover {
 		capabilities = append(capabilities, "native-view-takeover-v1")
@@ -413,6 +419,9 @@ func openView(ctx context.Context, dir, workspace string, takeover bool) (*View,
 	}
 	if reply.Error != nil {
 		conn.Close()
+		if direct && reply.Error.Code == "protocol_mismatch" {
+			return openView(ctx, dir, workspace, takeover, nil)
+		}
 		return nil, reply.Error
 	}
 	if reply.View == nil || !identifier(reply.View.Token) || reply.View.WorkspaceID != workspace {
