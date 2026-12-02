@@ -71,6 +71,7 @@ type saved struct {
 	Environment   map[string]string `json:"environment"`
 	RequestKey    string            `json:"request_key"`
 	RequestHash   string            `json:"request_hash"`
+	ArgumentHash  string            `json:"argument_hash,omitempty"`
 	PaneIdentity  string            `json:"pane_identity,omitempty"`
 	LaunchPending bool              `json:"launch_pending,omitempty"`
 }
@@ -157,6 +158,7 @@ func unique(items []saved, ws, name string) error {
 func (m *Manager) Start(ctx context.Context, args StartArgs) (workspace.Process, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	requestedEnvironment := args.Environment
 	environment := map[string]string{}
 	for key, value := range m.Defaults {
 		environment[key] = value
@@ -217,10 +219,30 @@ func (m *Manager) Start(ctx context.Context, args StartArgs) (workspace.Process,
 	}
 	encoded, _ := json.Marshal(args)
 	hash := fmt.Sprintf("%x", sha256.Sum256(encoded))
+	requested := args
+	requested.Environment = requestedEnvironment
+	encoded, _ = json.Marshal(requested)
+	argumentHash := fmt.Sprintf("%x", sha256.Sum256(encoded))
 	if key != "" {
 		for _, item := range items {
 			if item.RequestKey == key {
-				if item.RequestHash != hash {
+				matches := item.ArgumentHash == argumentHash
+				if item.ArgumentHash == "" {
+					// Older receipts only hashed the effective launch environment.
+					// Reconstruct it from their saved values, rather than today's
+					// daemon defaults, while still checking explicit overrides.
+					legacy := args
+					legacy.Environment = make(map[string]string, len(item.Environment))
+					for key, value := range item.Environment {
+						legacy.Environment[key] = value
+					}
+					for key, value := range requestedEnvironment {
+						legacy.Environment[key] = value
+					}
+					encoded, _ := json.Marshal(legacy)
+					matches = item.RequestHash == fmt.Sprintf("%x", sha256.Sum256(encoded))
+				}
+				if !matches {
 					return workspace.Process{}, conflict("request ID was already used with different process arguments")
 				}
 				if item.LaunchPending || item.Process.State == "starting" {
@@ -238,7 +260,7 @@ func (m *Manager) Start(ctx context.Context, args StartArgs) (workspace.Process,
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	item := saved{Process: workspace.Process{ID: ID("proc"), WorkspaceID: w.ID, Name: args.Name, Kind: args.Kind, Command: args.Command, EnvironmentKeys: keys, Directory: args.Directory, State: "starting", ExitCode: -1, Owned: true, CreatedAt: now()}, Environment: args.Environment, RequestKey: key, RequestHash: hash, LaunchPending: true}
+	item := saved{Process: workspace.Process{ID: ID("proc"), WorkspaceID: w.ID, Name: args.Name, Kind: args.Kind, Command: args.Command, EnvironmentKeys: keys, Directory: args.Directory, State: "starting", ExitCode: -1, Owned: true, CreatedAt: now()}, Environment: args.Environment, RequestKey: key, RequestHash: hash, ArgumentHash: argumentHash, LaunchPending: true}
 	if err := m.save(ctx, &item); err != nil {
 		return item.Process, err
 	}
