@@ -184,7 +184,10 @@ the background. `attach` changes focus only as an explicit terminal action;
 `attach --json` or `invoke process.attach` returns coordinates without focusing.
 Exiting the core or UI leaves programs running. Restarting the daemon reconciles
 existing tagged panes and never automatically relaunches missing programs.
-Exited owned terminals retain their output and exit status until stopped/restarted.
+Exited owned terminals retain the output tmux captured and the exit status until
+stopped or restarted.
+Linux tmux builds before 3.6 that use libutempter can report an exited pane without
+its exit status. Upgrade to tmux 3.6 or later for the upstream child-exit fix.
 If a launch is interrupted before its outcome is saved, reconciliation keeps the
 terminal intact and reports `starting` with an uncertainty message. Inspect it
 with `attach` or `output`; explicitly stop it before restarting a live terminal.

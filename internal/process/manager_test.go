@@ -154,8 +154,28 @@ func TestRealNamedTerminalsLifecycleIsolationAndRecovery(t *testing.T) {
 	// Real arguments and environment values survive shell/tmux metacharacters.
 	marker := filepath.Join(base, "injected")
 	literal := "quote' ; $(touch " + marker + ") # #{session_name}"
-	short := invoke("process.start", process.StartArgs{WorkspaceID: ws, Name: "literal", Command: []string{"/bin/sh", "-c", `printf '%s\n' "$ST_LITERAL" "$1"; exit 7`, "sh", literal}, Environment: map[string]string{"ST_LITERAL": literal}})
-	deadline := time.Now().Add(3 * time.Second)
+	short := invoke("process.start", process.StartArgs{WorkspaceID: ws, Name: "literal", Command: []string{"/bin/sh", "-c", `printf '%s\n' "$ST_LITERAL" "$1"; IFS= read -r _; exit 7`, "sh", literal}, Environment: map[string]string{"ST_LITERAL": literal}})
+	readOutput := func() string {
+		t.Helper()
+		output, err := r.Invoke(ctx, "process.output", mustJSON(process.OutputArgs{ProcessID: short.ID}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output.(process.Output).Text
+	}
+	// tmux may close an immediately exiting pane before reading its last PTY
+	// bytes. Observe both lines before releasing the child, then check retention.
+	deadline := time.Now().Add(10 * time.Second)
+	for text := readOutput(); strings.Count(text, literal) != 2; text = readOutput() {
+		if time.Now().After(deadline) {
+			t.Fatalf("literal arguments did not reach the pane twice: %q", text)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := client.Run(ctx, "send-keys", "-t", short.PaneID, "Enter"); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := c.Refresh(ctx, "", core.Origin{Actor: "test"}); err != nil {
 			t.Fatal(err)
@@ -175,9 +195,8 @@ func TestRealNamedTerminalsLifecycleIsolationAndRecovery(t *testing.T) {
 		status, err := client.Run(ctx, "display-message", "-p", "-t", short.PaneID, "dead=#{pane_dead} status=#{pane_dead_status} signal=#{pane_dead_signal}")
 		t.Fatalf("exit not retained: %#v (tmux: %s, %v)", short, status, err)
 	}
-	output, err := r.Invoke(ctx, "process.output", mustJSON(process.OutputArgs{ProcessID: short.ID}))
-	if err != nil || !strings.Contains(output.(process.Output).Text, literal) {
-		t.Fatalf("literal output lost: %#v %v", output, err)
+	if text := readOutput(); strings.Count(text, literal) != 2 {
+		t.Fatalf("literal output was not retained after exit: %q", text)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatal("argument or environment was executed as shell code")
