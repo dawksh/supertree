@@ -189,8 +189,9 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && !strings.Contains(outer.text(), "workspace>")
 	})
 	send("\x1bz")
-	send("\x1bR\x1b[D\r")
-	time.Sleep(150 * time.Millisecond)
+	send("\x1bR")
+	await("resize mode", func() bool { return strings.Contains(outer.text(), "Resize: arrows") })
+	send("\x1b[D\r")
 	await("resize saved", func() bool { return strings.Contains(outer.text(), "Saved") })
 	send("\x1bu")
 	await("loan returned", func() bool {
