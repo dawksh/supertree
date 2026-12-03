@@ -96,6 +96,11 @@ assert_unchanged() {
   [ "$(cksum "$ST_PREFIX/st-lib-$ST_VERSION/st-next")" = "$before_core" ] || fail 'failed install replaced core'
   [ "$(cksum "$ST_CONFDIR/supertree.conf")" = "$before_conf" ] || fail 'failed install replaced bindings'
 }
+mkdir "$task_tmp/blocked" "$task_tmp/blocked/st"
+if ST_PREFIX="$task_tmp/blocked" ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/bad.out" 2>&1; then fail 'directory at command path accepted'; fi
+grep -q 'install file path is a directory' "$task_tmp/bad.out" || fail 'blocked command path not explained'
+[ -z "$(find "$task_tmp/blocked/st" -type f)" ] || fail 'blocked install wrote into command directory'
+[ ! -e "$task_tmp/blocked/st-lib-$ST_VERSION" ] || fail 'blocked install wrote modules'
 if ST_TEST_INTERRUPT=st-next-linux-arm64 ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/bad.out" 2>&1; then fail 'interrupted download accepted'; fi
 assert_unchanged
 export ST_TEST_OS=Linux ST_TEST_ARCH=riscv64
@@ -143,6 +148,26 @@ if ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/bad.out" 2>&1; then fail 
 assert_unchanged
 rm "$HOME/.local/bin/mv"
 [ -z "$(find "$ST_PREFIX" -name '.st*')" ] || fail 'failed install left staged files'
+
+# A termination after the modules move but before the command activates must
+# restore the previous pair, including when both builds use the same version.
+cat > "$HOME/.local/bin/mv" <<'MV'
+#!/bin/sh
+for arg in "$@"; do
+  case $arg in
+    */.st-lib.install.*)
+      "$ST_TEST_REAL_MV" "$@" || exit
+      kill -TERM "$PPID"
+      exit;;
+  esac
+done
+exec "$ST_TEST_REAL_MV" "$@"
+MV
+chmod +x "$HOME/.local/bin/mv"
+if ST_WITH_NEXT=1 "$task_repo/install.sh" > "$task_tmp/interrupted.out" 2>&1; then fail 'terminated install reported success'; fi
+assert_unchanged
+rm "$HOME/.local/bin/mv"
+[ -z "$(find "$ST_PREFIX" -name '.st*')" ] || fail 'terminated install left staged files'
 
 # Update inherits opt-in without ST_WITH_NEXT. Repair restores a lost core and
 # module directory using the third install-manifest line, before module loading.
@@ -199,7 +224,11 @@ grep -q 'st native' "$task_tmp/native-install.out" || fail 'native install has n
 # A partial manifest still recovers the selected mode from versioned modules.
 head -3 "$ST_PREFIX/st.install" > "$task_tmp/partial-manifest"
 cp "$task_tmp/partial-manifest" "$ST_PREFIX/st.install"
+printf 'if (\n' > "$ST_CONFDIR/config"
+cp "$ST_CONFDIR/config" "$task_tmp/broken-legacy-config"
 "$ST_PREFIX/st" repair > "$task_tmp/native-repair.out"
 [ "$(sed -n '4p' "$ST_PREFIX/st.install")" = native ] || fail 'repair forgot native installation mode'
+cmp -s "$task_tmp/broken-legacy-config" "$ST_CONFDIR/config" || fail 'native repair modified malformed legacy config'
+[ -z "$(find "$ST_CONFDIR" -name 'config.broken.*')" ] || fail 'native repair backed up legacy config'
 [ ! -e "$ST_TEST_LEGACY_CALLS" ] || fail 'native repair invoked a legacy tool'
 printf 'ok: optional core platforms, checksums, retention, failures, update, repair, guarded uninstall/opt-out and native-only installation\n'

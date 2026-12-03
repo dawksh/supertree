@@ -12,7 +12,7 @@ controls as a popup from its shell; closing them returns to that workspace.
 
 The Go core provides workspace inspection, a discoverable command registry, and
 an opt-in local daemon with durable identity and change subscriptions. Build it
-from this checkout with Go 1.24 or newer:
+from this checkout with Go 1.25 or newer:
 
 ```sh
 go build -o bin/st-next ./cmd/st-next

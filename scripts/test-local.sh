@@ -3,6 +3,14 @@
 set -euo pipefail
 
 test_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
+if [ "${SUPERTREE_TEST_REQUIRE_TERMINALS:-0}" = 1 ]; then
+  for test_dependency in tmux nvim fzf; do
+    command -v "$test_dependency" >/dev/null || {
+      printf 'test-local: required integration tool unavailable: %s\n' "$test_dependency" >&2
+      exit 1
+    }
+  done
+fi
 test_real_tmux=$(command -v tmux || true)
 test_sandbox=$(mktemp -d /tmp/st-local-tests.XXXXXX)
 cleanup_test_sandbox() {
@@ -138,6 +146,10 @@ fi
 mkdir -p "$test_sandbox/home/.config" "$test_sandbox/bin" "$test_sandbox/tmp" "$test_sandbox/sockets"
 export HOME="$test_sandbox/home" TMPDIR="$test_sandbox/tmp/"
 export XDG_CONFIG_HOME="$test_sandbox/home/.config"
+export XDG_STATE_HOME="$test_sandbox/home/.local/state"
+export XDG_DATA_HOME="$test_sandbox/home/.local/share"
+export XDG_CACHE_HOME="$test_sandbox/home/.cache"
+export NVIM_LOG_FILE="$test_sandbox/nvim.log"
 unset TMUX TMUX_PANE TMUX_TMPDIR TMUX_CONF
 while IFS= read -r test_var; do
   case $test_var in ST_*) unset "$test_var";; esac

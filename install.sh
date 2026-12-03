@@ -57,7 +57,7 @@ HARNESS_OVERRIDE=${ST_HARNESS:-}
 WINDOWS_OVERRIDE_SET=${ST_WINDOWS+x}
 WINDOWS_OVERRIDE=${ST_WINDOWS:-}
 CONFIG_BROKEN=0
-if [ "${ST_REPAIR:-0}" = 1 ] && [ -f "$CONFIG" ] && ! bash -n "$CONFIG"; then
+if [ "$INSTALL_MODE" = legacy ] && [ "${ST_REPAIR:-0}" = 1 ] && [ -f "$CONFIG" ] && ! bash -n "$CONFIG"; then
   CONFIG_BROKEN=1
   printf 'st: config has invalid shell syntax; it will be backed up and replaced\n' >&2
 fi
@@ -563,13 +563,33 @@ install_one() { # cmd, pm, logfile
 # ------------------------------------------------------------------ main
 
 tmpdir=$(mktemp -d)
-staged_command='' staged_modules=''
+staged_command='' staged_modules='' previous_modules='' backup_directory=''
+modules_destination="$PREFIX/st-lib-$VERSION"
 cleanup_install() {
+  # If the command was never activated, put its previous modules back.
+  # Keeping the staged paths lets this also cover signals between renames.
+  if [ -n "$staged_command" ] && [ -f "$staged_command" ]; then
+    if [ -n "$staged_modules" ] && [ ! -e "$staged_modules" ]; then
+      rm -rf -- "$modules_destination" || warn "could not remove incomplete modules at $modules_destination"
+    fi
+    if [ -n "$previous_modules" ] && { [ -e "$previous_modules" ] || [ -L "$previous_modules" ]; }; then
+      if [ -e "$modules_destination" ] || [ -L "$modules_destination" ] ||
+         ! mv -- "$previous_modules" "$modules_destination"; then
+        warn "could not restore previous modules; they are saved at $previous_modules"
+      fi
+    fi
+  elif [ -n "$previous_modules" ]; then
+    rm -rf -- "$previous_modules"
+  fi
+  [ -z "$backup_directory" ] || rmdir "$backup_directory" 2>/dev/null || true
   rm -rf "$tmpdir"
   [ -z "$staged_command" ] || rm -f -- "$staged_command"
   [ -z "$staged_modules" ] || rm -rf -- "$staged_modules"
 }
 trap cleanup_install EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 LOG="$tmpdir/install.log"
 
 title
@@ -687,7 +707,7 @@ tar -tzf "$tmpdir/st.tar.gz" | awk '
   { exit 1 }
 ' || die "downloaded st archive has unexpected paths"
 mkdir "$tmpdir/package"
-tar -xzf "$tmpdir/st.tar.gz" -C "$tmpdir/package" || die "could not unpack st from $BASE"
+tar --no-same-owner -xzf "$tmpdir/st.tar.gz" -C "$tmpdir/package" || die "could not unpack st from $BASE"
 head -1 "$tmpdir/package/st" | grep -q '^#!/usr/bin/env bash$' ||
   die "downloaded st does not look like a script"
 [ -f "$tmpdir/package/st-lib/00-core.sh" ] || die "downloaded st is missing its modules"
@@ -700,6 +720,12 @@ bash -n "$tmpdir/package/st" || die "downloaded st has invalid shell syntax"
 # without a source edit. Record the resolved release in the installed command.
 sed "s|^ST_VERSION='dev'$|ST_VERSION='$VERSION'|" "$tmpdir/package/st" > "$tmpdir/stamped"
 grep -qx "ST_VERSION='$VERSION'" "$tmpdir/stamped" || die "downloaded st has invalid version metadata"
+
+# mv treats an existing directory (including a symlink to one) as a destination
+# container, so reject these before changing any installed files or state.
+for destination in "$PREFIX/st" "$PREFIX/st.install" "$CONFDIR/channel"; do
+  [ ! -d "$destination" ] || die "install file path is a directory: $destination"
+done
 
 # The helper comes from the verified archive, so repair works with damaged modules.
 install_state=${ST_STATE:-$HOME/.local/state/supertree}
@@ -731,11 +757,6 @@ if [ "$WITH_NEXT" = 0 ] && [ "$HAD_NEXT" = 1 ] && [ -x "$PREFIX/st-lib-$previous
 fi
 
 mkdir -p "$PREFIX" "$CONFDIR"
-if [ "$CONFIG_BROKEN" = 1 ]; then
-  broken_backup=$(mktemp "$CONFIG.broken.XXXXXX")
-  mv "$CONFIG" "$broken_backup"
-  printf 'st: saved damaged config to %s\n' "$broken_backup" >&2
-fi
 staged_command=$(mktemp "$PREFIX/.st.install.XXXXXX")
 staged_modules=$(mktemp -d "$PREFIX/.st-lib.install.XXXXXX")
 install -m 0755 "$tmpdir/stamped" "$staged_command"
@@ -747,22 +768,17 @@ if [ "$WITH_NEXT" = 1 ]; then
   : > "$staged_modules/.with-next"
   [ "$INSTALL_MODE" != native ] || : > "$staged_modules/.native-install"
 fi
-previous_modules=''
-if [ -e "$PREFIX/st-lib-$VERSION" ]; then
-  previous_modules=$(mktemp -d "$PREFIX/.st-lib.previous.XXXXXX")
-  rmdir "$previous_modules"
-  mv "$PREFIX/st-lib-$VERSION" "$previous_modules"
+if [ -e "$modules_destination" ] || [ -L "$modules_destination" ]; then
+  backup_directory=$(mktemp -d "$PREFIX/.st-lib.previous.XXXXXX")
+  previous_modules="$backup_directory/modules"
+  mv -- "$modules_destination" "$previous_modules"
 fi
-if ! mv "$staged_modules" "$PREFIX/st-lib-$VERSION"; then
-  [ -z "$previous_modules" ] || mv "$previous_modules" "$PREFIX/st-lib-$VERSION"
+if ! mv -- "$staged_modules" "$modules_destination"; then
   die "could not install st modules"
 fi
 if ! mv -f "$staged_command" "$PREFIX/st"; then
-  rm -rf "$PREFIX/st-lib-$VERSION"
-  [ -z "$previous_modules" ] || mv "$previous_modules" "$PREFIX/st-lib-$VERSION"
   die "could not install st command"
 fi
-[ -z "$previous_modules" ] || rm -rf "$previous_modules"
 if [ -n "$previous_version" ] && [ "$previous_version" != "$VERSION" ] &&
   [ -d "$PREFIX/st-lib-$previous_version" ] && [ ! -L "$PREFIX/st-lib-$previous_version" ]; then
   rm -rf -- "$PREFIX/st-lib-$previous_version"
@@ -775,6 +791,11 @@ if [ "$WITH_NEXT" = 1 ]; then
   row "core" "${GRN}✔${R}" "$PREFIX/st-lib-$VERSION/st-next"
 fi
 
+if [ "$CONFIG_BROKEN" = 1 ]; then
+  broken_backup=$(mktemp "$CONFIG.broken.XXXXXX")
+  mv "$CONFIG" "$broken_backup"
+  printf 'st: saved damaged config to %s\n' "$broken_backup" >&2
+fi
 if [ "$INSTALL_MODE" = native ]; then
   row "native" "${GRN}✔${R}" "opt-in beta; tmux bindings and dotfiles untouched"
 elif [ "${ST_REPAIR:-0}" = 1 ] && [ "$CONFIG_BROKEN" = 0 ]; then

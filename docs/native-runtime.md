@@ -259,8 +259,9 @@ windows clip the working surface.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified
 Unicode, legacy modifier-key, bounded mode-table, alternate-history and scroll-margin patch; its MIT notice is
-retained. `experiments/terminal-stack/trial verify-source` checks that provenance. The core now requires Go 1.24.2+; its
-legacy Bubble Tea UI retains v1.3.10, with cellbuf v0.0.14 for ANSI compatibility.
+retained. `experiments/terminal-stack/trial verify-source` checks that provenance.
+The core requires Go 1.25 or newer. Its legacy Bubble Tea UI retains v1.3.10,
+with cellbuf v0.0.14 for ANSI compatibility.
 `third_party/bubbletea` contains that release's production source, module files
 and MIT license; only `tea_init.go` differs, moving its colour probe to
 `internal/tui.Run` before the legacy program acquires input.

@@ -271,3 +271,66 @@ func TestNativeRestartReceiptsRemainReconcilableAfterWorktreeMove(t *testing.T) 
 		t.Fatal("historical receipt lookup changed the current program")
 	}
 }
+
+func TestNativeRestartDoesNotAdoptAnotherRequestsGeneration(t *testing.T) {
+	f := stoppedNativeTerminal(t)
+	ctx := context.Background()
+	winner := f.restart("winning-restart", 1)
+	value, err := callNative(ctx, f.registry, "terminal.restart", winner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := value.(terminal.Info)
+	loser := f.restart("competing-restart", 1)
+	replacement := f.definition
+	replacement.Executable = filepath.Join(f.cwd, "missing-competing-program")
+	loser.Definition = &replacement
+	_, err = callNative(ctx, f.registry, "terminal.restart", loser)
+	var coded *command.Error
+	if !errors.As(err, &coded) || coded.Code != "conflict" {
+		t.Fatalf("competing restart received another request's success: %v", err)
+	}
+	value, err = callNative(ctx, f.registry, "terminal.restart", winner)
+	if err != nil || value.(terminal.Info).PID != running.PID {
+		t.Fatalf("retry did not confirm the winning restart: %v", err)
+	}
+	s, err := store.Open(f.options.StateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	docs, err := s.Documents(ctx, "native-terminal-intent-v1")
+	if err != nil || len(docs) != 2 {
+		t.Fatalf("competing restart recorded a launch intent: %d documents, %v", len(docs), err)
+	}
+
+	// Model a conflicting intent completed by an older controller. It must
+	// never supply the definition for a subsequent explicit restart.
+	sum := sha256.Sum256([]byte(f.workspaceID + "\x00" + loser.RequestID))
+	id := fmt.Sprintf("launch_%x", sum[:16])
+	launch := terminal.Launch{RequestID: id, TerminalID: running.TerminalID, Generation: running.Generation, Definition: replacement}
+	intent := map[string]any{"version": 1, "epoch": running.HostEpoch, "operation": "restart", "launch": launch, "complete": true, "info": running}
+	if _, err = s.PutDocument(ctx, "native-terminal-intent-v1", id, intent, 0); err != nil {
+		t.Fatal(err)
+	}
+	// An incomplete competing intent can survive a controller interruption.
+	// The live receipt must decide which generation definition to restart.
+	pending := f.restart("pending-competitor", 1)
+	sum = sha256.Sum256([]byte(f.workspaceID + "\x00" + pending.RequestID))
+	id = fmt.Sprintf("launch_%x", sum[:16])
+	launch.RequestID = id
+	intent = map[string]any{"version": 1, "epoch": "previous_host_epoch", "operation": "restart", "launch": launch, "complete": false, "info": terminal.Info{}}
+	if _, err = s.PutDocument(ctx, "native-terminal-intent-v1", id, intent, 0); err != nil {
+		t.Fatal(err)
+	}
+	pending.Definition = &replacement
+	value, err = callNative(ctx, f.registry, "terminal.restart", pending)
+	if err != nil || value.(terminal.Info).RequestID != id || value.(terminal.Info).State != "lost" || value.(terminal.Info).PID != 0 {
+		t.Fatalf("previous-epoch intent adopted a competing receipt: %+v, %v", value, err)
+	}
+	f.stop(t, running)
+	value, err = callNative(ctx, f.registry, "terminal.restart", f.restart("next-generation", 2))
+	if err != nil || value.(terminal.Info).Generation != 3 || value.(terminal.Info).State != "running" {
+		t.Fatalf("restart did not use the winning definition: %+v, %v", value, err)
+	}
+}

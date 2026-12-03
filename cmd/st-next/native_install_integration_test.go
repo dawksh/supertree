@@ -46,29 +46,39 @@ func TestNativeInstalledClientPreservesPrograms(t *testing.T) {
 		return string(out)
 	}
 	asset := filepath.Join(assets, "st-next-"+runtime.GOOS+"-"+runtime.GOARCH)
-	installVersion := "v0.0.0-packaging"
+	replacement := filepath.Join(base, "candidate-st-next")
+	installVersion := "v0.0.0-packaging-previous"
+	candidateVersion := "v0.0.0-packaging"
+	run("go", "build", "-o", asset, "-ldflags", "-X main.version="+installVersion, ".")
 	if prebuilt := os.Getenv("ST_TEST_NATIVE_BINARY"); prebuilt != "" {
 		version := strings.Fields(run(prebuilt, "--version"))
 		if len(version) < 2 || !strings.HasPrefix(version[1], "v") {
 			t.Fatal("installed lifecycle test needs a release-stamped prebuilt binary")
 		}
-		installVersion = version[1]
-		run("cp", prebuilt, asset)
+		candidateVersion = version[1]
+		run("cp", prebuilt, replacement)
 	} else {
-		run("go", "build", "-o", asset, "-ldflags", "-X main.version="+installVersion, ".")
+		run("go", "build", "-o", replacement, "-ldflags", "-X main.version="+candidateVersion, ".")
+	}
+	if installVersion == candidateVersion {
+		t.Fatal("installed lifecycle test needs distinct previous and candidate versions")
 	}
 	run("tar", "-czf", filepath.Join(assets, "st.tar.gz"), "-C", filepath.Join(checkout, "bin"), "st", "st-lib")
 	run("cp", filepath.Join(checkout, "tmux", "supertree.conf"), filepath.Join(assets, "supertree.conf"))
 	run("cp", filepath.Join(checkout, "install.sh"), filepath.Join(assets, "install.sh"))
-	checksums := exec.Command("shasum", "-a", "256", "st.tar.gz", "supertree.conf", "install.sh", filepath.Base(asset))
-	checksums.Dir = assets
-	sums, err := checksums.Output()
-	if err != nil {
-		t.Fatal(err)
+	writeChecksums := func() {
+		t.Helper()
+		checksums := exec.Command("shasum", "-a", "256", "st.tar.gz", "supertree.conf", "install.sh", filepath.Base(asset))
+		checksums.Dir = assets
+		sums, err := checksums.Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(assets, "SHA256SUMS"), sums, 0600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.WriteFile(filepath.Join(assets, "SHA256SUMS"), sums, 0600); err != nil {
-		t.Fatal(err)
-	}
+	writeChecksums()
 	write := func(path, text string, mode os.FileMode) {
 		t.Helper()
 		if err := os.WriteFile(path, []byte(text), mode); err != nil {
@@ -165,14 +175,27 @@ cp "$ST_INSTALL_TEST_ASSETS/${url##*/}" "$output"
 	_ = os.Remove(filepath.Join(home, "legacy-call"))
 	t.Setenv("ST_INSTALL_MODE", "native")
 	t.Setenv("ST_WITH_NEXT", "1")
-	// Same-version replacement/repair must retain a client and preserve the host.
+	// Replace the installed client with a different release build while the old
+	// host is still running. Both the candidate and retained client must attach.
+	run("cp", replacement, asset)
+	writeChecksums()
+	t.Setenv("ST_VERSION", candidateVersion)
 	run("bash", installer)
 	clients, err := filepath.Glob(filepath.Join(prefix, "st-native-clients", "*", "st"))
 	if err != nil || len(clients) == 0 {
 		t.Fatal("no retained client", err)
 	}
+	if version := run(st, "next", "--version"); !strings.Contains(version, candidateVersion+" ") {
+		t.Fatalf("installed candidate version: %s", version)
+	}
+	if version := run(clients[0], "next", "--version"); !strings.Contains(version, installVersion+" ") {
+		t.Fatalf("retained previous version: %s", version)
+	}
 	attach(st)
 	attach(clients[0])
+	// A same-version repair must also leave the candidate usable.
+	run("bash", installer)
+	attach(st)
 	hello, err := terminal.Call(ctx, hostDir, terminal.Request{Op: "hello"})
 	if err != nil || hello.Status.Epoch != before.Epoch || hello.Status.PID != before.PID || len(hello.Status.Terminals) != 1 || hello.Status.Terminals[0].PID != before.Terminals[0].PID || hello.Status.Terminals[0].Generation != before.Terminals[0].Generation {
 		t.Fatalf("install changed host/program identity: %v %+v", err, hello.Status)

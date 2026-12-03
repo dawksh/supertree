@@ -31,6 +31,11 @@ func privateTestDir(t *testing.T) string {
 func testHost(t *testing.T) (string, Status) {
 	t.Helper()
 	dir := privateTestDir(t)
+	return dir, testHostIn(t, dir)
+}
+
+func testHostIn(t *testing.T, dir string) Status {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	ready := make(chan struct{})
@@ -56,7 +61,7 @@ func testHost(t *testing.T) (string, Status) {
 		}
 	})
 	r := mustCall(t, dir, Request{Op: "hello"})
-	return dir, *r.Status
+	return *r.Status
 }
 func mustCall(t *testing.T, dir string, req Request) Response {
 	t.Helper()
@@ -252,6 +257,75 @@ func TestHostNoAdoptionOrRelaunchAfterEpochLoss(t *testing.T) {
 		t.Fatal(response.Error)
 	}
 	await(t, func() bool { _, e := os.Stat(filepath.Join(dir, "should-not-exist")); return e == nil })
+}
+
+func TestRecoveryHostProcess(t *testing.T) {
+	dir := os.Getenv("ST_RECOVERY_CRASH_HOST")
+	if dir == "" {
+		return
+	}
+	if err := ServeReady(context.Background(), dir, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHostSIGKILLPreservesLostReceiptWithoutReplayingLaunch(t *testing.T) {
+	dir := privateTestDir(t)
+	child := exec.Command(os.Args[0], "-test.run=^TestRecoveryHostProcess$")
+	child.Env = append(os.Environ(), "ST_RECOVERY_CRASH_HOST="+dir)
+	child.Stderr = os.Stderr
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waited := false
+	defer func() {
+		if !waited {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+	}()
+	var before *Status
+	await(t, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+		defer cancel()
+		response, err := Call(ctx, dir, Request{Op: "hello"})
+		before = response.Status
+		return err == nil
+	})
+	l := testLaunch(dir, "crashed_host", "printf x >> launch-count; read line")
+	result := mustCall(t, dir, Request{Op: "ensure", Epoch: before.Epoch, Launch: &l}).Info
+	if result.State != "running" || result.PID <= 0 {
+		t.Fatalf("terminal never started: %+v", result)
+	}
+	marker := filepath.Join(dir, "launch-count")
+	await(t, func() bool {
+		data, _ := os.ReadFile(marker)
+		return string(data) == "x"
+	})
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = child.Wait()
+	waited = true
+	after := testHostIn(t, dir)
+	if len(after.Terminals) != 1 || after.Epoch == before.Epoch ||
+		after.Terminals[0].State != "lost" || after.Terminals[0].PID != 0 {
+		t.Fatalf("replacement host inventory: %+v", after)
+	}
+	replay := mustCall(t, dir, Request{Op: "ensure", Epoch: after.Epoch, Launch: &l}).Info
+	if replay.State != "lost" || replay.PID != 0 || replay.HostEpoch != before.Epoch {
+		t.Fatalf("historical request became live: %+v", replay)
+	}
+	l.Generation++
+	l.RequestID = "operator_restart"
+	restart := mustCall(t, dir, Request{Op: "restart", Epoch: after.Epoch, Launch: &l}).Info
+	if restart.State != "running" || restart.HostEpoch != after.Epoch || restart.Generation != 2 {
+		t.Fatalf("explicit restart did not run on replacement host: %+v", restart)
+	}
+	await(t, func() bool {
+		data, _ := os.ReadFile(marker)
+		return string(data) == "xx"
+	})
 }
 
 func TestHostJournalFailuresDoNotDuplicateOrOrphan(t *testing.T) {
