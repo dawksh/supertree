@@ -252,8 +252,11 @@ cmd_dev_style() {
   tmux set-option -g status-style "fg=$UI_TEXT_T,bg=$UI_BAR_T"
   tmux set-option -g message-style "fg=$UI_TEXT_T,bg=$UI_TAB_T"
   tmux set-option -g status-right "#[fg=$UI_DIM_T]dev "
-  tmux list-sessions -F '#{session_name}'$'\037''#{@supertree_label}'$'\037''#{session_path}' 2>/dev/null |
-    while IFS=$'\037' read -r sess label path; do
+  # Prefix fields that may be empty so Bash's tab splitting keeps their columns.
+  tmux list-sessions -F '#{session_name}'$'\t''x#{@supertree_label}'$'\t''x#{session_path}' 2>/dev/null |
+    while IFS=$'\t' read -r sess label path; do
+      label=${label#x}
+      path=${path#x}
       case $sess in st-next-*)
         label="$(basename "$(main_worktree "$path")")/$(tree_branch "$path")"
         tmux set-option -t "=$sess:" @supertree_label "$label";;

@@ -166,7 +166,7 @@ func TestRealNamedTerminalsLifecycleIsolationAndRecovery(t *testing.T) {
 				short = p
 			}
 		}
-		if short.State == "exited" {
+		if short.State == "exited" && short.ExitCode != -1 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
