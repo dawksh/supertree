@@ -13,6 +13,7 @@ go -C "$bench_repo" test -c -o "$bench_build/workload.test" ./cmd/st-next
 bench_env=("ST_TEST_NATIVE_BINARY=$bench_build/st-next" "ST_NATIVE_PERF=1"
   "ST_NATIVE_PERF_OUTPUT=$bench_output/workload.json"
   "ST_NATIVE_PERF_REVISION=$(git -C "$bench_repo" rev-parse HEAD)"
+  "ST_NATIVE_PERF_MOTION=${ST_NATIVE_PERF_MOTION:-off}"
   "ST_NATIVE_PERF_SOAK_SECONDS=${ST_NATIVE_PERF_SOAK_SECONDS:-0}"
   "ST_NATIVE_PERF_TREES=${ST_NATIVE_PERF_TREES:-6}"
   "ST_NATIVE_PERF_SAMPLES=${ST_NATIVE_PERF_SAMPLES:-40}"
