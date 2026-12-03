@@ -80,7 +80,7 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		s.Fg, s.Bg = chromeColor(fg), chromeColor(bg)
 	}
 	switch kind {
-	case "brand", "pane-focus":
+	case "brand":
 		s.Attrs = uv.AttrBold
 	case "active", "tab-active", "selection", "danger-selected":
 		s.Attrs = uv.AttrBold
@@ -519,7 +519,8 @@ func (u *workspaceUI) paintPaneFrame(screen uv.Screen, place buffer.Placement) {
 		u.chromeRow(screen, buffer.Rect{X: r.X + 2, Y: r.Y, Width: width}, left, right, kind)
 		return
 	}
-	u.chrome(screen, r.X+2, r.Y, min(width, ansi.StringWidth(left)+2), " "+left+" ", kind)
+	shift := u.motion.headingOffset(place)
+	u.chrome(screen, r.X+3+shift, r.Y, min(r.Width-4-shift, ansi.StringWidth(left)+2), " "+left+" ", kind)
 }
 func (u *workspaceUI) paintEmptyPane(screen uv.Screen, rect buffer.Rect, title, detail string) {
 	u.paintPaneNotice(screen, rect, title, detail, "muted")

@@ -1,0 +1,105 @@
+package muxui
+
+import (
+	"testing"
+	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/terminal"
+)
+
+func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	u, screen := visualFixture(t, 141, 32, "dark")
+	final := placementByID(u.geometry, u.focus)
+	other := u.geometry.Panes[0]
+	old := final
+	old.Rect = other.Rect
+	before := buffer.Geometry{Panes: []buffer.Placement{old}}
+
+	u.beginPaneMotion(paneMotionMove, before, old.PaneID)
+	if u.motion.kind != 0 {
+		t.Fatal("motion should be opt-in")
+	}
+	u.config.Theme.Motion = "subtle"
+	u.beginPaneMotion(paneMotionMove, before, old.PaneID)
+	if u.motion.target != final || u.motion.shift != -2 {
+		t.Fatalf("move cue did not use the final placement and direction: %+v", u.motion)
+	}
+
+	start := time.Now()
+	u.motion.advance(start, false)
+	if !u.motion.started.IsZero() {
+		t.Fatal("animation started before the final child frame was ready")
+	}
+	u.motion.advance(start, true)
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	rect := final.Rect
+	startCell := screen.CellAt(rect.X, rect.Y+1)
+	if startCell.Style.Attrs&uv.AttrBold == 0 {
+		t.Fatal("first frame did not emphasize the start of the destination edge")
+	}
+	child := paneContentRect(rect)
+	text, style := screen.CellAt(child.X, child.Y+1).Content, screen.CellAt(child.X, child.Y+1).Style
+
+	u.motion.advance(start.Add(3*paneMotionFrame), true)
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if screen.CellAt(rect.X, rect.Y+1).Style.Attrs&uv.AttrBold != 0 ||
+		screen.CellAt(rect.X, rect.Y+rect.Height-2).Style.Attrs&uv.AttrBold == 0 {
+		t.Fatal("edge cue did not travel")
+	}
+	cell := screen.CellAt(child.X, child.Y+1)
+	if cell.Content != text || cell.Style != style {
+		t.Fatal("motion changed the child frame")
+	}
+	u.motion.advance(start.Add(paneMotionFrames*paneMotionFrame), true)
+	if u.motion != (paneMotion{}) {
+		t.Fatal("motion did not become idle after four updates")
+	}
+}
+
+func TestPositionOnlyMoveSendsNoPTYResize(t *testing.T) {
+	u, _ := visualFixture(t, 141, 32, "dark")
+	u.view = &terminal.View{}
+	u.data.Host.Epoch = "fixture"
+	for i := range u.data.Host.Terminals {
+		u.data.Host.Terminals[i].HostEpoch = "fixture"
+	}
+	for _, place := range u.geometry.Panes {
+		binding := terminal.Binding{TerminalID: place.TerminalID, Location: buffer.Location{WorkspaceID: u.workspace, TabID: u.tab, PaneID: place.PaneID}}
+		u.data.Bindings = append(u.data.Bindings, binding)
+		p := u.panes[place.PaneID]
+		p.binding = binding
+		p.target = terminal.Target{TerminalID: place.TerminalID, Generation: 1}
+		p.queue = make(chan paneInput, 2)
+	}
+	tab := u.currentTab()
+	split := &tab.Nodes[2]
+	split.Children = []string{"right", "left"}
+	u.draft = &tab
+	u.reconcile()
+	for _, place := range u.geometry.Panes {
+		p := u.panes[place.PaneID]
+		if p.placement != place || len(p.queue) != 0 {
+			t.Fatalf("move did not update placement without resizing: %+v", place)
+		}
+	}
+	split.Ratio = 61
+	u.reconcile()
+	for _, place := range u.geometry.Panes {
+		p := u.panes[place.PaneID]
+		if len(p.queue) != 1 {
+			t.Fatalf("expected one resize for final dimensions, got %d", len(p.queue))
+		}
+		cmd, want := <-p.queue, paneContentRect(place.Rect)
+		if cmd.width != want.Width || cmd.height != want.Height || cmd.resizeID != 1 {
+			t.Fatalf("resize used intermediate geometry: %+v, want %+v", cmd, want)
+		}
+	}
+}

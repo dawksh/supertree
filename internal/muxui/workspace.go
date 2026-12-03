@@ -229,7 +229,6 @@ func (p *livePane) resize(width, height int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	id := p.desiredResize + 1
-	p.desiredResize = id
 	select {
 	case p.queue <- paneInput{width: max(2, min(width, terminal.MaxColumns)), height: max(2, min(height, terminal.MaxRows)), resizeID: id}:
 		p.desiredResize = id
@@ -303,6 +302,7 @@ type workspaceReply struct {
 	then           func(error)
 	focus          string
 	workspace, tab string
+	motion         paneMotionKind
 }
 type viewReply struct {
 	epoch uint64
@@ -353,6 +353,7 @@ type workspaceUI struct {
 	notify                         chan struct{}
 	width, height                  int
 	geometry                       buffer.Geometry
+	motion                         paneMotion
 	menu                           *picker
 	copy                           *copyView
 	outerBlurred                   bool
@@ -474,9 +475,16 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	timer.Stop()
 	defer timer.Stop()
 	var paint <-chan time.Time
-	var lastPaint time.Time
+	var lastPaint, paintAt time.Time
 	awaitingFrame := true
 	awaitingSince := time.Now()
+	schedulePaint := func(delay time.Duration) {
+		at := time.Now().Add(delay)
+		if paint == nil || at.Before(paintAt) {
+			timer.Reset(delay)
+			paint, paintAt = timer.C, at
+		}
+	}
 	dirty := func() {
 		delay := max(0, time.Until(lastPaint.Add(time.Second/60)))
 		// A navigation's first authoritative frame must not wait behind an
@@ -492,10 +500,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				delay = max(delay, time.Until(awaitingSince.Add(50*time.Millisecond)))
 			}
 		}
-		if paint == nil || delay == 0 {
-			timer.Reset(delay)
-			paint = timer.C
-		}
+		schedulePaint(delay)
 	}
 	dirty()
 	for {
@@ -509,6 +514,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			u.message = "Could not save recent buffers: " + err.Error()
 			dirty()
 		case <-viewDone:
+			u.motion = paneMotion{}
 			u.closePanes()
 			u.view = nil
 			u.message = "View disconnected; detach and reconnect to reclaim input"
@@ -540,6 +546,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 		case err := <-o.errors:
 			return err
 		case <-o.winch:
+			u.motion = paneMotion{}
 			awaitingFrame = true
 			awaitingSince = time.Now()
 			if err = u.resize(); err != nil {
@@ -553,11 +560,15 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			paint = nil
 			lastPaint = time.Now()
 			readyAtStart := u.framesReady()
+			u.motion.advance(lastPaint, readyAtStart)
 			if err = u.paint(); err != nil {
 				return err
 			}
 			if readyAtStart {
 				awaitingFrame = false
+			}
+			if !u.motion.started.IsZero() {
+				schedulePaint(u.motion.untilNextFrame(lastPaint))
 			}
 		case v := <-u.viewReplies:
 			if v.epoch != u.viewEpoch {
@@ -597,6 +608,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			if r.mutation {
 				u.pending = false
 				u.longTask, u.detachAnyway = "", false
+				u.motion = paneMotion{}
 			}
 			if r.err != nil {
 				u.message = r.err.Error()
@@ -605,13 +617,26 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				for _, w := range r.data.Workspaces {
 					u.workspaces[w.ID] = w
 				}
+				oldGeometry, oldFocus := u.geometry, u.focus
+				localChange := r.mutation && r.workspace == u.workspace && r.tab == u.tab
 				if r.mutation {
 					u.message = "Saved"
-					if r.workspace == u.workspace && r.tab == u.tab && r.focus != "" {
+					if localChange && r.focus != "" {
 						u.focus = r.focus
 					}
 				}
 				u.reconcile()
+				if localChange && r.motion == paneMotionReturn && !slices.ContainsFunc(u.geometry.Panes, func(p buffer.Placement) bool { return p.PaneID == u.focus }) {
+					// A return from this tab removes the focused leaf. Select an
+					// actual survivor before the client accepts the next key.
+					u.focus = firstLeaf(u.currentTab())
+				}
+				if localChange {
+					if r.motion != 0 && !slices.Equal(oldGeometry.Panes, u.geometry.Panes) {
+						awaitingFrame, awaitingSince = true, time.Now()
+					}
+					u.beginPaneMotion(r.motion, oldGeometry, oldFocus)
+				}
 			}
 			if r.quiet && r.err == nil {
 				u.message = ""
@@ -633,6 +658,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			if u.view != nil {
 				select {
 				case <-u.view.Done():
+					u.motion = paneMotion{}
 					u.closePanes()
 					u.view = nil
 					u.message = "View disconnected; detach and reconnect to reclaim input"
@@ -649,6 +675,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 		case e := <-o.events:
 			switch e := e.(type) {
 			case uv.KeyPressEvent:
+				u.motion = paneMotion{}
 				beforeWorkspace, beforeTab, beforeFocus := u.workspace, u.tab, u.focus
 				beforeSidebar, beforeZoom := u.sidebarWidth(), u.zoom
 				u.key(e.Key())
@@ -661,6 +688,10 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				}
 				dirty()
 			case uv.PasteEvent:
+				if u.motion.kind != 0 {
+					u.motion = paneMotion{}
+					dirty()
+				}
 				if u.copy != nil {
 					if u.copy.searching {
 						u.copy.searchText(e.Content)
@@ -674,6 +705,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				u.outerBlurred = false
 				dirty()
 			case uv.BlurEvent:
+				u.motion = paneMotion{}
 				u.outerBlurred = true
 				dirty()
 			}
@@ -890,6 +922,9 @@ func (u *workspaceUI) reconcile() {
 		return
 	}
 	u.geometry = geometry
+	if u.motion.kind != 0 && placementByID(geometry, u.motion.target.PaneID) != u.motion.target {
+		u.motion = paneMotion{}
+	}
 	wanted := map[string]bool{}
 	for _, place := range geometry.Panes {
 		if place.Placeholder {
@@ -942,8 +977,8 @@ func (u *workspaceUI) reconcile() {
 		} else if p.placement.Rect != place.Rect {
 			oldRect := p.placement.Rect
 			p.placement = place
-			if !u.readOnly && info.State == "running" {
-				content := paneContentRect(place.Rect)
+			oldContent, content := paneContentRect(oldRect), paneContentRect(place.Rect)
+			if !u.readOnly && info.State == "running" && (oldContent.Width != content.Width || oldContent.Height != content.Height) {
 				if !p.resize(content.Width, content.Height) {
 					p.placement.Rect = oldRect
 					u.message = "Pane input queue is full; resize pending"
@@ -1044,6 +1079,7 @@ func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
 		return
 	}
 	wid, tab := u.workspace, u.tab
+	motion := motionForMutation(method, args.Change.Operation)
 	record := u.recordSubmission(method, args)
 	panes := []*livePane{}
 	for _, p := range u.panes {
@@ -1060,7 +1096,7 @@ func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
 		if err == nil {
 			d, err = readNativeSession(u.ctx, u.socket)
 		}
-		return workspaceReply{data: d, err: err, mutation: true, focus: focus, workspace: wid, tab: tab, then: record}
+		return workspaceReply{data: d, err: err, mutation: true, focus: focus, workspace: wid, tab: tab, then: record, motion: motion}
 	}
 	select {
 	case u.requests <- task:
@@ -1607,6 +1643,7 @@ func (u *workspaceUI) paint() error {
 	_ = screen.HideCursor()
 	for _, place := range u.geometry.Panes {
 		u.paintPaneFrame(screen, place)
+		u.paintPaneMotion(screen, place)
 		rect := paneContentRect(place.Rect)
 		p := u.panes[place.PaneID]
 		label := "Not started / unavailable"
