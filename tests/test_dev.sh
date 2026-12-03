@@ -113,7 +113,11 @@ task_send_options=$("$task_checkout/dev" tmux list-commands | sed -n '/^send-key
 if [[ "$task_send_options" = *K* && "$task_send_options" = *'-c target-client'* ]]; then
   task_shell=$("$task_checkout/dev" tmux display-message -p -t '=supertree:shell' '#{pane_id}')
   task_sidebar=$("$task_checkout/dev" tmux split-window -hb -d -t '=supertree:shell' -P -F '#{pane_id}' 'sleep 60')
-  "$task_checkout/dev" tmux set-option -p -t "$task_sidebar" @st_sidebar 1
+  # The background refresher also runs with ST_SIDEBAR=0. Stamp the fixture
+  # before marking it as a sidebar so the refresher won't replace its sleep.
+  task_sidebar_code=$(cat "$task_checkout/.dev/bin/st" "$task_checkout/bin/st-lib/"*.sh | cksum)
+  "$task_checkout/dev" tmux set-option -p -t "$task_sidebar" @st_sidebar_code "$task_sidebar_code" \; \
+    set-option -p -t "$task_sidebar" @st_sidebar 1
   mkfifo "$task_tmp/client-input"
   exec 3<> "$task_tmp/client-input"
   "$task_checkout/.dev/bin/tmux" -C attach-session -t '=supertree' <&3 > "$task_tmp/client-output" 2>&1 &

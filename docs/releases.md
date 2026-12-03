@@ -40,7 +40,9 @@ run. Rebuilds need their own acceptance record.
 ## Packaging and automation
 
 Pull requests to `main` run Go and shell tests on Ubuntu and macOS with tmux,
-Neovim and a pinned fzf. CI uses the Go toolchain pinned in `.go-version`,
+Neovim and a pinned fzf. Linux release and CI checks use a checksum-pinned tmux
+build with the [child-exit fix](https://github.com/tmux/tmux/commit/fa5f3cef3d651b0eb9abfa77fc37ccade81679b5).
+CI uses the Go toolchain pinned in `.go-version`,
 scans source with `govulncheck`, and verifies the checksums and scans all four
 cross-built release binaries. The Go 1.26 release toolchain supports macOS 12
 and later. Review the native platform requirements when updating the Go pin
