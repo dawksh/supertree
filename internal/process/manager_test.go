@@ -172,7 +172,8 @@ func TestRealNamedTerminalsLifecycleIsolationAndRecovery(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	if short.State != "exited" || short.ExitCode != 7 {
-		t.Fatalf("exit not retained: %#v", short)
+		status, err := client.Run(ctx, "display-message", "-p", "-t", short.PaneID, "dead=#{pane_dead} status=#{pane_dead_status} signal=#{pane_dead_signal}")
+		t.Fatalf("exit not retained: %#v (tmux: %s, %v)", short, status, err)
 	}
 	output, err := r.Invoke(ctx, "process.output", mustJSON(process.OutputArgs{ProcessID: short.ID}))
 	if err != nil || !strings.Contains(output.(process.Output).Text, literal) {
