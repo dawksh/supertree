@@ -49,6 +49,11 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		t.Skip("real Neovim is required")
 	}
 	base := t.TempDir()
+	motionConfig := filepath.Join(base, "appearance.toml")
+	if err := os.WriteFile(motionConfig, []byte("version=1\n[theme]\nname='dark'\nmotion='subtle'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_NATIVE_CONFIG", motionConfig)
 	binary := nativeWorkspaceBinary(t, base)
 	repo := filepath.Join(base, "repo")
 	if err = os.Mkdir(repo, 0700); err != nil {
@@ -187,6 +192,17 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	send("\x1bl")
 	send("_SAME_EDITOR")
 	await("right input", func() bool { return strings.Contains(outer.text(), "_SAME_EDITOR") })
+	for _, move := range []struct{ key, first, second string }{
+		{"\x1bH", "● Nvim", "○ Shell"},
+		{"\x1bL", "○ Shell", "● Nvim"},
+	} {
+		send(move.key)
+		await("pane moved with the same editor focus", func() bool {
+			text := outer.text()
+			first, second := strings.Index(text, move.first), strings.Index(text, move.second)
+			return first >= 0 && second > first && strings.Contains(text, "_SAME_EDITOR")
+		})
+	}
 	send("\x1bz")
 	await("zoom", func() bool {
 		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && !strings.Contains(outer.text(), "workspace>")
@@ -204,6 +220,8 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	})
 	time.Sleep(100 * time.Millisecond)
 	await("return source", func() bool { return !strings.Contains(outer.text(), "WORKSPACE_UNSAVED") })
+	send("printf 'AFTER_%s\\n' RETURN\r")
+	await("return restored the surviving pane's input", func() bool { return strings.Contains(outer.text(), "AFTER_RETURN") })
 	send("\x1b2")
 	await("returned unsaved", func() bool {
 		return strings.Contains(outer.text(), "Nvim [2]") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "_SAME_EDITOR")

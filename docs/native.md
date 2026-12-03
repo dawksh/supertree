@@ -197,6 +197,7 @@ the same versioned file:
 prefix = "ctrl+x"  # Optional; no prefix is enabled by default.
 [theme]
 name = "ansi"      # Follow your terminal palette; dark, light or plain override it.
+motion = "off"     # Set to "subtle" for short pane move, split, merge and return cues.
 [sidebar]
 visible = true
 width = 27         # 16-60 columns
@@ -240,8 +241,10 @@ keys and pasted text filter it, while Escape/Ctrl-g cancel. Tab and pane focus
 are remembered per buffer for this client. Navigation works while the control
 daemon is offline and never runs Git or saves a layout.
 Chrome uses the shared Supertree theme and textual focus/status cues;
-`ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation uses
-instant changes, without animation timers. By default the host retains at most
+`ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation switches
+immediately. Optional pane motion briefly highlights a committed pane edge
+after its screen is ready. Typing, another action or resizing clears the cue.
+Plain and `NO_COLOR` modes use immediate feedback. By default the host retains at most
 24 terminal IDs, including stopped programs, and 4,096 historical launch receipts.
 A stopped host can be configured for up to 128 retained terminals; admission also
 requires sufficient memory reservation (see [host capacity](native-runtime.md#capacity-and-dependencies)).

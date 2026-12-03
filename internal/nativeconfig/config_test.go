@@ -62,12 +62,12 @@ func TestTabOrderFollowsConfiguredTabsOrDefaults(t *testing.T) {
 }
 
 func TestResumeEnvThemeAndSidebarAreValidatedWithLocations(t *testing.T) {
-	good := "version=1\n[theme]\nname='light'\n[sidebar]\nvisible=false\nwidth=30\n[programs.agent]\nrole='agent'\nfresh_argv=['/bin/sh','-c','fresh']\nresume_argv=['/bin/sh','-c','resume']\ncwd='.'\nenv={ AGENT_MODE='x' }\n"
+	good := "version=1\n[theme]\nname='light'\nmotion='subtle'\n[sidebar]\nvisible=false\nwidth=30\n[programs.agent]\nrole='agent'\nfresh_argv=['/bin/sh','-c','fresh']\nresume_argv=['/bin/sh','-c','resume']\ncwd='.'\nenv={ AGENT_MODE='x' }\n"
 	c, err := Decode(strings.NewReader(good))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.ThemeName() != "light" || c.SidebarVisible() || c.Sidebar.Width != 30 {
+	if c.ThemeName() != "light" || c.Theme.Motion != "subtle" || c.SidebarVisible() || c.Sidebar.Width != 30 {
 		t.Fatalf("theme/sidebar lost: %+v", c)
 	}
 	root := t.TempDir()
@@ -86,10 +86,11 @@ func TestResumeEnvThemeAndSidebarAreValidatedWithLocations(t *testing.T) {
 		t.Fatal("resolved resume without resume_argv")
 	}
 	for bad, want := range map[string]string{
-		"version=1\n[theme]\nname='neon'\n": "theme.name",
-		"version=1\n[sidebar]\nwidth=3\n":   "sidebar.width",
-		"version=1\n[sidebar]\ncolor=1\n":   "unknown field sidebar.color",
-		"version=1\n\nversion=2\n":          "line 3",
+		"version=1\n[theme]\nname='neon'\n":                                               "theme.name",
+		"version=1\n[theme]\nmotion='animate'\n":                                          "theme.motion",
+		"version=1\n[sidebar]\nwidth=3\n":                                                 "sidebar.width",
+		"version=1\n[sidebar]\ncolor=1\n":                                                 "unknown field sidebar.color",
+		"version=1\n\nversion=2\n":                                                        "line 3",
 		strings.Replace(good, "resume_argv=['/bin/sh'", "resume_argv=['']+['/bin/sh'", 1): "line",
 		strings.Replace(good, "AGENT_MODE='x'", "'A=B'='x'", 1):                           "programs.agent",
 	} {

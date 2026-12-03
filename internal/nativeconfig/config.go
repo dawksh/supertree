@@ -30,7 +30,8 @@ type Keyboard struct {
 	Profile string `toml:"profile,omitempty"`
 }
 type Theme struct {
-	Name string `toml:"name,omitempty"`
+	Name   string `toml:"name,omitempty"`
+	Motion string `toml:"motion,omitempty"`
 }
 type Sidebar struct {
 	Visible *bool `toml:"visible,omitempty"`
@@ -165,6 +166,9 @@ func Decode(r io.Reader) (Config, error) {
 	}
 	if !slices.Contains(themes, c.Theme.Name) {
 		return Config{}, fmt.Errorf("theme.name: use dark, light, ansi or plain")
+	}
+	if c.Theme.Motion != "" && c.Theme.Motion != "off" && c.Theme.Motion != "subtle" {
+		return Config{}, fmt.Errorf("theme.motion: use off or subtle")
 	}
 	if c.Sidebar.Width != 0 && (c.Sidebar.Width < 16 || c.Sidebar.Width > 60) {
 		return Config{}, fmt.Errorf("sidebar.width: use 16 through 60 columns")
