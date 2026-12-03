@@ -256,15 +256,16 @@ background jobs. The durable retired identity and launch replay guards remain.
 Interrupted retirement metadata cleanup reconciles on the next native session;
 it never stops a program implicitly.
 
-The native workbench uses a two-row header with a worktree breadcrumb and
-numbered tabs. The sidebar lists repositories and worktrees; the footer keeps
-one help hint, with navigation instructions shown only while navigating.
+The workbench puts the worktree breadcrumb and numbered tabs on one row when
+space permits. The sidebar groups worktrees by repository, and the footer shows
+the effective picker and help shortcuts when idle.
 Terminal counts, branding, decorative text and repeated shortcut lists stay out
 of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
-sidebar lists each worktree on one row. Pane headers show the program and loan
-origin, with process state shown when it needs attention; they reserve their own
-row outside the PTY screen.
+sidebar lists each worktree on one row. Pane outlines distinguish the focused
+program. Split panes show program labels and cross-worktree loan origins.
+Process state appears when it needs attention. At compact sizes the chrome
+releases the side and bottom border cells for terminal content.
 Programs that exit on their own keep their final output. Option-x confirms a
 stop and removes the pane after its jobs exit; if graceful stop fails, the pane
 stays and force close is a separate confirmation in Option-o. A merged or
@@ -289,8 +290,8 @@ remain searchable and appear in details.
 Native mode follows your terminal's palette by default: foreground, background,
 and ANSI focus/status colours come from your terminal profile. An explicit
 `theme.name` takes precedence over `ST_THEME`; with neither set, it uses `ansi`.
-Optional dark and light themes use neutral workspace surfaces and one muted cyan
-focus accent; repository headings and decorative marks stay neutral. Program cells retain
+Optional dark and light themes use neutral workspace surfaces and a muted violet
+focus accent. Repository headings and decorative marks stay neutral. Program cells retain
 both their explicit colours and terminal-default inheritance. ANSI/plain modes
 leave chrome backgrounds to the terminal; plain/`NO_COLOR` removes owned chrome colours
 and retains text markers and inverse selection. The terminal application still

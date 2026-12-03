@@ -254,7 +254,7 @@ func TestTabStripKeepsSelectedSlotVisibleAndPickerFitsTinyScreen(t *testing.T) {
 	for x := 0; x < u.width; x++ {
 		line += screen.CellAt(x, u.tabRow()).Content
 	}
-	if !strings.Contains(line, "32 program32") {
+	if !strings.Contains(line, "program32 [32]") {
 		t.Fatal("selected tab was scrolled out of view", line)
 	}
 	for _, size := range [][2]int{{1, 1}, {2, 2}, {20, 4}} {
@@ -310,7 +310,7 @@ func TestPickerListsRecentFirstAndRemembersItAcrossOpens(t *testing.T) {
 	for _, item := range u.menu.items[:3] {
 		order = append(order, strings.Fields(item.label)[0])
 	}
-	if strings.Join(order, ",") != "second,third,main" || !strings.Contains(u.menu.items[2].label, "(current)") || u.menu.selected != 0 {
+	if strings.Join(order, ",") != "second,third,main" || !strings.HasSuffix(u.menu.items[2].label, " ●") || u.menu.selected != 0 {
 		t.Fatalf("picker order = %v (selected %d)", order, u.menu.selected)
 	}
 	press := uv.Key{Code: uv.KeyEnter}

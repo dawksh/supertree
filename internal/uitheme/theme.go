@@ -25,6 +25,7 @@ type Theme struct {
 
 type WorkspacePalette struct {
 	Canvas, Surface, Raised, Selection, Text, Muted, Border, Accent string
+	Rail, Focus                                                     string
 	TerminalDefaults                                                bool
 }
 
@@ -41,11 +42,12 @@ func Named(name string) Theme {
 	if name == "ansi" {
 		dark = []string{"6", "3", "4", "2", "8", "1", "3", "5", "8"}
 	}
-	// Native chrome uses a nearly neutral ramp and one restrained accent.
+	// Native chrome follows the terminal by default. Explicit palettes give
+	// the rail, workspace and focused pane distinct surfaces and edges.
 	// Keep these separate from the legacy picker and program colour roles.
-	t.Workspace = WorkspacePalette{Canvas: "#121417", Surface: "#191b1d", Raised: "#222427", Selection: "#262f34", Text: "#dcdee2", Muted: "#9c9ea2", Border: "#6d6f72", Accent: "#8fc3dd"}
+	t.Workspace = WorkspacePalette{Canvas: "#17171e", Surface: "#1c1b24", Rail: "#22202c", Raised: "#282633", Selection: "#363047", Text: "#e9e6f1", Muted: "#ada8be", Border: "#7a718c", Accent: "#c7b6ff", Focus: "#a796d3"}
 	if name == "light" {
-		t.Workspace = WorkspacePalette{Canvas: "#f3f5f9", Surface: "#f9fcff", Raised: "#e9ebef", Selection: "#d8e3e9", Text: "#27292c", Muted: "#595b5e", Border: "#6f7275", Accent: "#275970"}
+		t.Workspace = WorkspacePalette{Canvas: "#fbf9fd", Surface: "#eae7f0", Rail: "#e4e0ed", Raised: "#f0edf5", Selection: "#e4daf9", Text: "#292437", Muted: "#585167", Border: "#81748e", Accent: "#573a91", Focus: "#7957a7"}
 	}
 	if name == "ansi" || t.Plain {
 		t.Workspace = WorkspacePalette{TerminalDefaults: true}

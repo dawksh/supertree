@@ -38,6 +38,8 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		bg = p.Surface
 	case "surface", "tab":
 		fg, bg = p.Muted, p.Surface
+	case "rail":
+		fg, bg = p.Muted, p.Rail
 	case "raised", "disabled":
 		fg, bg = p.Muted, p.Raised
 	case "overlay":
@@ -50,9 +52,14 @@ func (u *workspaceUI) style(kind string) uv.Style {
 	case "selection":
 		bg = p.Selection
 	case "repo":
-		fg, bg = p.Text, p.Surface
+		fg, bg = p.Muted, p.Rail
 	case "border":
-		fg = p.Border
+		fg, bg = p.Border, p.Surface
+	case "pane-focus":
+		fg, bg = p.Focus, p.Surface
+		if p.TerminalDefaults {
+			fg = fmt.Sprint(t.Accent.GetForeground())
+		}
 	case "surface-border":
 		fg, bg = p.Border, p.Surface
 	case "overlay-border":
@@ -73,16 +80,13 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		s.Fg, s.Bg = chromeColor(fg), chromeColor(bg)
 	}
 	switch kind {
-	case "brand":
+	case "brand", "pane-focus":
 		s.Attrs = uv.AttrBold
 	case "active", "tab-active", "selection", "danger-selected":
 		s.Attrs = uv.AttrBold
 		if p.TerminalDefaults {
 			s.Attrs |= uv.AttrReverse
 		}
-	}
-	if kind == "tab-active" {
-		s.Underline = uv.UnderlineSingle
 	}
 	return s
 }
@@ -190,12 +194,32 @@ func (u *workspaceUI) tabLabel(tab buffer.Tab) string {
 	return tab.Name
 }
 func (u *workspaceUI) headerRows() int {
-	if u.height >= 6 {
-		return 2
+	if u.height < 6 {
+		return min(1, u.height)
 	}
-	return min(1, u.height)
+	if u.compactBar() {
+		return 1
+	}
+	return 2
 }
 func (u *workspaceUI) tabRow() int { return max(0, u.headerRows()-1) }
+
+// Keep the header height stable as program names are discovered or changed.
+func (u *workspaceUI) compactBar() bool {
+	saved := u.saved()
+	return saved != nil && len(saved.Buffer.Tabs) <= 4 && u.width-u.workspaceLeft() >= 32+16*len(saved.Buffer.Tabs)
+}
+
+func (u *workspaceUI) breadcrumb() string {
+	if w, ok := u.workspaces[u.workspace]; ok && w.RepositoryPath != "" {
+		branch := w.Branch
+		if branch == "" {
+			branch = w.Label
+		}
+		return " ⑂ " + filepath.Base(w.RepositoryPath) + " / " + branch
+	}
+	return " " + u.workspaceLabel(u.workspace)
+}
 func (u *workspaceUI) workspaceLabel(id string) string {
 	if w, ok := u.workspaces[id]; ok {
 		if w.Label != "" {
@@ -224,54 +248,49 @@ func (u *workspaceUI) locationLabel(location buffer.Location) string {
 	return label
 }
 func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
-	area := u.contentArea()
-	for y := 0; y < u.headerRows(); y++ {
-		u.chrome(screen, 0, y, u.width, "", "surface")
-	}
-	if u.headerRows() > 1 {
-		location := " " + u.workspaceLabel(u.workspace)
-		if w, ok := u.workspaces[u.workspace]; ok {
-			repo := filepath.Base(w.RepositoryPath)
-			branch := w.Branch
-			if branch == "" {
-				branch = w.Label
-			}
-			location = " " + repo + " / " + branch
+	x := u.workspaceLeft()
+	width := max(0, u.width-x)
+	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.headerRows()}, u.style("surface"))
+	if u.compactBar() {
+		tabs := u.paintTabs(screen, buffer.Rect{X: x + 24, Width: width - 24}, true)
+		u.chrome(screen, x, 0, tabs-x-1, u.breadcrumb(), "surface")
+	} else {
+		if u.headerRows() > 1 {
+			u.chrome(screen, x, 0, width, u.breadcrumb(), "surface")
 		}
-		u.chromeRow(screen, buffer.Rect{X: area.X, Y: 0, Width: area.Width}, location, "", "surface")
+		u.paintTabs(screen, buffer.Rect{X: x, Width: width}, false)
 	}
-	u.paintTabs(screen, area)
 	u.paintSidebar(screen)
-	for _, pane := range u.geometry.Panes {
-		r := pane.Rect
-		if r.X > area.X {
-			for y := r.Y; y < r.Y+r.Height; y++ {
-				u.chrome(screen, r.X-1, y, 1, "│", "border")
-			}
-		}
-		if r.Y > area.Y {
-			u.chrome(screen, r.X, r.Y-1, r.Width, strings.Repeat("─", max(0, r.Width)), "border")
-		}
-	}
 }
-func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect) {
+
+func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, rightAlign bool) int {
 	saved := u.saved()
-	if saved == nil {
-		return
+	if saved == nil || area.Width == 0 {
+		return area.X
 	}
-	labels := make([]string, len(saved.Buffer.Tabs))
-	active := 0
+	type tabCell struct {
+		label, slot string
+		width       int
+	}
+	labels := make([]tabCell, len(saved.Buffer.Tabs))
+	active, total := 0, 0
 	for i, t := range saved.Buffer.Tabs {
-		labels[i] = u.ownedText(fmt.Sprintf(" %d %s ", i+1, u.tabLabel(t)))
+		label, slot := u.ownedText(u.tabLabel(t)), fmt.Sprintf(" [%d] ", i+1)
+		labels[i] = tabCell{label, slot, min(22, 1+len(slot)+ansi.StringWidth(label))}
+		total += labels[i].width
 		if t.ID == u.tab {
 			active = i
 		}
+	}
+	if rightAlign && total < area.Width {
+		area.X += area.Width - total
+		area.Width = total
 	}
 	start := 0
 	for start < active {
 		n := 0
 		for i := start; i <= active; i++ {
-			n += ansi.StringWidth(labels[i])
+			n += labels[i].width
 		}
 		if n <= area.Width-2 {
 			break
@@ -284,18 +303,25 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect) {
 		u.chrome(screen, x, y, 2, "‹ ", "tab")
 		x += 2
 	}
-	for i := start; i < len(labels) && x < u.width; i++ {
+	end := area.X + area.Width
+	for i := start; i < len(labels) && x < end; i++ {
 		kind := "tab"
 		if i == active {
 			kind = "tab-active"
 		}
-		width := min(u.width-x, ansi.StringWidth(labels[i]))
-		u.chrome(screen, x, y, width, labels[i], kind)
+		label := labels[i]
+		width := min(end-x, label.width)
+		text := " " + label.label
+		if room := width - len(label.slot) - 1; room > 0 {
+			text = " " + ansi.Truncate(label.label, room, u.ellipsis()) + label.slot
+		}
+		u.chrome(screen, x, y, width, text, kind)
 		x += width
-		if x >= u.width && i+1 < len(labels) {
-			u.chrome(screen, u.width-1, y, 1, "›", "tab")
+		if x >= end && i+1 < len(labels) && i != active {
+			u.chrome(screen, end-1, y, 1, "›", "tab")
 		}
 	}
+	return area.X
 }
 
 type sidebarRow struct{ text, right, id, kind string }
@@ -306,21 +332,21 @@ func (u *workspaceUI) sidebarRows() []sidebarRow {
 	for _, e := range u.bufferEntries() {
 		if e.Repo != repo || len(rows) == 0 {
 			if len(rows) > 0 {
-				rows = append(rows, sidebarRow{kind: "surface"})
+				rows = append(rows, sidebarRow{kind: "rail"})
 			}
 			repo = e.Repo
 			label := filepath.Base(repo)
 			if label == "." || label == "" {
 				label = "Repository"
 			}
-			rows = append(rows, sidebarRow{text: " " + label, kind: "repo"})
+			rows = append(rows, sidebarRow{text: " ▱ " + label, kind: "repo"})
 		}
-		prefix, kind := "  ", "surface"
+		prefix, kind := "  ⑂ ", "rail"
 		if e.ID == u.workspace {
-			prefix, kind = "▸ ", "active"
+			kind = "active"
 		}
 		if u.sidebarFocused && e.ID == u.sidebarSelection {
-			prefix, kind = "> ", "selection"
+			prefix, kind = "  ▸ ", "selection"
 		}
 		right := ""
 		if e.State != "available" {
@@ -335,12 +361,12 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	if width == 0 || u.height < 3 {
 		return
 	}
-	fillChrome(screen, buffer.Rect{Width: width, Height: u.height - 1}, u.style("surface"))
-	title := "Buffers"
+	fillChrome(screen, buffer.Rect{Width: width, Height: u.height - 1}, u.style("rail"))
+	title := "Worktrees"
 	if u.sidebarFocused {
-		title = "[Buffers]"
+		title = "[Worktrees]"
 	}
-	u.chrome(screen, 0, 0, width, " "+title, "surface")
+	u.chrome(screen, 0, 0, width, " "+title, "rail")
 	startY := 1
 	rows := u.sidebarRows()
 	room := max(0, u.height-1-startY)
@@ -369,10 +395,10 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 		u.chromeRow(screen, buffer.Rect{Y: startY + i - start, Width: width}, r.text, r.right, r.kind)
 	}
 	if start > 0 && room > 0 {
-		u.chrome(screen, width-2, startY, 1, "↑", "surface")
+		u.chrome(screen, width-2, startY, 1, "↑", "rail")
 	}
 	if start+room < len(rows) && room > 0 {
-		u.chrome(screen, width-2, startY+room-1, 1, "↓", "surface")
+		u.chrome(screen, width-2, startY+room-1, 1, "↓", "rail")
 	}
 	if u.width >= 72 {
 		for y := 0; y < u.height-1; y++ {
@@ -381,11 +407,19 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	}
 }
 
-// A header consumes a reserved row, never the first row of the child screen.
-// Tiny panes retain their entire content rectangle instead of unusable chrome.
+func framedPane(rect buffer.Rect) bool { return rect.Width >= 26 && rect.Height >= 8 }
+
+// Pane chrome owns its perimeter. Compact panes keep their usable rows and
+// columns. Painting, cursor placement and PTY sizing share this calculation.
 func paneContentRect(rect buffer.Rect) buffer.Rect {
+	frame := framedPane(rect)
 	if rect.Height >= 3 {
 		rect.Y++
+		rect.Height--
+	}
+	if frame {
+		rect.X++
+		rect.Width -= 2
 		rect.Height--
 	}
 	return rect
@@ -401,7 +435,7 @@ func (u *workspaceUI) terminalInfo(id string) terminal.Info {
 func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 	name := u.programLabel(place.TerminalID)
 	if name == "" {
-		name = u.currentTab().Name
+		name = u.tabLabel(u.currentTab())
 	}
 	if name == "" {
 		name = "terminal"
@@ -418,8 +452,8 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 	origin := ""
 	for _, b := range u.data.Buffers.Buffers {
 		for _, loan := range b.Buffer.Loans {
-			if loan.TerminalID == place.TerminalID && !place.Placeholder {
-				origin = " ← " + u.workspaceLabel(loan.Source.WorkspaceID)
+			if loan.TerminalID == place.TerminalID && !place.Placeholder && loan.Source.WorkspaceID != u.workspace {
+				origin = u.workspaceLabel(loan.Source.WorkspaceID)
 			}
 		}
 	}
@@ -442,22 +476,50 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 	if disconnected {
 		state = "disconnected"
 	}
-	marker := "  "
-	if place.PaneID == u.focus {
-		marker = "▸ "
+	if origin != "" {
+		if state != "" {
+			state += " · "
+		}
+		state += origin
 	}
-	return marker + name + origin, state
+	marker := "○ "
+	if place.PaneID == u.focus && !u.sidebarFocused {
+		marker = "● "
+	}
+	return marker + name, state
 }
-func (u *workspaceUI) paintPaneHeader(screen uv.Screen, place buffer.Placement) {
-	if paneContentRect(place.Rect) == place.Rect {
+func (u *workspaceUI) paintPaneFrame(screen uv.Screen, place buffer.Placement) {
+	r := place.Rect
+	if paneContentRect(r) == r {
 		return
 	}
-	kind := "raised"
+	kind, edge := "raised", "border"
 	if place.PaneID == u.focus && !u.sidebarFocused {
-		kind = "active"
+		kind, edge = "active", "pane-focus"
 	}
 	left, right := u.paneHeading(place)
-	u.chromeRow(screen, buffer.Rect{X: place.Rect.X, Y: place.Rect.Y, Width: place.Rect.Width}, left, right, kind)
+	if !framedPane(r) {
+		u.chromeRow(screen, r, left, right, kind)
+		return
+	}
+	line := strings.Repeat("─", r.Width-2)
+	u.chrome(screen, r.X, r.Y, r.Width, "╭"+line+"╮", edge)
+	u.chrome(screen, r.X, r.Y+r.Height-1, r.Width, "╰"+line+"╯", edge)
+	stroke := uv.Cell{Content: u.ownedText("│"), Width: 1, Style: u.style(edge)}
+	for y := r.Y + 1; y < r.Y+r.Height-1; y++ {
+		screen.SetCell(r.X, y, &stroke)
+		screen.SetCell(r.X+r.Width-1, y, &stroke)
+	}
+	// An ordinary solo pane already has a tab label above it.
+	if len(u.geometry.Panes) == 1 && right == "" {
+		return
+	}
+	width := r.Width - 4
+	if right != "" {
+		u.chromeRow(screen, buffer.Rect{X: r.X + 2, Y: r.Y, Width: width}, left, right, kind)
+		return
+	}
+	u.chrome(screen, r.X+2, r.Y, min(width, ansi.StringWidth(left)+2), " "+left+" ", kind)
 }
 func (u *workspaceUI) paintEmptyPane(screen uv.Screen, rect buffer.Rect, title, detail string) {
 	u.paintPaneNotice(screen, rect, title, detail, "muted")
@@ -506,7 +568,7 @@ func (u *workspaceUI) ownedText(text string) string {
 	}
 	text = strings.NewReplacer("\n", " ", "\t", " ").Replace(uitheme.Clean(text))
 	if u.theme.ASCII {
-		return strings.NewReplacer("·", "|", "↑", "^", "↓", "v", "…", "~", "–", "-", "›", ">", "‹", "<", "▸", ">", "✳", "*", "│", "|", "─", "-", "╭", "+", "╮", "+", "╰", "+", "╯", "+", "┬", "+", "┼", "+", "×", "x", "←", "<").Replace(text)
+		return strings.NewReplacer("·", "|", "↑", "^", "↓", "v", "…", "~", "–", "-", "›", ">", "‹", "<", "▸", ">", "✳", "*", "│", "|", "─", "-", "╭", "+", "╮", "+", "╰", "+", "╯", "+", "┬", "+", "┼", "+", "×", "x", "←", "<", "⑂", "-", "▱", "+", "○", "o", "●", "*").Replace(text)
 	}
 	return text
 }

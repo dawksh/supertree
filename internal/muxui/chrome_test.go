@@ -41,6 +41,7 @@ func visualFixture(t testing.TB, width, height int, name string) (*workspaceUI, 
 	}
 	for i := range u.data.Buffers.Buffers {
 		doc := &u.data.Buffers.Buffers[i].Buffer
+		doc.Tabs = append(doc.Tabs[:1], buffer.Tab{ID: "editor", Name: "Nvim"}, doc.Tabs[1])
 		for _, suffix := range []string{"agent", "editor", "shell"} {
 			id := doc.WorkspaceID + suffix
 			doc.Terminals = append(doc.Terminals, buffer.Terminal{ID: id})
@@ -200,8 +201,12 @@ func TestWorkspaceHeadersReserveChildRowsAndPreserveExplicitColors(t *testing.T)
 			t.Fatal("pane header overlaps child content")
 		}
 	}
-	if !strings.Contains(screenLine(s, u.tabRow()), "1 Codex") || strings.Contains(strings.ToLower(screenLine(s, u.tabRow())), "agent") {
+	bar := screenLine(s, u.tabRow())
+	if !strings.Contains(bar, "Codex [1]") || strings.Contains(strings.ToLower(bar), "agent") {
 		t.Fatal("active tab must show only its number and program label")
+	}
+	if u.headerRows() != 1 || !strings.Contains(bar, "supertree / feat/native-mux") {
+		t.Fatalf("wide workspace should fit the worktree and program tabs on one row: %q", bar)
 	}
 }
 func sameColor(a, b color.Color) bool {
@@ -219,13 +224,13 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 		u := navigationFixture()
 		theme := uitheme.Named(name)
 		u.theme = &theme
-		for _, kind := range []string{"text", "surface", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected"} {
+		for _, kind := range []string{"text", "surface", "rail", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 4.5 {
 				t.Errorf("%s %s: contrast %.2f < 4.5", name, kind, ratio)
 			}
 		}
-		for _, kind := range []string{"border", "surface-border", "overlay-border"} {
+		for _, kind := range []string{"border", "pane-focus", "surface-border", "overlay-border"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 3 {
 				t.Errorf("%s %s: contrast %.2f < 3", name, kind, ratio)
@@ -243,11 +248,22 @@ func TestWorkspaceKeepsRepositoryNeutralAndFocusDistinct(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := u.theme.Workspace
-		if !sameColor(screen.CellAt(1, 1).Style.Fg, chromeColor(p.Text)) {
+		if !sameColor(screen.CellAt(1, 1).Style.Fg, chromeColor(p.Muted)) {
 			t.Errorf("%s: repository heading used a competing accent", name)
 		}
-		if !sameColor(screen.CellAt(u.sidebarWidth()+2, u.tabRow()).Style.Fg, chromeColor(p.Accent)) {
+		bar := screenLine(screen, u.tabRow())
+		at := strings.Index(bar, "Codex [1]")
+		if at < 0 || !sameColor(screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Fg, chromeColor(p.Accent)) {
 			t.Errorf("%s: active tab lost the workspace focus accent", name)
+		}
+		for _, pane := range u.geometry.Panes {
+			want := p.Border
+			if pane.PaneID == u.focus {
+				want = p.Focus
+			}
+			if border := screen.CellAt(pane.Rect.X, pane.Rect.Y+1); border.Content != "│" || !sameColor(border.Style.Fg, chromeColor(want)) {
+				t.Errorf("%s: pane %s lost its frame or focus treatment", name, pane.PaneID)
+			}
 		}
 	}
 }
@@ -354,8 +370,9 @@ func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
 			}
 		}
 	}
-	style := screen.CellAt(u.sidebarWidth()+2, u.tabRow()).Style
-	if style.Attrs&uv.AttrReverse == 0 {
+	bar := screenLine(screen, u.tabRow())
+	at := strings.Index(bar, "Codex [1]")
+	if at < 0 || screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Attrs&uv.AttrReverse == 0 {
 		t.Fatal("terminal palette mode lost its visible focus treatment")
 	}
 }
@@ -410,6 +427,7 @@ func TestNativeVisualStates(t *testing.T) {
 	}{
 		{"terminal", "ansi", 140, 40, false, false}, {"terminal-picker", "ansi", 120, 32, true, false},
 		{"dark", "dark", 140, 40, false, false}, {"light", "light", 140, 40, false, false},
+		{"solo", "dark", 140, 40, false, false},
 		{"picker", "dark", 120, 32, true, false}, {"narrow", "dark", 60, 20, false, false},
 		{"sidebar", "dark", 60, 20, false, true}, {"plain", "plain", 100, 28, true, false},
 		{"tiny", "dark", 20, 4, true, false},
@@ -437,6 +455,10 @@ func TestNativeVisualStates(t *testing.T) {
 			case "empty":
 				u.panes = map[string]*livePane{}
 				u.geometry.Panes = nil
+			case "solo":
+				u.geometry.Panes = u.geometry.Panes[:1]
+				u.geometry.Panes[0].Rect = u.contentArea()
+				u.focus = u.geometry.Panes[0].PaneID
 			case "read-only":
 				u.readOnly = true
 			case "error":

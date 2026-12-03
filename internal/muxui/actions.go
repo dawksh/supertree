@@ -46,7 +46,7 @@ func actionCatalog() []clientAction {
 		{ID: "macro.save", Title: "Save last recording to native config"},
 		{ID: "macro.cancel", Title: "Cancel queued workflow steps (keeps issued work)"},
 		{ID: "macro.result", Title: "Inspect last workflow result / recovery details"},
-		{ID: "buffer.pick", Title: "Switch buffer", Keys: []string{"alt+w"}},
+		{ID: "buffer.pick", Title: "Switch worktree", Keys: []string{"alt+w"}},
 		{ID: "buffer.next", Title: "Next buffer", Keys: []string{"alt+j"}},
 		{ID: "buffer.previous", Title: "Previous buffer", Keys: []string{"alt+k"}},
 		{ID: "buffer.last", Title: "Return to last buffer", Keys: []string{"alt+tab"}},

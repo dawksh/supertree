@@ -1295,7 +1295,7 @@ func (u *workspaceUI) bufferPicker() {
 		entry := entry
 		label := entry.Label
 		if entry.ID == u.workspace {
-			label += "  (current)"
+			label += " ●"
 		}
 		state := entry.State
 		if state == "available" {
@@ -1311,7 +1311,7 @@ func (u *workspaceUI) bufferPicker() {
 		items = append(items, menuItem{label: label, meta: state, detail: entry.Path, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.selectBuffer(entry.ID) }})
 	}
 	items = append(items, menuItem{label: "New worktree...", action: "buffer.new"})
-	u.menu = &picker{title: "Switch buffer", items: items}
+	u.menu = &picker{title: "Switch worktree", items: items}
 }
 
 func (u *workspaceUI) returnPane() {
@@ -1429,12 +1429,12 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 			}
 		}
 	}
-	title := "Start, merge or borrow"
+	title := "Split pane"
 	if crossOnly {
-		title = "Borrow from another buffer"
+		title = "Borrow a program"
 	}
 	if mergeOnly {
-		title = "Merge an existing local tab"
+		title = "Merge a tab"
 	}
 	u.menu = &picker{title: title, items: items}
 }
@@ -1601,12 +1601,12 @@ func (u *workspaceUI) paint() error {
 		}
 		return screen.Flush()
 	}
-	defaults := u.style("text")
+	defaults := u.style("surface")
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, defaults)
 	u.paintChrome(screen)
 	_ = screen.HideCursor()
 	for _, place := range u.geometry.Panes {
-		u.paintPaneHeader(screen, place)
+		u.paintPaneFrame(screen, place)
 		rect := paneContentRect(place.Rect)
 		p := u.panes[place.PaneID]
 		label := "Not started / unavailable"
@@ -1684,8 +1684,11 @@ func (u *workspaceUI) paint() error {
 	if u.readOnly {
 		footer = strings.TrimSuffix("READ ONLY · "+footer, " · ")
 	}
-	hint := u.keyHint("help") + " help "
+	hint := u.keyHint("help") + " Keys "
 	if u.menu != nil {
+		hint = ""
+	} else if footer == "" {
+		footer = u.keyHint("buffer.pick") + " Switch  " + strings.TrimSpace(hint)
 		hint = ""
 	}
 	u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, hint, "surface")
