@@ -2,14 +2,16 @@
 # Build release assets locally. This script never tags, uploads or publishes.
 set -euo pipefail
 
-package_release() { # source directory, output directory, version, commit
-  local src=$1 assets=$2 version=$3 revision=$4 target goos goarch asset
+package_release() ( # source directory, output directory, version, commit
+  local src=$1 output=$2 version=$3 revision=$4 target goos goarch asset assets
   local -a names=(st st.tar.gz install.sh supertree.conf)
   case $version in ''|*[!A-Za-z0-9._-]*) printf 'invalid package version: %s\n' "$version" >&2; return 1;; esac
   case $revision in ''|*[!a-fA-F0-9]*) printf 'invalid package commit: %s\n' "$revision" >&2; return 1;; esac
-  mkdir -p "$assets" || return 1
-  assets=$(cd "$assets" && pwd -P) || return 1
+  mkdir -p "$output" || return 1
+  output=$(cd "$output" && pwd -P) || return 1
   src=$(cd "$src" && pwd -P) || return 1
+  assets=$(mktemp -d "$output/.st-package.XXXXXX") || return 1
+  trap 'rm -rf -- "$assets"' EXIT
 
   # Keep the shell bundle usable by existing installers and legacy upgraders.
   # macOS tar otherwise adds AppleDouble metadata entries which are neither
@@ -36,15 +38,26 @@ package_release() { # source directory, output directory, version, commit
       names+=("$asset")
     done
   fi
-  # Write checksums last: an interrupted or failed build cannot leave a new
-  # manifest that appears to describe a complete release.
+  # Keep the previous package intact until the next one is built and checksummed.
   (
     cd "$assets" || exit 1
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "${names[@]}"
     else shasum -a 256 "${names[@]}"; fi
-  ) > "$assets/SHA256SUMS.new" || return 1
-  mv "$assets/SHA256SUMS.new" "$assets/SHA256SUMS"
-}
+  ) > "$assets/SHA256SUMS" || return 1
+
+  for asset in "${names[@]}" SHA256SUMS; do
+    [ ! -d "$output/$asset" ] || {
+      printf 'release asset path is a directory: %s\n' "$output/$asset" >&2
+      return 1
+    }
+  done
+  # Withdraw the old manifest before replacing assets. The final rename
+  # publishes the new manifest only after every new asset is in place.
+  rm -f -- "$output/SHA256SUMS" || return 1
+  for asset in "${names[@]}" SHA256SUMS; do
+    mv -f -- "$assets/$asset" "$output/$asset" || return 1
+  done
+)
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] || {

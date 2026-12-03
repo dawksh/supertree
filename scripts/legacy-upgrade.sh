@@ -36,7 +36,7 @@ tar -tzf "$tmp/st.tar.gz" | awk '
   { exit 1 }
 ' || { printf 'st: invalid modular release archive\n' >&2; exit 1; }
 mkdir "$tmp/package"
-tar -xzf "$tmp/st.tar.gz" -C "$tmp/package"
+tar --no-same-owner -xzf "$tmp/st.tar.gz" -C "$tmp/package"
 [ -f "$tmp/package/st-lib/00-core.sh" ] ||
   { printf 'st: modular release is missing its modules\n' >&2; exit 1; }
 head -1 "$tmp/package/st" | grep -qx '#!/usr/bin/env bash'

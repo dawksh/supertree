@@ -18,7 +18,7 @@ while [ "$#" -gt 0 ]; do
   case $1 in -o) output=$2; shift 2;; *) shift;; esac
 done
 if [ "${ST_TEST_FAIL_BUILD:-}" = "$GOOS/$GOARCH" ]; then exit 1; fi
-printf 'fake executable %s/%s\n' "$GOOS" "$GOARCH" > "$output"
+printf 'fake executable %s/%s %s\n' "$GOOS" "$GOARCH" "${ST_TEST_BINARY_REVISION:-original}" > "$output"
 chmod +x "$output"
 GO
 chmod +x "$task_tmp/tools/go"
@@ -51,6 +51,13 @@ if ST_TEST_FAIL_BUILD=linux/arm64 package_release "$task_repo" "$task_tmp/failed
   fail 'build failure accepted'
 fi
 [ ! -e "$task_tmp/failed/SHA256SUMS" ] || fail 'failed release has a checksum manifest'
+if ST_TEST_BINARY_REVISION=changed ST_TEST_FAIL_BUILD=linux/arm64 \
+  package_release "$task_repo" "$task_tmp/assets with spaces" v1.2.4 abc123 > /dev/null; then
+  fail 'rebuild failure accepted'
+fi
+(cd "$task_tmp/assets with spaces" && shasum -a 256 -c SHA256SUMS > /dev/null) ||
+  fail 'failed rebuild corrupted the previous release assets'
+[ -z "$(find "$task_tmp" -name '.st-package.*')" ] || fail 'packaging left staged files'
 if package_release "$task_repo" "$task_tmp/invalid" 'v1;bad' abc123 > /dev/null 2>&1; then fail 'invalid version accepted'; fi
 if package_release "$task_repo" "$task_tmp/invalid" v1.0.0 'bad commit' > /dev/null 2>&1; then fail 'invalid commit accepted'; fi
 printf 'ok: release platform matrix, metadata, shell compatibility, checksums and build failures\n'

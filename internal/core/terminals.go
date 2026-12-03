@@ -183,6 +183,29 @@ func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch,
 	if err = terminal.RequireCapabilities(*status, "launch-receipts-v1"); err != nil {
 		return terminal.Info{}, err
 	}
+	var result *terminal.Info
+	mayLaunch := true
+	for _, info := range status.Terminals {
+		if info.TerminalID != l.TerminalID {
+			continue
+		}
+		mayLaunch = info.Generation < l.Generation
+		if info.Generation == l.Generation {
+			// All competing restarts of a terminal target the same next
+			// generation. Only the winning request owns its outcome.
+			if info.RequestID == l.RequestID && info.WorkspaceID == l.Definition.WorkspaceID {
+				if exists {
+					copy := info
+					result = &copy
+				}
+			} else if !exists || intent.Epoch == status.Epoch {
+				return terminal.Info{}, &command.Error{Code: "conflict", Message: "terminal generation belongs to another launch request"}
+			}
+		} else if !exists && !mayLaunch {
+			return terminal.Info{}, &command.Error{Code: "conflict", Message: "terminal generation has already advanced"}
+		}
+		break
+	}
 	if !exists {
 		count, err := c.store.CountDocuments(ctx, terminalIntentKind)
 		if err != nil {
@@ -195,19 +218,6 @@ func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch,
 		revisions[id], err = c.store.PutDocument(ctx, terminalIntentKind, id, intent, 0)
 		if err != nil {
 			return terminal.Info{}, err
-		}
-	}
-	var result *terminal.Info
-	mayLaunch := true
-	for _, info := range status.Terminals {
-		if info.TerminalID != l.TerminalID {
-			continue
-		}
-		mayLaunch = info.Generation < l.Generation
-		if info.Generation == l.Generation {
-			copy := info
-			result = &copy
-			break
 		}
 	}
 	if intent.Epoch != status.Epoch {
@@ -229,7 +239,8 @@ func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch,
 		}
 		result = response.Info
 	}
-	if result == nil {
+	if result == nil || result.RequestID != l.RequestID || result.TerminalID != l.TerminalID ||
+		result.Generation != l.Generation || result.WorkspaceID != l.Definition.WorkspaceID {
 		return terminal.Info{}, &command.Error{Code: "invalid_state", Message: "native host did not return a terminal outcome"}
 	}
 	intent.Info, intent.Complete = *result, true
@@ -281,23 +292,58 @@ func (c *Core) restartTerminal(ctx context.Context, args TerminalActionArgs) (te
 	if err != nil {
 		return terminal.Info{}, err
 	}
+	var candidates []terminal.Launch
 	for _, intent := range intents {
 		l := intent.Launch
+		if intent.Complete && intent.Info.RequestID != l.RequestID {
+			// Older control daemons could record another restart's outcome
+			// under a competing request. Its definition never ran.
+			continue
+		}
 		if l.TerminalID == args.Target.TerminalID && l.Generation == args.Target.Generation && l.Definition.WorkspaceID == args.WorkspaceID {
-			id := intentID(args.WorkspaceID, args.RequestID)
-			l.RequestID = id
-			l.Generation++
-			if args.Definition != nil {
-				if err := args.Definition.Validate(); err != nil {
-					return terminal.Info{}, err
-				}
-				if args.Definition.WorkspaceID != args.WorkspaceID || args.Definition.Directory != l.Definition.Directory {
-					return terminal.Info{}, &command.Error{Code: "invalid_arguments", Message: "replacement definition must keep the same workspace and directory"}
-				}
-				l.Definition = *args.Definition
-			}
-			return c.ensureTerminal(ctx, id, l, "restart")
+			candidates = append(candidates, l)
 		}
 	}
-	return terminal.Info{}, &command.Error{Code: "not_found", Message: "terminal has no known launch definition for that generation"}
+	if len(candidates) == 0 {
+		return terminal.Info{}, &command.Error{Code: "not_found", Message: "terminal has no known launch definition for that generation"}
+	}
+	l := candidates[0]
+	if len(candidates) > 1 {
+		// A pending intent may have lost to another launch across a crash.
+		// When the stored definitions disagree, use the host's receipt
+		// identity rather than choosing a definition by map iteration order.
+		response, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "hello"})
+		if err != nil {
+			return terminal.Info{}, err
+		}
+		l = terminal.Launch{}
+		for _, info := range response.Status.Terminals {
+			if info.TerminalID != args.Target.TerminalID || info.Generation != args.Target.Generation || info.WorkspaceID != args.WorkspaceID {
+				continue
+			}
+			for _, candidate := range candidates {
+				if candidate.RequestID == info.RequestID {
+					l = candidate
+					break
+				}
+			}
+			break
+		}
+		if l.RequestID == "" {
+			return terminal.Info{}, &command.Error{Code: "conflict", Message: "no host receipt identifies the launch definition for that generation"}
+		}
+	}
+	id := intentID(args.WorkspaceID, args.RequestID)
+	l.RequestID = id
+	l.Generation++
+	if args.Definition != nil {
+		if err := args.Definition.Validate(); err != nil {
+			return terminal.Info{}, err
+		}
+		if args.Definition.WorkspaceID != args.WorkspaceID || args.Definition.Directory != l.Definition.Directory {
+			return terminal.Info{}, &command.Error{Code: "invalid_arguments", Message: "replacement definition must keep the same workspace and directory"}
+		}
+		l.Definition = *args.Definition
+	}
+	return c.ensureTerminal(ctx, id, l, "restart")
 }

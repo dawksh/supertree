@@ -52,7 +52,7 @@ Additional development commands:
 ./dev stop                    # close local sessions; keep worktrees and state
 ```
 
-This needs Go 1.24+, Git, tmux, and fzf for the sidebar. It creates an ignored
+This needs Go 1.25+, Git, tmux, and fzf for the sidebar. It creates an ignored
 `.dev/` directory with separate config, state, worktrees, and command wrappers,
 plus a separate tmux socket per checkout. It does not install anything or change
 your dotfiles. Commands keep their caller's working directory, so you can also

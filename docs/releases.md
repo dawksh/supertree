@@ -17,12 +17,37 @@ update the README's stable version and pinned install example. Keep that pinned
 legacy installation path available after the Go launch as well. The standing
 release decision is also recorded in [AGENTS.md](../AGENTS.md#release-policy).
 
+## Native launch acceptance
+
+Record the candidate commit and `SHA256SUMS` before acceptance. Run the required
+CI checks and use those exact assets for installation and upgrade tests. Record
+the OS, architecture, terminal, harness version, duration and result for each
+run. Rebuilds need their own acceptance record.
+
+- Exercise macOS (cmux and WezTerm), Linux, and SSH with an actual harness,
+  unsaved editor buffers and long-running programs. Over several hours, switch
+  worktrees, resize, borrow and return terminals, reload configuration, detach,
+  reconnect and restart control. Check program identities, responsiveness and
+  resource growth. The [automated workload](native-performance.md) complements
+  these interactive runs.
+- In isolated installations, upgrade from pinned v0.4.38, then update between
+  distinct native builds with a live host. Reattach using the retained client.
+  Check interrupted replacement, storage and permission errors, stale endpoint
+  recovery, and explicit restart after host loss.
+- Verify the planned default and [legacy fallback](installation.md) on each
+  supported platform before approving the major release.
+
 ## Packaging and automation
 
-Pull requests to `main` run Go and shell tests on Ubuntu and macOS, cross-build
-the release matrix, and verify the native binary and asset checksums. A merge
-to `main` triggers the release workflow, which checks each released commit with
-the shell suite, Go vet, and Go race tests before building its assets. It
+Pull requests to `main` run Go and shell tests on Ubuntu and macOS with tmux,
+Neovim and a pinned fzf. CI uses the Go toolchain pinned in `.go-version`,
+scans source with `govulncheck`, and verifies the checksums and scans all four
+cross-built release binaries. The Go 1.26 release toolchain supports macOS 12
+and later. Review the native platform requirements when updating the Go pin
+and keep it current with supported security patches.
+A merge to `main` triggers the release workflow, which checks
+each candidate with the shell suite, Go vet, Go race tests and the Go vulnerability
+scanner before uploading any assets. It
 publishes `install.sh`, `st.tar.gz`, a legacy upgrade entrypoint named `st`,
 `supertree.conf`, four standalone core binaries, and `SHA256SUMS` as a GitHub
 Release. The core asset names are `st-next-darwin-amd64`, `st-next-darwin-arm64`,
@@ -73,7 +98,9 @@ gh workflow run release.yml -f promote=v0.5.0
 
 Promotion marks that exact release as "Latest" without rebuilding it. It
 refuses a tag that is not a published canary on `main`, or that is not newer
-than the current stable release. Once the newest canary is promoted, unlabeled
+than the current stable release. For canaries with native assets, promotion
+also rescans the four published binaries against the current Go vulnerability
+database. Once the newest canary is promoted, unlabeled
 merges are stable again; promoting an older canary leaves the newer ones as
 canaries.
 

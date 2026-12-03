@@ -106,9 +106,13 @@ func listen(dir string) (*endpoint, error) {
 		if info.Mode()&os.ModeSocket == 0 {
 			return nil, failure("unsafe_state", "refusing to replace a non-socket host endpoint")
 		}
-		if c, e := net.DialTimeout("unix", socket, 200*time.Millisecond); e == nil {
+		c, dialErr := net.DialTimeout("unix", socket, 200*time.Millisecond)
+		if dialErr == nil {
 			c.Close()
 			return nil, failure("already_running", "terminal host endpoint is live")
+		}
+		if !errors.Is(dialErr, unix.ECONNREFUSED) {
+			return nil, failure("host_busy", "endpoint liveness is uncertain; preserve it for inspection")
 		}
 		if err = os.Remove(socket); err != nil {
 			return nil, err

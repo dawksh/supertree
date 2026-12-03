@@ -10,7 +10,7 @@ dev_native_bin="$dev_dir/native-bin"
 dev_fail() { printf 'dev: %s\n' "$*" >&2; exit 1; }
 die() { dev_fail "$@"; }
 dev_build() {
-  command -v go >/dev/null || dev_fail 'Go 1.24 or newer is required'
+  command -v go >/dev/null || dev_fail 'Go 1.25 or newer is required'
   go -C "$dev_root" build -o "$dev_root/bin/st-next" ./cmd/st-next
 }
 

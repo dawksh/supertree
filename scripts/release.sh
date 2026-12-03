@@ -117,6 +117,30 @@ installer_colours_match() {
     END { exit bad }' "$1/bin/st-lib/05-ui.sh" "$1/install.sh"
 }
 
+check_candidate() (
+  local src=$1 assets=$2 version=$3 sha=$4
+  # Only the release orchestration needs the write token. The archived code
+  # and its tests run in this subshell with that credential removed.
+  unset GH_TOKEN GITHUB_TOKEN
+  check_source "$src" || return 1
+  if [ -f "$src/go.mod" ]; then
+    bash scripts/check-go-vulnerabilities.sh source "$src" || return 1
+  fi
+  package_release "$src" "$assets" "$version" "$sha" || return 1
+  if [ -f "$src/scripts/package-release.sh" ] && [ -f "$src/go.mod" ]; then
+    bash scripts/check-go-vulnerabilities.sh binary "$assets" || return 1
+  fi
+)
+
+check_canary_assets() (
+  local tag=$1 assets
+  assets=$(mktemp -d) || return 1
+  trap 'rm -rf -- "$assets"' EXIT
+  gh release download "$tag" --dir "$assets" --pattern 'st-next-*' || return 1
+  unset GH_TOKEN GITHUB_TOKEN
+  bash scripts/check-go-vulnerabilities.sh binary "$assets"
+)
+
 # Marks a published canary as the stable "latest" release, keeping its assets.
 promote() {
   local repo=$1 tag=$2 stable info
@@ -133,6 +157,12 @@ promote() {
     printf '%s is not newer than the stable release %s\n' "$tag" "$stable" >&2
     return 1
   }
+  # Historical shell-only releases have no Go assets. For Go canaries, scan
+  # the published artifacts against the current database before promoting.
+  if git cat-file -e "$tag:scripts/package-release.sh" 2>/dev/null &&
+     git cat-file -e "$tag:go.mod" 2>/dev/null; then
+    check_canary_assets "$tag" || return 1
+  fi
   gh release edit "$tag" --prerelease=false --latest
   printf 'Promoted %s to stable (was %s).\n' "$tag" "$stable"
 }
@@ -193,16 +223,14 @@ main() {
     assets="$tmp/assets"
     mkdir -p "$src" "$assets"
     git archive "$sha" | tar -x -C "$src"
-    if ! check_source "$src"; then
+    if ! check_candidate "$src" "$assets" "$next" "$sha"; then
+      rm -rf "$tmp"
       [[ $sha != "$newest" ]] || return 1
       printf 'Skipping %s: checks failed; its changes ship with the next release.\n' "$sha" >&2
       carried=$labels$'\n'
-      rm -rf "$tmp"
       continue
     fi
     carried=''
-
-    package_release "$src" "$assets" "$next" "$sha"
 
     # A failed upload leaves a draft; the next run resumes it with fresh assets.
     state=$(gh release view "$next" --json isDraft --jq '.isDraft' 2>/dev/null || true)

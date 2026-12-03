@@ -105,6 +105,22 @@ Run `st native` again to reconnect. Option-/ shows effective keys and
 Option-Space opens the searchable action palette. See [terminal key settings](commands.md#keys)
 and [native configuration](native.md#configuration) for customization.
 
+### Trying native mode alongside v0.4.38
+
+Keep the pinned v0.4.38 install available while evaluating a native candidate.
+Use a separate `ST_PREFIX` and `ST_CONFDIR` for the candidate so each install
+has its own update channel. Set a dedicated `ST_NATIVE_STATE` and
+`ST_NATIVE_CONFIG` when running the candidate. Invoke `st` by its full path
+when switching between installations. Open the same Git checkout in each
+runtime to access the same files. Running tmux programs stay in tmux, and a
+native workspace starts its own programs.
+
+For a native-to-native update, check `st native installation` for running
+hosts and keep the retained client path printed by the installer. Reconnect
+using that client if the updated client reports an incompatible host. A host
+crash or reboot loses its PTYs. Reopen affected programs explicitly and use
+the application's own recovery, such as editor swap files or agent resume.
+
 ## From source
 
 For a persistent installation from source:
