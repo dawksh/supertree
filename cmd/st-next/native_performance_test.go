@@ -471,9 +471,9 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	}
 	var sidebar, sidebarOutput []time.Duration
 	for i := 0; i < samples; i++ {
-		column := 0
+		column := 1 // The pane frame reserves the first column.
 		if i%2 != 0 {
-			column = 28 // default 27-column sidebar and separator.
+			column += 28 // The default sidebar and its separator.
 		}
 		start := time.Now()
 		send("\x1b[21~") // F10, explicitly configured by this fixture.
@@ -483,7 +483,7 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	}
 	if samples%2 != 0 {
 		send("\x1b[21~")
-		await("restore sidebar", func() bool { return markerAt(28) })
+		await("restore sidebar", func() bool { return markerAt(29) })
 	}
 	r.Latencies["sidebar_toggle_to_frame"] = latencySamples(sidebar)
 	r.Latencies["sidebar_toggle_to_output"] = latencySamples(sidebarOutput)
