@@ -45,18 +45,26 @@ func TestNativeInstalledClientPreservesPrograms(t *testing.T) {
 		}
 		return string(out)
 	}
-	asset := filepath.Join(assets, "st-next-"+runtime.GOOS+"-"+runtime.GOARCH)
+	assetName := "st-next-" + runtime.GOOS + "-" + runtime.GOARCH
+	asset := filepath.Join(assets, assetName)
+	candidateAssets := os.Getenv("ST_TEST_NATIVE_RELEASE_ASSETS")
 	replacement := filepath.Join(base, "candidate-st-next")
 	installVersion := "v0.0.0-packaging-previous"
 	candidateVersion := "v0.0.0-packaging"
 	run("go", "build", "-o", asset, "-ldflags", "-X main.version="+installVersion, ".")
-	if prebuilt := os.Getenv("ST_TEST_NATIVE_BINARY"); prebuilt != "" {
+	prebuilt := os.Getenv("ST_TEST_NATIVE_BINARY")
+	if candidateAssets != "" {
+		prebuilt = filepath.Join(candidateAssets, assetName)
+	}
+	if prebuilt != "" {
 		version := strings.Fields(run(prebuilt, "--version"))
 		if len(version) < 2 || !strings.HasPrefix(version[1], "v") {
 			t.Fatal("installed lifecycle test needs a release-stamped prebuilt binary")
 		}
 		candidateVersion = version[1]
-		run("cp", prebuilt, replacement)
+		if candidateAssets == "" {
+			run("cp", prebuilt, replacement)
+		}
 	} else {
 		run("go", "build", "-o", replacement, "-ldflags", "-X main.version="+candidateVersion, ".")
 	}
@@ -90,7 +98,10 @@ output='' url=''
 while [ "$#" -gt 0 ]; do
   case $1 in -o) output=$2; shift 2;; -w) shift 2;; -*) shift;; *) url=$1; shift;; esac
 done
-cp "$ST_INSTALL_TEST_ASSETS/${url##*/}" "$output"
+case $url in
+  */releases/latest) printf '%s/releases/tag/%s' "$ST_RELEASE_ROOT" "$ST_INSTALL_TEST_LATEST" ;;
+  *) cp "$ST_INSTALL_TEST_ASSETS/${url##*/}" "$output" ;;
+esac
 `, 0700)
 	for _, tool := range []string{"tmux", "fzf"} {
 		write(filepath.Join(tools, tool), "#!/bin/sh\nprintf 'legacy tool invoked' >> \"$HOME/legacy-call\"\nexit 42\n", 0700)
@@ -177,10 +188,14 @@ cp "$ST_INSTALL_TEST_ASSETS/${url##*/}" "$output"
 	t.Setenv("ST_WITH_NEXT", "1")
 	// Replace the installed client with a different release build while the old
 	// host is still running. Both the candidate and retained client must attach.
-	run("cp", replacement, asset)
-	writeChecksums()
-	t.Setenv("ST_VERSION", candidateVersion)
-	run("bash", installer)
+	if candidateAssets != "" {
+		t.Setenv("ST_INSTALL_TEST_ASSETS", candidateAssets)
+	} else {
+		run("cp", replacement, asset)
+		writeChecksums()
+	}
+	t.Setenv("ST_INSTALL_TEST_LATEST", candidateVersion)
+	run(st, "update")
 	clients, err := filepath.Glob(filepath.Join(prefix, "st-native-clients", "*", "st"))
 	if err != nil || len(clients) == 0 {
 		t.Fatal("no retained client", err)
@@ -194,7 +209,7 @@ cp "$ST_INSTALL_TEST_ASSETS/${url##*/}" "$output"
 	attach(st)
 	attach(clients[0])
 	// A same-version repair must also leave the candidate usable.
-	run("bash", installer)
+	run(st, "repair")
 	attach(st)
 	hello, err := terminal.Call(ctx, hostDir, terminal.Request{Op: "hello"})
 	if err != nil || hello.Status.Epoch != before.Epoch || hello.Status.PID != before.PID || len(hello.Status.Terminals) != 1 || hello.Status.Terminals[0].PID != before.Terminals[0].PID || hello.Status.Terminals[0].Generation != before.Terminals[0].Generation {
