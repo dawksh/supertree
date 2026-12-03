@@ -25,7 +25,7 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 		u.paintCompactPicker(screen, visible)
 		return
 	}
-	width := min(90, u.width-4)
+	width := min(72, u.width-4)
 	detail := ""
 	if len(visible) > 0 && p.selected < len(visible) {
 		detail = p.items[visible[p.selected]].disabled
@@ -36,7 +36,7 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	}
 	height := min(rows, u.height-2)
 	showDetail := detail != "" && height >= 7
-	x, y := (u.width-width)/2, max(0, (u.height-height)/2)
+	x, y := (u.width-width)/2, min(u.height/7, (u.height-height)/2)
 	r := buffer.Rect{X: x, Y: y, Width: width, Height: height}
 	fillChrome(screen, r, u.style("overlay"))
 	u.paintBox(screen, r)

@@ -179,11 +179,15 @@ func (u *workspaceUI) sidebarWidth() int {
 	}
 	return 27
 }
-func (u *workspaceUI) contentArea() buffer.Rect {
-	x := 0
+func (u *workspaceUI) workspaceLeft() int {
 	if u.width >= 72 && u.sidebarVisible {
-		x = u.sidebarWidth() + 1
+		return u.sidebarWidth() + 1
 	}
+	return 0
+}
+
+func (u *workspaceUI) contentArea() buffer.Rect {
+	x := u.workspaceLeft()
 	y := min(u.headerRows(), max(0, u.height-1))
 	return buffer.Rect{X: x, Y: y, Width: max(0, u.width-x), Height: max(0, u.height-y-1)}
 }
