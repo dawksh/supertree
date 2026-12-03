@@ -35,6 +35,8 @@ The workload fails on functional errors rather than treating a skipped run as a
 successful measurement. Reports omit terminal contents, argv and environment.
 
 Keep terminal size, binary, machine and sample count comparable between runs.
+Set `ST_NATIVE_PERF_MOTION=subtle` to run the same workload with pane cues enabled.
+The report records the motion setting. The default is `off`.
 `ST_NATIVE_PERF_TREES` accepts 1–20 (default 6), `ST_NATIVE_PERF_SAMPLES` accepts
 10–200 (default 40), and idle sampling accepts 2–300 seconds (default 3). These
 measure warm local Unix-socket paths at 120×36. Version-2 reports retain parsed

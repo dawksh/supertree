@@ -177,6 +177,13 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		t.Fatal("soak requires at least three worktrees")
 	}
 	idleSeconds := setting("ST_NATIVE_PERF_IDLE_SECONDS", 3, 2, 300)
+	motion := os.Getenv("ST_NATIVE_PERF_MOTION")
+	if motion == "" {
+		motion = "off"
+	}
+	if motion != "off" && motion != "subtle" {
+		t.Fatal("ST_NATIVE_PERF_MOTION must be off or subtle")
+	}
 	r := nativePerformance{Version: 2, OS: runtime.GOOS, Architecture: runtime.GOARCH, LogicalCPUs: runtime.NumCPU(), GoVersion: runtime.Version(), Revision: os.Getenv("ST_NATIVE_PERF_REVISION"), Dirty: os.Getenv("ST_NATIVE_PERF_DIRTY") == "1", TimeUTC: time.Now().UTC().Format(time.RFC3339), Trees: trees, Terminals: trees*3 + 1, Columns: 120, Rows: 36, TerminalLimit: terminal.MaxTerminals, ReceiptLimit: terminal.MaxReceipts, Latencies: map[string]nativeLatency{}, Resources: map[string]map[string]nativeResource{}, IdleCPUPercent: map[string]float64{}, Notes: []string{
 		"Warm local Unix sockets; 120x36 emulated outer xterm-256color; three tabs per worktree plus one hidden producer.",
 		"Echo/reconnect and *_to_frame end at parsed outer-PTY ANSI, including observer parsing/polling, not physical terminal pixels or network RTT.",
@@ -186,6 +193,7 @@ func TestNativePerformanceWorkload(t *testing.T) {
 		"RSS is sampled process residency, not a hard memory cap or peak; fixture children and the measuring process are excluded.",
 		"Capacity is explicit for this disposable namespace; it never changes a loaded user host.",
 		"Idle output bytes detect terminal writes, not compositor invocations. Host notification/snapshot counters are recorded separately.",
+		"Pane motion: " + motion + ".",
 	}}
 	machine, _ := exec.Command("uname", "-srm").Output()
 	r.Machine = strings.TrimSpace(string(machine))
@@ -207,7 +215,8 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	binary := nativeWorkspaceBinary(t, base)
 	repo, treeRoot, root := filepath.Join(base, "repo"), filepath.Join(base, "trees"), filepath.Join(base, "native")
 	t.Setenv("ST_NATIVE_CONFIG", filepath.Join(base, "native.toml"))
-	if err := os.WriteFile(os.Getenv("ST_NATIVE_CONFIG"), []byte("version=1\n[bindings]\n'config.reload'='f9'\n'sidebar.toggle'='f10'\n"), 0600); err != nil {
+	config := "version=1\n[theme]\nmotion=" + strconv.Quote(motion) + "\n[bindings]\n'config.reload'='f9'\n'sidebar.toggle'='f10'\n"
+	if err := os.WriteFile(os.Getenv("ST_NATIVE_CONFIG"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	runGit := func(args ...string) {
