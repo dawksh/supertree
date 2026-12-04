@@ -16,13 +16,23 @@ type writerHandle struct {
 }
 
 func boundScreen(s Screen, version int64) Screen { s.Binding = version; return s }
-func (h *host) allowAttachment(req Request, id string) error {
+func (h *host) placementPending(id string) bool {
 	for _, op := range h.prepared {
 		for _, b := range op.Before {
 			if b.TerminalID == id {
-				return failure("placement_pending", "terminal placement is being transferred; reconcile the operation")
+				return true
 			}
 		}
+	}
+	return false
+}
+
+func (h *host) allowAttachment(req Request, id string) error {
+	if h.unattendedStops[id] {
+		return failure("stop_pending", "terminal is still stopping")
+	}
+	if h.placementPending(id) {
+		return failure("placement_pending", "terminal placement is being transferred; reconcile the operation")
 	}
 	b, managed := h.bindings[id]
 	if !managed {
@@ -164,6 +174,9 @@ func (h *host) placement(ctx context.Context, req Request) Response {
 			seen := map[string]bool{}
 			for i, b := range op.Before {
 				a := op.After[i]
+				if h.unattendedStops[b.TerminalID] {
+					return fail("stop_pending", "terminal is still stopping")
+				}
 				if seen[b.TerminalID] || h.bindings[b.TerminalID] != b || a.TerminalID != b.TerminalID || b.Version == int64(1<<63-1) || a.Version != b.Version+1 {
 					return fail("stale_binding", "placement version changed")
 				}

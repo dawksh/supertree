@@ -202,6 +202,18 @@ func (s *server) execute(ctx context.Context, req Request) (Response, bool) {
 		return failure(req.ID, &command.Error{Code: "configuration_mismatch", Message: "daemon uses different workspace or tmux settings; stop it or select a separate ST_STATE"}), false
 	}
 	ctx = command.WithOrigin(ctx, command.Origin{Actor: req.Meta.Actor, RequestID: req.Meta.RequestID})
+	if req.Method == nativeAgentMethod {
+		var call nativeAgentRequest
+		if err := json.Unmarshal(req.Params, &call); err != nil || call.Token == "" || call.Method == "" {
+			return failure(req.ID, &command.Error{Code: "invalid_arguments", Message: "expected a scoped native agent request"}), false
+		}
+		ctx, err := s.core.AuthorizeNativeAgent(ctx, call.Token, call.Method)
+		if err != nil {
+			return failure(req.ID, err), false
+		}
+		result, err := s.r.Invoke(ctx, call.Method, call.Args)
+		return commandResponse(req.ID, result, err), false
+	}
 	if req.Meta.AgentGrant != "" {
 		var err error
 		ctx, err = s.core.AuthorizeNativeAgent(ctx, req.Meta.AgentGrant, req.Method)
@@ -210,14 +222,19 @@ func (s *server) execute(ctx context.Context, req Request) (Response, bool) {
 		}
 	}
 	result, err := s.r.Invoke(context.WithValue(ctx, metaKey{}, req.Meta), req.Method, req.Params)
+	response := commandResponse(req.ID, result, err)
+	return response, response.Error == nil && req.Method == "daemon.stop"
+}
+
+func commandResponse(id json.RawMessage, result any, err error) Response {
 	if err != nil {
-		return failure(req.ID, err), false
+		return failure(id, err)
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
-		return failure(req.ID, err), false
+		return failure(id, err)
 	}
-	return Response{JSONRPC: "2.0", ID: req.ID, Result: data}, req.Method == "daemon.stop"
+	return Response{JSONRPC: "2.0", ID: id, Result: data}
 }
 
 func write(conn net.Conn, value any) error {

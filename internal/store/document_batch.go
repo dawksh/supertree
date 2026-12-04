@@ -14,6 +14,7 @@ type DocumentUpdate struct {
 	ID               string
 	Value            any
 	ExpectedRevision int64
+	Delete           bool // Remove the exact revision in the same transaction.
 }
 
 // PutDocuments commits a compound metadata edit or none of it. In particular,
@@ -26,10 +27,15 @@ func (s *Store) PutDocuments(ctx context.Context, updates []DocumentUpdate) ([]D
 	seen := map[[2]string]bool{}
 	for i, update := range updates {
 		key := [2]string{update.Kind, update.ID}
-		if update.Kind == "" || update.ID == "" || seen[key] || update.ExpectedRevision < 0 || update.ExpectedRevision == math.MaxInt64 {
+		if update.Kind == "" || update.ID == "" || seen[key] || update.ExpectedRevision < 0 || update.ExpectedRevision == math.MaxInt64 ||
+			(update.Delete && (update.ExpectedRevision == 0 || update.Value != nil)) {
 			return nil, &command.Error{Code: "invalid_arguments", Message: "invalid or duplicate document edit"}
 		}
 		seen[key] = true
+		if update.Delete {
+			documents[i] = Document{ID: update.ID}
+			continue
+		}
 		data, err := json.Marshal(update.Value)
 		if err != nil {
 			return nil, err
@@ -43,7 +49,16 @@ func (s *Store) PutDocuments(ctx context.Context, updates []DocumentUpdate) ([]D
 	defer tx.Rollback()
 	for i, update := range updates {
 		var changed int64
-		if update.ExpectedRevision == 0 {
+		if update.Delete {
+			result, err := tx.ExecContext(ctx, "DELETE FROM documents WHERE kind=? AND id=? AND revision=?", update.Kind, update.ID, update.ExpectedRevision)
+			if err != nil {
+				return nil, err
+			}
+			changed, err = result.RowsAffected()
+			if err != nil {
+				return nil, err
+			}
+		} else if update.ExpectedRevision == 0 {
 			result, err := tx.ExecContext(ctx, "INSERT INTO documents(kind,id,revision,data) VALUES(?,?,1,?) ON CONFLICT(kind,id) DO NOTHING", update.Kind, update.ID, string(documents[i].Data))
 			if err != nil {
 				return nil, err

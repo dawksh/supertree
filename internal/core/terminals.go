@@ -123,7 +123,7 @@ func (c *Core) launchTerminal(ctx context.Context, args TerminalLaunchArgs) (ter
 	}
 	id := intentID(args.Definition.WorkspaceID, args.RequestID)
 	l := terminal.Launch{RequestID: id, TerminalID: "term_" + strings.TrimPrefix(id, "launch_"), Generation: 1, Definition: args.Definition}
-	return c.ensureTerminal(ctx, id, l, "ensure")
+	return c.ensureTerminal(ctx, id, l, "ensure", "")
 }
 
 // Runs with refresh held, immediately before an operation may launch a child.
@@ -154,7 +154,7 @@ func (c *Core) validateTerminalDirectory(ctx context.Context, definition termina
 
 // ensureTerminal runs with refresh held. Persist before spawn; reconciling an
 // old intent across a new epoch can report lost, but can never execute it.
-func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch, operation string) (terminal.Info, error) {
+func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch, operation, expectedEpoch string) (terminal.Info, error) {
 	document, exists, err := c.store.Document(ctx, terminalIntentKind, id)
 	revisions := map[string]int64{id: document.Revision}
 	var intent terminalIntent
@@ -180,6 +180,9 @@ func (c *Core) ensureTerminal(ctx context.Context, id string, l terminal.Launch,
 		return terminal.Info{}, err
 	}
 	status := response.Status
+	if expectedEpoch != "" && status.Epoch != expectedEpoch {
+		return terminal.Info{}, &command.Error{Code: "stale_epoch", Message: "terminal host changed before launch; reconcile the persisted placement"}
+	}
 	if err = terminal.RequireCapabilities(*status, "launch-receipts-v1"); err != nil {
 		return terminal.Info{}, err
 	}
@@ -345,5 +348,5 @@ func (c *Core) restartTerminal(ctx context.Context, args TerminalActionArgs) (te
 		}
 		l.Definition = *args.Definition
 	}
-	return c.ensureTerminal(ctx, id, l, "restart")
+	return c.ensureTerminal(ctx, id, l, "restart", "")
 }

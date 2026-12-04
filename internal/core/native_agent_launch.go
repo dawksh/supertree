@@ -78,7 +78,9 @@ func (c *Core) launchAgentRecipe(ctx context.Context, args AgentLaunchArgs) (Age
 			if revisions[id] == 0 {
 				return AgentJob{}, agentError("invalid_state", "launch operation receipt is missing")
 			}
-			if _, err := c.applyPlacement(ctx, id, ops[id], revisions[id], record.Epoch); err != nil {
+			op := ops[id]
+			op.AgentGrantID = grant.ID
+			if _, err := c.applyPlacement(ctx, id, op, revisions[id], record.Epoch); err != nil {
 				return AgentJob{}, err
 			}
 		}
@@ -140,7 +142,7 @@ func (c *Core) launchAgentRecipe(ctx context.Context, args AgentLaunchArgs) (Age
 		Edits:     []BufferEdit{{Buffer: doc, ExpectedRevision: bufferRevision}},
 		Placement: terminal.Placement{OperationID: id},
 		Launch:    &terminal.Launch{RequestID: id, TerminalID: tid, Generation: 1, Definition: definition},
-		Recipe:    args.Recipe,
+		Recipe:    args.Recipe, AgentGrantID: grant.ID,
 	}
 	if _, err := c.store.PutDocuments(ctx, []store.DocumentUpdate{
 		{Kind: agentLaunchKind, ID: id, Value: record},
@@ -222,8 +224,8 @@ func (c *Core) statusAgentJob(ctx context.Context, args AgentJobArgs) (AgentJob,
 
 func (c *Core) cancelAgentJob(ctx context.Context, args AgentJobArgs) (AgentJob, error) {
 	c.refresh.Lock()
-	defer c.refresh.Unlock()
 	job, record, err := c.ownedAgentJob(ctx, args)
+	c.refresh.Unlock()
 	if err != nil {
 		return AgentJob{}, err
 	}

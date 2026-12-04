@@ -65,16 +65,29 @@ Switch to the new worktree with Option-w or run
 `st native open --workspace <id> --tab <tab-id>`. If the agent started the
 first tab, the workspace opens with the saved programs. Add others with
 Option-v. Use **Read agent handoff** in the action palette (Option-Space) for
-the task, changes, checks, blockers and continuation. The same handoff is
-available from a shell.
+the task, changes, checks, blockers, run mode and continuation. The same
+handoff is available from a shell.
 
 ```sh
 printf '{"workspace_id":"%s"}\n' "$workspace_id" |
   st native invoke --method agent.handoff.inspect
 ```
 
+To continue a saved handoff with a fresh grant, issue that grant from the
+delegated checkout with `--allow inspect,handoff`. Use the revision from
+`agent.handoff.inspect` and the ID returned when you made the new grant.
+
+```sh
+st native agent transfer-handoff --workspace "$workspace_id" \
+  --to "$new_grant_id" --expected-revision "$handoff_revision"
+```
+
+The new grant can update the handoff. Ownership of any terminal in that handoff
+stays with its original launch.
+
 The first create call returns a receipt. Check the same request ID until setup
-finishes. An interrupted request can report a kept checkout with failed or
+finishes. The resolved commit is recorded after the trusted pre-create hook.
+An interrupted request can report a kept checkout with failed or
 unknown setup. Review that checkout before continuing. Pre-create and setup
 hooks run through the same trust check as the human worktree wizard. Already
 issued setup can finish after disconnect. Only an owned program generation
@@ -87,6 +100,6 @@ names become underscores in MCP. Use the original request ID on replay and the
 inspected revision on edits.
 
 If you upgraded an existing native preview, restart the control daemon to use
-these commands. Graceful agent cancellation requires a terminal host from
-this release. A host already running older code keeps its programs and
-continues to support human controls.
+these commands. Agent cancellation without blocking other writers requires a
+terminal host from this release. A host already running older code keeps its
+programs and continues to support human controls.

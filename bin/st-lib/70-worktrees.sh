@@ -81,12 +81,7 @@ create_tree() { # branch base repo bare [new-only] [expected path] [receipt] [pi
       [ -z "$base" ] || git -C "$main" rev-parse --verify --quiet "$base^{commit}" >/dev/null ||
         die "unknown base: $base; no worktree created"
       if [ -n "$receipt" ]; then
-        git -C "$main" worktree add -q -b "$branch" "$dir" ${base:+"$base"} 4>&- 5>&- 6>&-
-        local admin
-        admin=$(git -C "$dir" rev-parse --absolute-git-dir)
-        printf '%s\n' "${receipt##*/}" > "$admin/st-native-create"
-        printf '%s\n' "$pinned" > "$receipt/base.tmp"
-        mv -f "$receipt/base.tmp" "$receipt/base"
+        create_receipted_worktree "$main" "$dir" "$branch" "$base" "$receipt"
       else
         git -C "$main" worktree add -q -b "$branch" "$dir" ${base:+"$base"}
       fi
@@ -101,6 +96,29 @@ create_tree() { # branch base repo bare [new-only] [expected path] [receipt] [pi
   fi
   idx=$(tree_index "$repo" "$slug" "$(basename "$main")")
   created_main=$main created_repo=$repo created_dir=$dir created_idx=$idx
+}
+
+# Git writes the lock reason into the new registration before checkout and
+# keeps it even if its post-checkout hook fails. Replace that proof with a
+# permanent receipt marker before dropping our temporary Git lock.
+create_receipted_worktree() {
+  local main=$1 dir=$2 branch=$3 base=$4 receipt=$5 admin commit status=0
+  local reason="st-native-create ${receipt##*/}"
+  commit=$(git -C "$main" rev-parse --verify --end-of-options "$base^{commit}") ||
+    die "unknown base after pre-create hook: $base"
+  printf '%s\n' "$commit" > "$receipt/base.tmp"
+  mv -f "$receipt/base.tmp" "$receipt/base"
+  git -C "$main" worktree add -q --lock --reason "$reason" -b "$branch" "$dir" "$commit" 4>&- 5>&- 6>&- ||
+    status=$?
+  if [ -f "$dir/.git" ]; then
+    admin=$(git -C "$dir" rev-parse --absolute-git-dir)
+    if [ -f "$admin/locked" ] && [ "$(cat "$admin/locked")" = "$reason" ]; then
+      printf '%s\n' "${receipt##*/}" > "$admin/st-native-create.tmp"
+      mv -f "$admin/st-native-create.tmp" "$admin/st-native-create"
+      git -C "$main" worktree unlock "$dir"
+    fi
+  fi
+  return "$status"
 }
 
 # For the native client: create and bootstrap without tmux or prompts. Stdout
@@ -138,7 +156,7 @@ cmd_create() {
   fi
   [ -n "$branch" ] || die "usage: st _create <branch> [--from <base>] [--repo <path>]"
   if [ -n "$receipt" ]; then
-    [ "$new_only" = 1 ] && [ -n "$expected" ] && [ -n "$pinned" ] && [ -d "$receipt" ] || die 'invalid create receipt'
+    [ "$new_only" = 1 ] && [ -n "$expected" ] && [ -n "$base" ] && [ -d "$receipt" ] || die 'invalid create receipt'
     # Publish completion even when bootstrap exits with a failure. The parent
     # daemon can disappear while this shell finishes an already issued create.
     st_create_receipt=$receipt

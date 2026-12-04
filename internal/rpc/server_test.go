@@ -328,3 +328,38 @@ func TestDesiredLayoutCommandsAvailableOverRPC(t *testing.T) {
 		t.Fatalf("inspect: %s %v", raw, err)
 	}
 }
+
+func TestScopedAgentCallUsesAnEnvelopeOlderDaemonsReject(t *testing.T) {
+	_, socket := fixture(t)
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	got := make(chan string, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var req rpc.Request
+		if err := json.NewDecoder(conn).Decode(&req); err != nil {
+			return
+		}
+		got <- req.Method
+		_ = json.NewEncoder(conn).Encode(rpc.Response{JSONRPC: "2.0", ID: req.ID, Error: &rpc.Failure{
+			Code: -32601, Message: "unknown command", Data: &command.Error{Code: "unknown_command"},
+		}})
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, err = rpc.CallNativeAgent(ctx, socket, strings.Repeat("a", 64), "workspace.inspect", json.RawMessage(`{}`))
+	var coded *command.Error
+	if !errors.As(err, &coded) || coded.Code != "protocol_mismatch" {
+		t.Fatalf("old daemon compatibility: %v", err)
+	}
+	if method := <-got; method != "agent.scoped" {
+		t.Fatalf("scoped call used ordinary method %q", method)
+	}
+}
