@@ -90,7 +90,22 @@ func TestPositionOnlyMoveSendsNoPTYResize(t *testing.T) {
 			t.Fatalf("move did not update placement without resizing: %+v", place)
 		}
 	}
+	blocked := u.panes["left"]
+	oldPlacement := blocked.placement
+	for range cap(blocked.queue) {
+		blocked.queue <- paneInput{text: "queued input"}
+	}
 	split.Ratio = 61
+	u.reconcile()
+	if blocked.placement != oldPlacement || !blocked.resizeRetry.Load() || blocked.desiredResize != 0 {
+		t.Fatal("full queue advanced the placement or failed to request a resize retry")
+	}
+	if _, _, _, ready := blocked.readFor(placementByID(u.geometry, "left")); ready {
+		t.Fatal("full queue left the old frame marked ready for new geometry")
+	}
+	for range cap(blocked.queue) {
+		<-blocked.queue
+	}
 	u.reconcile()
 	for _, place := range u.geometry.Panes {
 		p := u.panes[place.PaneID]

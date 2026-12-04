@@ -139,6 +139,62 @@ func TestTabsUseOneLabelAndPreserveCustomNames(t *testing.T) {
 	}
 }
 
+func TestWorkspaceBarMeasuresRenderedLabelsBeforeSharingARow(t *testing.T) {
+	u, screen := visualFixture(t, 72, 32, "dark")
+	u.sidebarVisible = false
+	u.paintChrome(screen)
+	bar := screenLine(screen, 0)
+	if u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "Shell [3]") {
+		t.Fatalf("short breadcrumb and tabs should share the row: %q", bar)
+	}
+	u.width = 96
+	if err := screen.Resize(u.width, u.height); err != nil {
+		t.Fatal(err)
+	}
+	tabs := append(u.saved().Buffer.Tabs, buffer.Tab{ID: "notes"})
+	for i := range tabs {
+		tabs[i].Name = fmt.Sprintf("Program %d with a very long label", i+1)
+	}
+	u.saved().Buffer.Tabs = tabs
+	u.paintChrome(screen)
+	if u.headerRows() != 2 || !strings.Contains(screenLine(screen, 1), "[4]") {
+		t.Fatalf("long tab labels should have a dedicated row: %q", screenLine(screen, 1))
+	}
+}
+
+func TestCollapsedSplitShowsTheActualProgram(t *testing.T) {
+	for _, zoom := range []bool{false, true} {
+		u, screen := visualFixture(t, 120, 32, "dark")
+		u.zoom, u.geometry.Narrow = zoom, !zoom
+		place := placementByID(u.geometry, u.focus)
+		u.geometry.Panes = []buffer.Placement{place}
+		u.paintPaneFrame(screen, place)
+		if !strings.Contains(screenLine(screen, place.Rect.Y), "Nvim") {
+			t.Fatalf("zoom=%t: collapsed split lost its Nvim title", zoom)
+		}
+	}
+}
+
+func TestLongLoanOriginLeavesProcessStateVisible(t *testing.T) {
+	u, screen := visualFixture(t, 120, 32, "dark")
+	place := placementByID(u.geometry, u.focus)
+	owner := u.workspaces["b"]
+	owner.Label = "feat/" + strings.Repeat("loan-source-", 12)
+	u.workspaces["b"] = owner
+	u.saved().Buffer.Loans = []buffer.Loan{{TerminalID: place.TerminalID, Source: buffer.Location{WorkspaceID: "b"}}}
+	u.paintPaneFrame(screen, place)
+	if title := screenLine(screen, place.Rect.Y); !strings.Contains(title, "feat/loan-source-") || !strings.Contains(title, u.ellipsis()) {
+		t.Fatalf("running loan source should truncate in place: %q", title)
+	}
+	info := &u.panes[place.PaneID].snapshot.Info
+	exit := 1
+	info.State, info.ExitCode = "exited", &exit
+	u.paintPaneFrame(screen, place)
+	if title := screenLine(screen, place.Rect.Y); !strings.Contains(title, "exited 1") {
+		t.Fatalf("long loan origin hid process exit state: %q", title)
+	}
+}
+
 func TestSidebarListsEachWorktreeOnOneRow(t *testing.T) {
 	u, _ := visualFixture(t, 120, 40, "dark")
 	w := u.workspaces["b"]

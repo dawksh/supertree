@@ -70,12 +70,13 @@ Before the major release, try native mode from a checkout with Go installed:
 ./dev native
 ```
 
-The future native release uses the same command and four prebuilt binaries.
-The current stable v0.4.38 does not include these binaries. The following install
-mode requires a release containing the Go native installer changes:
+Native canaries provide four prebuilt binaries. Choose a canary tag from the
+[releases page](https://github.com/dawksh/supertree/releases) and use its installer:
 
 ```sh
-curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | ST_INSTALL_MODE=native bash
+tag=v0.4.73  # Example. Set this to the canary you want to install.
+curl -fsSL "https://github.com/dawksh/supertree/releases/download/$tag/install.sh" |
+  ST_VERSION="$tag" ST_CHANNEL=canary ST_INSTALL_MODE=native bash
 cd /path/to/your/repository
 st native
 ```
@@ -120,6 +121,9 @@ hosts and keep the retained client path printed by the installer. Reconnect
 using that client if the updated client reports an incompatible host. A host
 crash or reboot loses its PTYs. Reopen affected programs explicitly and use
 the application's own recovery, such as editor swap files or agent resume.
+If the retained client predates pane motion, give its `native --native-config`
+command a copy of your configuration with `theme.motion` omitted. The retained
+client validates the configuration before it attaches.
 
 ## From source
 
