@@ -6,6 +6,7 @@
 !/AGENTS.md
 # User-facing reference docs are source; local plans remain ignored.
 !/docs/*.md
+!/internal/harness/skills/supertree-workspace/SKILL.md
 
 # Local Go build.
 /bin/st-next

@@ -17,6 +17,9 @@ st native
 st native daemon stop
 ```
 
+For an agent that can create worktrees, launch configured programs, and leave
+a handoff, see [native agent workflows](native-agent-workflows.md).
+
 `st native` (or `st native open`) starts the native control daemon and terminal
 host when they are not running, selects the worktree containing the current
 directory (`--workspace <id>` chooses one explicitly), and attaches. The first

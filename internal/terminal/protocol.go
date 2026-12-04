@@ -332,6 +332,8 @@ func operationCapability(op string) string {
 	switch op {
 	case "history":
 		return "history-snapshot-v1"
+	case "stop.unattended":
+		return "unattended-stop-v1"
 	case "ensure", "restart":
 		return "launch-receipts-v1"
 	case "screen":

@@ -1,0 +1,92 @@
+# Native agent workflows
+
+[← Native workspaces](native.md)
+
+Give a harness access to one checkout and the worktrees it creates. The agent
+can prepare a branch, start a configured program in a tab, and leave a handoff
+you can read from the terminal. A grant applies only to the native tools
+connection. The harness controls any separate shell permissions, subagents,
+conversation, and approvals.
+
+## Give a harness access
+
+Run this from the initiating checkout. Choose a new credential path in a
+private directory. The command creates it with owner-only permissions and
+prints the grant ID for revocation.
+
+```sh
+mkdir -p ~/.config/supertree/grants
+st native agent grant \
+  --grant-file ~/.config/supertree/grants/feature \
+  --allow inspect,create,launch,handoff,cancel \
+  --recipes agent
+st native agent harness --grant-file ~/.config/supertree/grants/feature -- codex
+```
+
+The launch adds `supertree_native` to this Codex session. Use `claude` in the
+same command for Claude Code. For another MCP client, add a stdio server that
+runs `st native mcp --grant-file /absolute/path/to/grant`. Use the same
+`--native-state` across commands if you run a separate native namespace.
+For testing from source, replace `st native` with `./dev native`.
+
+Grants default to `inspect`. Choose `create` for Git worktrees, `launch`
+plus a list of named recipes for independent terminals, `handoff` for writing
+handoffs, and `cancel` for gracefully stopping owned independent terminals.
+Add `output` only if you want the model to receive recent terminal text.
+It can include sensitive output. Coordinate recipe changes via your
+[trusted user configuration](native.md#configuration). A native daemon
+uses the config it was started with for agent launches. Edits to that same
+file apply to the next launch.
+
+Run `st native agent revoke --id <id>` to revoke the grant and dismiss the
+credential file when finished. Running programs and saved handoffs remain
+available to the human. Ordinary workspace launches leave the tools disabled.
+
+## Install the skill
+
+To make the workflow discoverable in Codex, save the shipped skill explicitly.
+You can read it with `st native agent skill` before installing.
+
+```sh
+skill_dir="${CODEX_HOME:-$HOME/.codex}/skills/supertree-workspace"
+mkdir -p "$skill_dir"
+st native agent skill > "$skill_dir/SKILL.md"
+```
+
+Open a new harness session and ask it to create a Supertree worktree from an
+explicit base and branch. It can use its own subagent tool with the returned
+path, or use a granted recipe to start an independent program. With a provider
+that offers a continuation ID, the agent can include it in the handoff.
+A configured program starts in its own session.
+
+## Open the work
+
+Switch to the new worktree with Option-w or run
+`st native open --workspace <id> --tab <tab-id>`. If the agent started the
+first tab, the workspace opens with the saved programs. Add others with
+Option-v. Use **Read agent handoff** in the action palette (Option-Space) for
+the task, changes, checks, blockers and continuation. The same handoff is
+available from a shell.
+
+```sh
+printf '{"workspace_id":"%s"}\n' "$workspace_id" |
+  st native invoke --method agent.handoff.inspect
+```
+
+The first create call returns a receipt. Check the same request ID until setup
+finishes. An interrupted request can report a kept checkout with failed or
+unknown setup. Review that checkout before continuing. Pre-create and setup
+hooks run through the same trust check as the human worktree wizard. Already
+issued setup can finish after disconnect. Only an owned program generation
+can be cancelled, and a human writer or writable workspace view takes priority.
+
+For a script using the same grant, `st native agent tools --grant-file <path>`
+lists the commands and schemas. Send a JSON object on stdin to
+`st native agent call --grant-file <path> --method <command>`. Dotted command
+names become underscores in MCP. Use the original request ID on replay and the
+inspected revision on edits.
+
+If you upgraded an existing native preview, restart the control daemon to use
+these commands. Graceful agent cancellation requires a terminal host from
+this release. A host already running older code keeps its programs and
+continues to support human controls.

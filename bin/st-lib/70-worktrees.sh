@@ -28,8 +28,9 @@ cmd_new() {
 
 # Resolves and creates (or reuses) the branch's worktree without bootstrapping
 # or opening it. Results are in created_main, created_repo, created_dir, created_idx.
-create_tree() { # branch base repo bare [new-only]
+create_tree() { # branch base repo bare [new-only] [expected path] [receipt] [pinned base]
   local branch=$1 base=$2 repo_arg=$3 bare=$4 new_only=${5:-0}
+  local expected=${6:-} receipt=${7:-} pinned=${8:-}
   local main repo slug dir idx existing stale
   main=$(require_repo "${repo_arg:-.}")
   if [ "$new_only" = 1 ]; then
@@ -41,7 +42,8 @@ create_tree() { # branch base repo bare [new-only]
   repo=$(repo_key "$main")
   slug=$(branch_key "$branch")
   dir=$(short_tree_dir "$repo" "$slug")
-  [ "$bare" = 1 ] || prepare_repo_config "$main"
+  [ -z "$expected" ] || [ "$dir" = "$expected" ] || die 'worktree path changed since planning'
+  [ "$bare" = 1 ] || prepare_repo_config "$main" "$receipt"
   register_repo "$main"
 
   if [ -n "$base" ] && git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
@@ -69,11 +71,25 @@ create_tree() { # branch base repo bare [new-only]
       [ "$new_only" = 0 ] || die "branch already exists: $branch"
       git -C "$main" worktree add -q "$dir" "$branch"
     else
-      base=$(pre_create "$main" "$branch" "$base") || die "pre-create hook failed; no worktree created"
+      if [ -n "$receipt" ]; then
+        base=$(pre_create "$main" "$branch" "$base" 4>&- 5>&- 6>&-) || die "pre-create hook failed; no worktree created"
+      else
+        base=$(pre_create "$main" "$branch" "$base") || die "pre-create hook failed; no worktree created"
+      fi
+      base=${pinned:-$base}
       case $base in -*) die "invalid base: $base";; esac
       [ -z "$base" ] || git -C "$main" rev-parse --verify --quiet "$base^{commit}" >/dev/null ||
         die "unknown base: $base; no worktree created"
-      git -C "$main" worktree add -q -b "$branch" "$dir" ${base:+"$base"}
+      if [ -n "$receipt" ]; then
+        git -C "$main" worktree add -q -b "$branch" "$dir" ${base:+"$base"} 4>&- 5>&- 6>&-
+        local admin
+        admin=$(git -C "$dir" rev-parse --absolute-git-dir)
+        printf '%s\n' "${receipt##*/}" > "$admin/st-native-create"
+        printf '%s\n' "$pinned" > "$receipt/base.tmp"
+        mv -f "$receipt/base.tmp" "$receipt/base"
+      else
+        git -C "$main" worktree add -q -b "$branch" "$dir" ${base:+"$base"}
+      fi
     fi
   fi
 
@@ -91,24 +107,60 @@ create_tree() { # branch base repo bare [new-only]
 # carries only the worktree path, printed once it exists; a non-zero exit with
 # a path means setup failed and the worktree was kept.
 cmd_create() {
-  local branch="" base="" repo_arg="" new_only=0
+  local branch="" base="" repo_arg="" new_only=0 plan=0 trust=0 expected="" receipt="" pinned=""
   exec 3>&1 1>&2 </dev/null
   while [ $# -gt 0 ]; do
     case $1 in
       --new-only) new_only=1; shift;;
+      --plan) plan=1; shift;;
+      --trust-status) trust=1; shift;;
+      --expected-path) expected=$2; shift 2;;
+      --receipt) receipt=$2; shift 2;;
+      --base-commit) pinned=$2; shift 2;;
       --from) base=$2; shift 2;;
       --repo) repo_arg=$2; shift 2;;
       -*) die "unknown flag: $1";;
       *) branch=$1; shift;;
     esac
   done
+  if [ "$plan" = 1 ] || [ "$trust" = 1 ]; then
+    local main
+    main=$(require_repo "${repo_arg:-.}")
+    if [ "$trust" = 1 ]; then
+      if [ ! -f "$main/.supertree" ]; then printf 'unconfigured\n' >&3
+      elif config_trusted "$main" "$main/.supertree"; then printf 'trusted\n' >&3
+      else printf 'needs_review\n' >&3; fi
+      return
+    fi
+    git -C "$main" check-ref-format --branch "$branch" >/dev/null 2>&1 || die 'invalid branch'
+    printf '%s\n' "$(short_tree_dir "$(repo_key "$main")" "$(branch_key "$branch")")" >&3
+    return
+  fi
   [ -n "$branch" ] || die "usage: st _create <branch> [--from <base>] [--repo <path>]"
-  create_tree "$branch" "$base" "$repo_arg" 0 "$new_only"
+  if [ -n "$receipt" ]; then
+    [ "$new_only" = 1 ] && [ -n "$expected" ] && [ -n "$pinned" ] && [ -d "$receipt" ] || die 'invalid create receipt'
+    # Publish completion even when bootstrap exits with a failure. The parent
+    # daemon can disappear while this shell finishes an already issued create.
+    st_create_receipt=$receipt
+    trap 'create_receipt_exit "$?" "$st_create_receipt"' EXIT
+  fi
+  create_tree "$branch" "$base" "$repo_arg" 0 "$new_only" "$expected" "$receipt" "$pinned"
   printf '%s\n' "$created_dir" >&3
   # Setup and hooks must not inherit the path channel; a background job that
   # kept it open would make the caller wait forever.
   exec 3>&-
-  bootstrap "$created_main" "$created_dir" "$created_repo" "$branch" "$created_idx"
+  if [ -n "$receipt" ]; then
+    bootstrap "$created_main" "$created_dir" "$created_repo" "$branch" "$created_idx" 4>&- 5>&- 6>&-
+  else
+    bootstrap "$created_main" "$created_dir" "$created_repo" "$branch" "$created_idx"
+  fi
+}
+
+create_receipt_exit() {
+  local code=$1 receipt=$2
+  rm -f "${trusted_config_snapshot:-}"
+  printf '%s\n' "$code" > "$receipt/exit.tmp"
+  mv -f "$receipt/exit.tmp" "$receipt/exit"
 }
 
 cmd_trust() {

@@ -431,19 +431,8 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 		}
 		docs, err = buffer.Return(docs, args.LoanID)
 	case "pane.split":
-		limit := terminal.MaxTerminals
-		if slices.Contains(host.Status.Capabilities, "host-capacity-v1") {
-			capacity, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "capacity", Epoch: host.Status.Epoch})
-			if err != nil {
-				return Buffers{}, err
-			}
-			if capacity.Capacity == nil {
-				return Buffers{}, &command.Error{Code: "invalid_state", Message: "host returned no capacity"}
-			}
-			limit = capacity.Capacity.Terminals
-		}
-		if len(host.Status.Terminals) >= limit {
-			return Buffers{}, &command.Error{Code: "resource_limit", Message: fmt.Sprintf("host retains %d terminal IDs; explicitly retire a hidden stopped terminal to release a slot", limit)}
+		if err := c.checkNativeLaunchCapacity(ctx, *host.Status); err != nil {
+			return Buffers{}, err
 		}
 		if args.Definition == nil || args.Definition.WorkspaceID != args.WorkspaceID {
 			return invalid("fresh split requires an explicit owned launch definition")
@@ -529,6 +518,24 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 	return c.applyPlacement(ctx, id, op, rev, host.Status.Epoch)
 }
 
+func (c *Core) checkNativeLaunchCapacity(ctx context.Context, host terminal.Status) error {
+	limit := terminal.MaxTerminals
+	if slices.Contains(host.Capabilities, "host-capacity-v1") {
+		capacity, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "capacity", Epoch: host.Epoch})
+		if err != nil {
+			return err
+		}
+		if capacity.Capacity == nil {
+			return &command.Error{Code: "invalid_state", Message: "host returned no capacity"}
+		}
+		limit = capacity.Capacity.Terminals
+	}
+	if len(host.Terminals) >= limit {
+		return &command.Error{Code: "resource_limit", Message: fmt.Sprintf("host retains %d terminal IDs; explicitly retire a hidden stopped terminal to release a slot", limit)}
+	}
+	return nil
+}
+
 func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperation, revision int64, epoch string) (Buffers, error) {
 	if op.Phase == "complete" {
 		if op.Error != nil {
@@ -577,7 +584,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		return c.inspectBuffers(ctx, "")
 	}
 	if op.Epoch != epoch {
-		if op.Phase == "committed" && op.Kind == "pane.split" && op.Launch != nil && len(op.Edits) > 0 {
+		if op.Phase == "committed" && (op.Kind == "pane.split" || op.Kind == agentPlacement) && op.Launch != nil && len(op.Edits) > 0 {
 			if _, exists, err := c.store.Document(ctx, terminalIntentKind, id); err != nil {
 				return Buffers{}, err
 			} else if !exists {
@@ -676,6 +683,28 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		}
 	}
 	if op.Launch != nil {
+		if op.Kind == agentPlacement {
+			// Only the new terminal is bound. Existing placements and the
+			// human's current input lease stay exactly where they are.
+			bindings := nativeBindings([]SavedBuffer{{Buffer: op.Edits[0].Buffer}})
+			bindings = slices.DeleteFunc(bindings, func(b terminal.Binding) bool { return b.TerminalID != op.Launch.TerminalID })
+			if _, err := c.hostCall(ctx, epoch, "placement", &terminal.Placement{OperationID: id, After: bindings}); err != nil {
+				var coded *command.Error
+				if errors.As(err, &coded) && coded.Code == "resource_limit" {
+					if _, dispatched, check := c.store.Document(ctx, terminalIntentKind, id); check != nil {
+						return Buffers{}, check
+					} else if !dispatched {
+						var rollbackErr error
+						rollback, rollbackBindings, rollbackErr = c.unstartedSplitRollback(ctx, op)
+						if rollbackErr != nil {
+							return Buffers{}, rollbackErr
+						}
+						return finish(err)
+					}
+				}
+				return Buffers{}, err
+			}
+		}
 		if _, err := c.ensureTerminal(ctx, id, *op.Launch, "ensure"); err != nil {
 			var coded *command.Error
 			if errors.As(err, &coded) && (coded.Code == "resource_limit" || coded.Code == "workspace_unavailable" || coded.Code == "invalid_arguments") {
@@ -705,7 +734,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 // whole-buffer snapshot. Its committed revision must still match, so cleanup
 // cannot erase a newer arrangement, a loan, or any existing terminal identity.
 func (c *Core) unstartedSplitRollback(ctx context.Context, op placementOperation) ([]store.DocumentUpdate, []terminal.Binding, error) {
-	if op.Kind != "pane.split" || op.Phase != "committed" || op.Launch == nil {
+	if (op.Kind != "pane.split" && op.Kind != agentPlacement) || op.Phase != "committed" || op.Launch == nil {
 		return nil, nil, &command.Error{Code: "conflict", Message: "only a committed unstarted split can be removed"}
 	}
 	saved, err := c.loadBuffers(ctx)

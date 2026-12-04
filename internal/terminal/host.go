@@ -212,6 +212,7 @@ func (h *host) status() Status {
 	result.Capabilities = append(result.Capabilities, "attach-size-v1")
 	result.Capabilities = append(result.Capabilities, "screen-runs-v1")
 	result.Capabilities = append(result.Capabilities, "stream-hello-v1")
+	result.Capabilities = append(result.Capabilities, "unattended-stop-v1")
 	return result
 }
 
@@ -441,7 +442,7 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			return responseError(err), false
 		}
 		return Response{Info: &info}, false
-	case "inspect", "screen", "history", "stop":
+	case "inspect", "screen", "history", "stop", "stop.unattended":
 		r, p, err := h.target(req.Target)
 		if err != nil {
 			return responseError(err), false
@@ -466,8 +467,20 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			}
 			return Response{Screen: &screen}, false
 		}
-		if req.Op == "stop" && p != nil {
-			if err = p.stop(req.Force); err != nil {
+		if req.Op == "stop.unattended" {
+			id := r.Info.TerminalID
+			location := h.bindings[id].Location.WorkspaceID
+			if h.writerHandles[id] != nil {
+				return responseError(failure("writer_busy", "a human is attached to this terminal")), false
+			}
+			for _, view := range h.viewClaims {
+				if view.WorkspaceID == location || view.WorkspaceID == r.Info.WorkspaceID {
+					return responseError(failure("writer_busy", "a human owns the terminal's workspace view")), false
+				}
+			}
+		}
+		if (req.Op == "stop" || req.Op == "stop.unattended") && p != nil {
+			if err = p.stop(req.Op == "stop" && req.Force); err != nil {
 				return responseError(err), false
 			}
 			r.Info = p.info(r.Info)

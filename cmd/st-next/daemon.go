@@ -213,6 +213,9 @@ func startDaemonMode(ctx context.Context, options workspace.Options, socket stri
 	childArgs := []string{"daemon", "serve"}
 	if native {
 		childArgs = []string{"native", "daemon", "serve", "--native-state", options.StateDir, "--worktree-root", options.WorktreeRoot, "--directory", options.Directory}
+		if options.NativeConfig != "" {
+			childArgs = append(childArgs, "--native-config", options.NativeConfig)
+		}
 	}
 	child := exec.Command(executable, childArgs...)
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
