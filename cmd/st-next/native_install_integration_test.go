@@ -2,15 +2,21 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dawksh/supertree/internal/command"
+	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/terminal"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Exercise the actual installed entrypoint and loaded executable. Downloads are
@@ -211,6 +217,69 @@ esac
 	// A same-version repair must also leave the candidate usable.
 	run(st, "repair")
 	attach(st)
+
+	// Exercise the shipped launcher, skill and MCP server through the candidate
+	// installation while the previous terminal host still owns the open shell.
+	t.Chdir(repo)
+	if skill := run(st, "native", "agent", "skill"); !strings.Contains(skill, "agent_create") || !strings.Contains(skill, "agent_handoff_submit") {
+		t.Fatal("installed candidate is missing the native agent skill")
+	}
+	credential := filepath.Join(base, "release-agent-grant")
+	var grant struct {
+		ID          string `json:"id"`
+		WorkspaceID string `json:"workspace_id"`
+	}
+	if err := json.Unmarshal([]byte(run(st, "native", "agent", "grant", "--grant-file", credential)), &grant); err != nil || grant.ID == "" || grant.WorkspaceID == "" {
+		t.Fatal("installed candidate did not create a scoped grant", err)
+	}
+	mcpCtx, cancelMCP := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelMCP()
+	client := mcp.NewClient(&mcp.Implementation{Name: "installed-agent-fixture", Version: "test"}, nil)
+	mcpCommand := exec.Command(st, "native", "mcp", "--grant-file", credential)
+	session, err := client.Connect(mcpCtx, &mcp.CommandTransport{Command: mcpCommand}, nil)
+	if err != nil {
+		t.Fatal("connect to the installed MCP server", err)
+	}
+	defer session.Close()
+	if server := session.InitializeResult().ServerInfo; server == nil || server.Version != candidateVersion {
+		t.Fatalf("installed MCP server is not the candidate %s: %+v", candidateVersion, server)
+	}
+	list, err := session.ListTools(mcpCtx, nil)
+	if err != nil {
+		t.Fatal("list installed agent tools", err)
+	}
+	var names []string
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"agent_handoff_inspect", "agent_inspect", "agent_status"}) {
+		t.Fatalf("installed inspect grant exposes unexpected tools: %v", names)
+	}
+	inspect := &mcp.CallToolParams{Name: "agent_inspect", Arguments: struct{}{}}
+	result, err := session.CallTool(mcpCtx, inspect)
+	if err != nil || result.IsError || len(result.Content) != 1 {
+		t.Fatal("installed agent could not inspect the scoped checkout", err)
+	}
+	response, ok := result.Content[0].(*mcp.TextContent)
+	var inspected core.AgentWorkspace
+	if !ok || json.Unmarshal([]byte(response.Text), &inspected) != nil || inspected.Workspace.ID != grant.WorkspaceID {
+		t.Fatal("installed agent inspected a different checkout")
+	}
+	run(st, "native", "agent", "revoke", "--id", grant.ID)
+	result, err = session.CallTool(mcpCtx, inspect)
+	if err != nil || !result.IsError || len(result.Content) != 1 {
+		t.Fatal("installed agent did not return a revocation response", err)
+	}
+	response, ok = result.Content[0].(*mcp.TextContent)
+	var denied struct{ Error command.Error }
+	if !ok || json.Unmarshal([]byte(response.Text), &denied) != nil || denied.Error.Code != "capability_denied" {
+		t.Fatal("installed agent did not report a revoked grant")
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal("close installed agent session", err)
+	}
+
 	hello, err := terminal.Call(ctx, hostDir, terminal.Request{Op: "hello"})
 	if err != nil || hello.Status.Epoch != before.Epoch || hello.Status.PID != before.PID || len(hello.Status.Terminals) != 1 || hello.Status.Terminals[0].PID != before.Terminals[0].PID || hello.Status.Terminals[0].Generation != before.Terminals[0].Generation {
 		t.Fatalf("install changed host/program identity: %v %+v", err, hello.Status)
