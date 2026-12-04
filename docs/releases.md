@@ -30,6 +30,14 @@ run. Rebuilds need their own acceptance record.
   reconnect and restart control. Check program identities, responsiveness and
   resource growth. The [automated workload](native-performance.md) complements
   these interactive runs.
+- Run the opt-in [native agent workflow](native-agent-workflows.md) from the
+  installed candidate. Load the shipped skill into a supported harness. Give
+  it a scoped grant, create a worktree from an explicit base, and delegate work
+  there through the harness or an allowlisted terminal recipe. Open the
+  worktree with Option-w and read its handoff from the action palette. Revoke
+  the grant and check that tool access ends while the handoff and any running
+  programs remain available. Confirm that ordinary workspace opens leave the
+  agent tools disabled.
 - In isolated installations, upgrade from pinned v0.4.38, then update between
   distinct native builds with a live host. Reattach using the retained client.
   Check interrupted replacement, storage and permission errors, stale endpoint

@@ -1,39 +1,39 @@
-<h1 align="center">SuperTree</h1>
+<h1 align="center">supertree</h1>
 
-<p align="center">Your agent, editor and shell. One workspace per branch.</p>
+<p align="center">your agent, editor and shell. one workspace per branch.</p>
 
-SuperTree (`st`) brings Git worktrees and terminal tools together. Switch projects
+supertree (`st`) brings git worktrees and terminal tools together. switch projects
 from the keyboard, keep branches separate, and return to running programs—all in
 the terminal you already use.
 
-## Why SuperTree?
+## why supertree?
 
-- **Work in parallel.** Give each branch its own checkout, agent, editor and shell.
-- **Keep your place.** Detach and return without stopping your programs.
-- **Use your tools.** Choose Codex, Claude Code, OpenCode or a custom agent.
+- **work in parallel.** give each branch its own checkout, agent, editor and shell.
+- **keep your place.** detach and return without stopping your programs.
+- **use your tools.** choose codex, claude code, opencode or a custom agent.
 
-## Install
+## install
 
 ```sh
 curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | bash
 ```
 
-The default workspace uses Git, tmux (3.3+) and fzf (0.45+). The installer asks
-which agent to use and offers to install missing tools. macOS and Linux are
-supported. Run `st doctor` to check your setup.
+the default workspace uses git, tmux (3.3+) and fzf (0.45+). the installer asks
+which agent to use and offers to install missing tools. macos and linux are
+supported. run `st doctor` to check your setup.
 
-**Current stable:** [v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38)
-uses tmux + fzf. The Go native multiplexer is in development and will launch
-with a **major version bump**. To try the tmux/fzf version and keep that version
-when the Go release arrives, pin it:
+**current stable:** [v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38)
+uses tmux + fzf. the go native multiplexer is in development and will launch
+with a **major version bump**. to try the tmux/fzf version and keep that version
+when the go release arrives, pin it:
 
 ```sh
 curl -fsSL https://github.com/dawksh/supertree/releases/download/v0.4.38/install.sh | ST_VERSION=v0.4.38 bash
 ```
 
-[Install options, updates and repair →](docs/installation.md)
+[install options, updates and repair →](docs/installation.md)
 
-## Everyday commands
+## everyday commands
 
 ```sh
 cd /path/to/your/repo
@@ -45,31 +45,32 @@ st rm my-feature        # remove a finished worktree, after confirmation
 st update               # update the installed command
 ```
 
-Each workspace opens your configured agent, editor and shell. Their order and
-commands are yours to change. Run `st help` for commands.
+each workspace opens your configured agent, editor and shell. their order and
+commands are yours to change. run `st help` for commands.
 
-## Move around
+## move around
 
-Use Option/Alt for these shortcuts (`M` in the full reference):
+use option/alt for these shortcuts (`M` in the full reference):
 
-| Key | Action |
+| key | action |
 | --- | --- |
-| Option-w | Pick a worktree with arrows and Enter |
-| Option-1…9 | Select a tab |
-| Option-e | Switch between the first two tabs |
-| Option-v | Split beside the current program |
-| Option-q | Detach; programs keep running |
-| Option-/ | Show all shortcuts |
+| option-w | pick a worktree with arrows and enter |
+| option-1…9 | select a tab |
+| option-e | switch between the first two tabs |
+| option-v | split beside the current program |
+| option-q | detach; programs keep running |
+| option-/ | show all shortcuts |
 
-On macOS, set your terminal's Option key to send Meta/Alt.
-[All commands, shortcuts and troubleshooting →](docs/commands.md)
+on macos, set your terminal's option key to send meta/alt.
+[all commands, shortcuts and troubleshooting →](docs/commands.md)
 
-## Make it yours
+## make it yours
 
-Run `st config` or edit `~/.config/supertree/config` to choose your agent, tabs,
-key bindings and appearance. Repository hooks can prepare dependencies and env
+run `st config` or edit `~/.config/supertree/config` to choose your agent, tabs,
+key bindings and appearance. repository hooks can prepare dependencies and env
 files for new worktrees.
 
-- [Customization and repository hooks](docs/customization.md)
-- [Upcoming Go native workspace](docs/native.md) — try the development version without tmux/fzf
-- [Development and optional integrations](docs/development.md)
+- [customization and repository hooks](docs/customization.md)
+- [upcoming go native workspace](docs/native.md) — try the development version without tmux/fzf
+- [native agent collaboration](docs/native-agent-workflows.md) — give an agent scoped access to create worktrees and hand off work
+- [development and optional integrations](docs/development.md)
