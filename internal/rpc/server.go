@@ -202,6 +202,13 @@ func (s *server) execute(ctx context.Context, req Request) (Response, bool) {
 		return failure(req.ID, &command.Error{Code: "configuration_mismatch", Message: "daemon uses different workspace or tmux settings; stop it or select a separate ST_STATE"}), false
 	}
 	ctx = command.WithOrigin(ctx, command.Origin{Actor: req.Meta.Actor, RequestID: req.Meta.RequestID})
+	if req.Meta.AgentGrant != "" {
+		var err error
+		ctx, err = s.core.AuthorizeNativeAgent(ctx, req.Meta.AgentGrant, req.Method)
+		if err != nil {
+			return failure(req.ID, err), false
+		}
+	}
 	result, err := s.r.Invoke(context.WithValue(ctx, metaKey{}, req.Meta), req.Method, req.Params)
 	if err != nil {
 		return failure(req.ID, err), false

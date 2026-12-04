@@ -98,4 +98,4 @@ queued steps. Detach also cancels queued steps. Issued work may finish, and
 created worktrees/programs remain; there is no rollback or background scheduler.
 Macro result shows completed/failed steps, request IDs, parameters and returned
 identities for recovery. These focus/navigation actions stay private to the
-human client; optional agent collaboration remains a later milestone.
+human client. Agent delegation uses the separate [native agent workflows](native-agent-workflows.md).

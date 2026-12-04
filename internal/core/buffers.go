@@ -245,6 +245,9 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 	if slices.ContainsFunc(saved, func(s SavedBuffer) bool { return s.Buffer.WorkspaceID == args.WorkspaceID }) {
 		return c.inspectBuffers(ctx, args.WorkspaceID)
 	}
+	if err := c.checkNativeReservations(ctx, []string{args.WorkspaceID}, ""); err != nil {
+		return Buffers{}, err
+	}
 	intent, revision, err := c.openIntent(ctx, args)
 	if err != nil {
 		return Buffers{}, err

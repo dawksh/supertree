@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -89,8 +90,9 @@ func TestNativeCoreHasNoLegacyRuntimeObservationOrCommands(t *testing.T) {
 	}
 	defer c.Close()
 	r := nativeRegistry(t, c)
+	nativeAgentCommands := []string{"agent.grant", "agent.revoke", "agent.tools", "agent.inspect", "agent.create", "agent.create_status", "agent.launch", "agent.status", "agent.cancel", "agent.output", "agent.handoff.submit", "agent.handoff.inspect"}
 	for _, definition := range r.Definitions() {
-		if definition.Name != "native.session" && !strings.HasPrefix(definition.Name, "pane.") && !strings.HasPrefix(definition.Name, "tab.") && !strings.HasPrefix(definition.Name, "buffer.") && !strings.HasPrefix(definition.Name, "terminal.") && definition.Name != "workspace.inspect" && definition.Name != "command.list" {
+		if definition.Name != "native.session" && !strings.HasPrefix(definition.Name, "pane.") && !strings.HasPrefix(definition.Name, "tab.") && !strings.HasPrefix(definition.Name, "buffer.") && !strings.HasPrefix(definition.Name, "terminal.") && definition.Name != "workspace.inspect" && definition.Name != "command.list" && !slices.Contains(nativeAgentCommands, definition.Name) {
 			t.Fatalf("unexpected native command %s", definition.Name)
 		}
 	}

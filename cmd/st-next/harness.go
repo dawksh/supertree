@@ -90,12 +90,16 @@ func harnessCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 	}
 	serverArgs := []string{"mcp", "--harness", provider}
+	return runHarness(ctx, provider, argv, "supertree", executable, serverArgs, env, options.Directory, stdout, stderr)
+}
+
+func runHarness(ctx context.Context, provider string, argv []string, serverName, executable string, serverArgs []string, env map[string]string, directory string, stdout, stderr io.Writer) error {
 	if provider == "codex" {
 		encodedArgs, _ := json.Marshal(serverArgs)
-		override := fmt.Sprintf("mcp_servers.supertree={command=%s,args=%s,env=%s,cwd=%s}", tomlString(executable), encodedArgs, tomlEnvironment(env), tomlString(options.Directory))
+		override := fmt.Sprintf("mcp_servers.%s={command=%s,args=%s,env=%s,cwd=%s}", serverName, tomlString(executable), encodedArgs, tomlEnvironment(env), tomlString(directory))
 		argv = append([]string{"-c", override}, argv...)
 	} else {
-		config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"supertree": map[string]any{
+		config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{serverName: map[string]any{
 			"command": executable, "args": serverArgs, "env": env,
 		}}})
 		// --mcp-config is variadic; the = form takes one value, so a prompt after
@@ -103,7 +107,7 @@ func harnessCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 		argv = append([]string{"--mcp-config=" + string(config)}, argv...)
 	}
 	child := exec.CommandContext(ctx, provider, argv...)
-	child.Dir = options.Directory
+	child.Dir = directory
 	child.Stdin, child.Stdout, child.Stderr = os.Stdin, stdout, stderr
 	return child.Run()
 }

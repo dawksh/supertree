@@ -140,10 +140,12 @@ managed_tree() {
 }
 
 prepare_repo_config() {
-  local main=$1 key
+  local main=$1 receipt=${2:-} key
   [ -f "$main/.supertree" ] || return 0
   trusted_config_snapshot=$(mktemp)
-  trap 'rm -f "${trusted_config_snapshot:-}"' EXIT
+  if [ -z "$receipt" ]; then
+    trap 'rm -f "${trusted_config_snapshot:-}"' EXIT
+  fi
   while :; do
     cp "$main/.supertree" "$trusted_config_snapshot"
     config_trusted "$main" "$trusted_config_snapshot" && return 0

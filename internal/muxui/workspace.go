@@ -309,6 +309,7 @@ type picker struct {
 }
 type workspaceReply struct {
 	copy           *copyReply
+	handoff        *core.AgentHandoff
 	data           core.NativeSession
 	err            error
 	mutation       bool
@@ -602,6 +603,13 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			u.reconcile()
 			dirty()
 		case r := <-u.replies:
+			if r.handoff != nil {
+				if r.workspace == u.workspace {
+					u.showAgentHandoff(*r.handoff, r.err)
+					dirty()
+				}
+				continue
+			}
 			if r.copy != nil {
 				if u.copy == r.copy.view {
 					if r.copy.err != nil {

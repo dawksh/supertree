@@ -29,6 +29,7 @@ type Options struct {
 	// the legacy repository registry. Discover itself remains read-only.
 	Repositories  []string
 	ControlSocket string
+	NativeConfig  string // Explicit, trusted user config for the native daemon.
 }
 
 type Workspace struct {

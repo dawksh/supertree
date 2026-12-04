@@ -49,6 +49,9 @@ func nativeCommand(ctx context.Context, args []string) error {
 
 func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) error {
 	action := args[0]
+	if action == "agent" || action == "mcp" {
+		return nativeAgentCommand(ctx, args, out)
+	}
 	offset := 1
 	if action == "daemon" {
 		if len(args) < 2 {
@@ -116,6 +119,12 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		return err
 	}
 	options.TmuxSocket = ""
+	if *config != "" {
+		options.NativeConfig, err = filepath.Abs(*config)
+		if err != nil {
+			return err
+		}
+	}
 	switch action {
 	case "installation":
 		return nativeInstallation(ctx, legacyState, options.StateDir, *checkRemoval, out)

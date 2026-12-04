@@ -20,6 +20,9 @@ func (c *Core) Registry(inspect func(context.Context, InspectArgs) (workspace.Sn
 			err = c.registerTerminals(r)
 			if err == nil {
 				err = c.registerNativePanes(r)
+				if err == nil {
+					err = c.registerNativeAgents(r)
+				}
 			}
 		}
 	} else {

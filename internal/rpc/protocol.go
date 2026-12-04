@@ -38,6 +38,7 @@ type Meta struct {
 	RequestID    string `json:"request_id,omitempty"`
 	WorktreeRoot string `json:"worktree_root,omitempty"`
 	TmuxSocket   string `json:"tmux_socket,omitempty"`
+	AgentGrant   string `json:"agent_grant,omitempty"`
 }
 
 type Request struct {
