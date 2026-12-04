@@ -204,10 +204,19 @@ func (u *workspaceUI) headerRows() int {
 }
 func (u *workspaceUI) tabRow() int { return max(0, u.headerRows()-1) }
 
-// Keep the header height stable as program names are discovered or changed.
 func (u *workspaceUI) compactBar() bool {
 	saved := u.saved()
-	return saved != nil && len(saved.Buffer.Tabs) <= 4 && u.width-u.workspaceLeft() >= 32+16*len(saved.Buffer.Tabs)
+	if saved == nil || len(saved.Buffer.Tabs) == 0 {
+		return false
+	}
+	remaining := u.width - u.workspaceLeft() - ansi.StringWidth(u.ownedText(u.breadcrumb())) - 1
+	for i, tab := range saved.Buffer.Tabs {
+		remaining -= u.tabCell(tab, i).width
+		if remaining < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func (u *workspaceUI) breadcrumb() string {
@@ -250,33 +259,39 @@ func (u *workspaceUI) locationLabel(location buffer.Location) string {
 func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 	x := u.workspaceLeft()
 	width := max(0, u.width-x)
-	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.headerRows()}, u.style("surface"))
-	if u.compactBar() {
-		tabs := u.paintTabs(screen, buffer.Rect{X: x + 24, Width: width - 24}, true)
+	rows := u.headerRows()
+	fillChrome(screen, buffer.Rect{Width: u.width, Height: rows}, u.style("surface"))
+	if rows == 1 && u.height >= 6 {
+		tabs := u.paintTabs(screen, buffer.Rect{X: x, Width: width}, 0, true)
 		u.chrome(screen, x, 0, tabs-x-1, u.breadcrumb(), "surface")
 	} else {
-		if u.headerRows() > 1 {
+		if rows > 1 {
 			u.chrome(screen, x, 0, width, u.breadcrumb(), "surface")
 		}
-		u.paintTabs(screen, buffer.Rect{X: x, Width: width}, false)
+		u.paintTabs(screen, buffer.Rect{X: x, Width: width}, max(0, rows-1), false)
 	}
 	u.paintSidebar(screen)
 }
 
-func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, rightAlign bool) int {
+type tabCell struct {
+	label, slot string
+	width       int
+}
+
+func (u *workspaceUI) tabCell(tab buffer.Tab, index int) tabCell {
+	label, slot := u.ownedText(u.tabLabel(tab)), " ["+strconv.Itoa(index+1)+"] "
+	return tabCell{label, slot, min(22, 1+len(slot)+ansi.StringWidth(label))}
+}
+
+func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int, rightAlign bool) int {
 	saved := u.saved()
 	if saved == nil || area.Width == 0 {
 		return area.X
 	}
-	type tabCell struct {
-		label, slot string
-		width       int
-	}
 	labels := make([]tabCell, len(saved.Buffer.Tabs))
 	active, total := 0, 0
 	for i, t := range saved.Buffer.Tabs {
-		label, slot := u.ownedText(u.tabLabel(t)), fmt.Sprintf(" [%d] ", i+1)
-		labels[i] = tabCell{label, slot, min(22, 1+len(slot)+ansi.StringWidth(label))}
+		labels[i] = u.tabCell(t, i)
 		total += labels[i].width
 		if t.ID == u.tab {
 			active = i
@@ -292,14 +307,17 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, rightAlign b
 		for i := start; i <= active; i++ {
 			n += labels[i].width
 		}
-		if n <= area.Width-2 {
+		room := area.Width
+		if start > 0 {
+			room -= 2
+		}
+		if n <= room {
 			break
 		}
 		start++
 	}
 	x := area.X
-	y := u.tabRow()
-	if start > 0 {
+	if start > 0 && area.Width >= 2+min(8, labels[active].width) {
 		u.chrome(screen, x, y, 2, "‹ ", "tab")
 		x += 2
 	}
@@ -424,6 +442,11 @@ func paneContentRect(rect buffer.Rect) buffer.Rect {
 	}
 	return rect
 }
+
+func paneTerminalSize(rect buffer.Rect) buffer.Size {
+	content := paneContentRect(rect)
+	return buffer.Size{Width: max(2, min(content.Width, terminal.MaxColumns)), Height: max(2, min(content.Height, terminal.MaxRows))}
+}
 func (u *workspaceUI) terminalInfo(id string) terminal.Info {
 	for _, info := range u.data.Host.Terminals {
 		if info.TerminalID == id {
@@ -432,7 +455,7 @@ func (u *workspaceUI) terminalInfo(id string) terminal.Info {
 	}
 	return terminal.Info{}
 }
-func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
+func (u *workspaceUI) paneHeading(place buffer.Placement) (label, state, origin string) {
 	name := u.programLabel(place.TerminalID)
 	if name == "" {
 		name = u.tabLabel(u.currentTab())
@@ -449,7 +472,6 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 			info = frame.Info
 		}
 	}
-	origin := ""
 	for _, b := range u.data.Buffers.Buffers {
 		for _, loan := range b.Buffer.Loans {
 			if loan.TerminalID == place.TerminalID && !place.Placeholder && loan.Source.WorkspaceID != u.workspace {
@@ -457,7 +479,7 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 			}
 		}
 	}
-	state := info.State
+	state = info.State
 	if state == "running" {
 		state = ""
 	}
@@ -476,18 +498,33 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (string, string) {
 	if disconnected {
 		state = "disconnected"
 	}
-	if origin != "" {
-		if state != "" {
-			state += " · "
-		}
-		state += origin
-	}
 	marker := "○ "
 	if place.PaneID == u.focus && !u.sidebarFocused {
 		marker = "● "
 	}
-	return marker + name, state
+	return marker + name, state, origin
 }
+
+func (u *workspaceUI) paneDetail(width int, label, state, origin string) string {
+	if state == "" && origin == "" {
+		return ""
+	}
+	room := max(0, width-min(16, ansi.StringWidth(u.ownedText(label)))-3)
+	state = u.ownedText(state)
+	if origin == "" || ansi.StringWidth(state) >= room {
+		return ansi.Truncate(state, room, u.ellipsis())
+	}
+	if state == "" {
+		return ansi.Truncate(u.ownedText(origin), room, u.ellipsis())
+	}
+	separator := u.ownedText(" · ")
+	remaining := room - ansi.StringWidth(state) - ansi.StringWidth(separator)
+	if remaining < 2 {
+		return state
+	}
+	return state + separator + ansi.Truncate(u.ownedText(origin), remaining, u.ellipsis())
+}
+
 func (u *workspaceUI) paintPaneFrame(screen uv.Screen, place buffer.Placement) {
 	r := place.Rect
 	if paneContentRect(r) == r {
@@ -497,9 +534,9 @@ func (u *workspaceUI) paintPaneFrame(screen uv.Screen, place buffer.Placement) {
 	if place.PaneID == u.focus && !u.sidebarFocused {
 		kind, edge = "active", "pane-focus"
 	}
-	left, right := u.paneHeading(place)
+	left, state, origin := u.paneHeading(place)
 	if !framedPane(r) {
-		u.chromeRow(screen, r, left, right, kind)
+		u.chromeRow(screen, r, left, u.paneDetail(r.Width, left, state, origin), kind)
 		return
 	}
 	line := strings.Repeat("─", r.Width-2)
@@ -511,10 +548,11 @@ func (u *workspaceUI) paintPaneFrame(screen uv.Screen, place buffer.Placement) {
 		screen.SetCell(r.X+r.Width-1, y, &stroke)
 	}
 	// An ordinary solo pane already has a tab label above it.
-	if len(u.geometry.Panes) == 1 && right == "" {
+	if len(u.geometry.Panes) == 1 && state == "" && origin == "" && !u.zoom && !u.geometry.Narrow {
 		return
 	}
 	width := r.Width - 4
+	right := u.paneDetail(width, left, state, origin)
 	if right != "" {
 		u.chromeRow(screen, buffer.Rect{X: r.X + 2, Y: r.Y, Width: width}, left, right, kind)
 		return

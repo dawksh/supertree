@@ -45,6 +45,27 @@ func TestTakeoverIsExplicitConfirmedAndUnavailableToReadOnlyClients(t *testing.T
 		t.Fatal("takeover is not available through the semantic binding catalog", err)
 	}
 }
+func TestReturningLoanKeepsFocusOnAUsablePane(t *testing.T) {
+	u := navigationFixture()
+	u.data.Host.Terminals = []terminal.Info{{TerminalID: "editor", State: "running"}}
+	u.focus = "returned-loan"
+	tab := buffer.Tab{Root: "root", Nodes: []buffer.Node{
+		{ID: "root", Kind: "split", Children: []string{"holder", "split"}},
+		{ID: "holder", Kind: "placeholder", TerminalID: "lent"},
+		{ID: "split", Kind: "split", Children: []string{"stopped", "live"}},
+		{ID: "stopped", Kind: "pane", TerminalID: "inactive"},
+		{ID: "live", Kind: "pane", TerminalID: "editor"},
+	}}
+	if got := u.focusAfterReturn(tab); got != "live" {
+		t.Fatalf("return sent focus to %q with a running survivor", got)
+	}
+	u.focus = "holder"
+	tab.Nodes[1].Kind = "pane"
+	if got := u.focusAfterReturn(tab); got != "holder" {
+		t.Fatalf("return from a source holder sent focus to %q", got)
+	}
+}
+
 func TestNavigationRestoresFocusAndUsesStableOrderWithoutCore(t *testing.T) {
 	u := navigationFixture()
 	u.selectBuffer("b")
@@ -362,7 +383,7 @@ func TestFocusedNarrowSidebarOverlaysChildCells(t *testing.T) {
 		for i := range cells {
 			cells[i] = terminal.Cell{Text: "X", Width: 1}
 		}
-		u.panes[place.PaneID] = &livePane{snapshot: &terminal.Snapshot{Screen: terminal.Screen{Columns: place.Rect.Width, Height: place.Rect.Height, Cells: cells}}}
+		u.panes[place.PaneID] = &livePane{placement: place, snapshot: &terminal.Snapshot{Screen: terminal.Screen{Columns: place.Rect.Width, Height: place.Rect.Height, Cells: cells}}}
 	}
 	var output bytes.Buffer
 	screen := uv.NewTerminalScreen(&output, uv.Environ{"TERM=xterm-256color"})
@@ -373,11 +394,8 @@ func TestFocusedNarrowSidebarOverlaysChildCells(t *testing.T) {
 	if err := u.paint(); err != nil {
 		t.Fatal(err)
 	}
-	row := ""
-	for x := 0; x < 27; x++ {
-		row += screen.CellAt(x, u.headerRows()).Content
-	}
-	if !strings.Contains(row, "main") {
+	const firstWorktreeRow = 2
+	if row := screenLine(screen, firstWorktreeRow); !strings.Contains(row, "main") || screen.CellAt(u.sidebarWidth()+1, firstWorktreeRow).Content != "X" {
 		t.Fatalf("focused narrow sidebar is overwritten by child cells: %q", row)
 	}
 }

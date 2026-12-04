@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -53,6 +54,7 @@ type livePane struct {
 	snapshot                   *terminal.Snapshot
 	geometry                   uint64
 	desiredResize, ackedResize uint64
+	resizeRetry                atomic.Bool // Notify reconciliation when a blocked resize can enqueue.
 	err                        error
 	initialSize                paneInput // immutable; applied before queued input.
 	initialHost                terminal.Status
@@ -62,6 +64,11 @@ func (p *livePane) read() (*terminal.Snapshot, uint64, error, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.snapshot, p.geometry, p.err, p.ackedResize == p.desiredResize
+}
+
+func (p *livePane) readFor(place buffer.Placement) (*terminal.Snapshot, uint64, error, bool) {
+	frame, geometry, err, ready := p.read()
+	return frame, geometry, err, ready && p.placement.Rect == place.Rect
 }
 func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) {
 	defer close(p.done)
@@ -137,6 +144,9 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 		case in := <-p.queue:
 			if p.ctx.Err() != nil {
 				return
+			}
+			if p.resizeRetry.Load() && p.resizeRetry.Swap(false) {
+				signal()
 			}
 			if in.retire {
 				return
@@ -229,9 +239,13 @@ func (p *livePane) resize(width, height int) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	id := p.desiredResize + 1
+	// Register before trying the queue so a concurrent receive cannot free
+	// the last queued item without reconciliation seeing its available slot.
+	p.resizeRetry.Store(true)
 	select {
-	case p.queue <- paneInput{width: max(2, min(width, terminal.MaxColumns)), height: max(2, min(height, terminal.MaxRows)), resizeID: id}:
+	case p.queue <- paneInput{width: width, height: height, resizeID: id}:
 		p.desiredResize = id
+		p.resizeRetry.Store(false)
 		return true
 	default:
 		return false
@@ -625,12 +639,10 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 						u.focus = r.focus
 					}
 				}
-				u.reconcile()
-				if localChange && r.motion == paneMotionReturn && !slices.ContainsFunc(u.geometry.Panes, func(p buffer.Placement) bool { return p.PaneID == u.focus }) {
-					// A return from this tab removes the focused leaf. Select an
-					// actual survivor before the client accepts the next key.
-					u.focus = firstLeaf(u.currentTab())
+				if localChange && r.motion == paneMotionReturn {
+					u.focus = u.focusAfterReturn(u.currentTab())
 				}
+				u.reconcile()
 				if localChange {
 					if r.motion != 0 && !slices.Equal(oldGeometry.Panes, u.geometry.Panes) {
 						awaitingFrame, awaitingSince = true, time.Now()
@@ -967,9 +979,9 @@ func (u *workspaceUI) reconcile() {
 				view = u.view.Claim.Token
 			}
 			if !u.readOnly && info.State == "running" {
-				content := paneContentRect(place.Rect)
+				size := paneTerminalSize(place.Rect)
 				p.desiredResize = 1
-				p.initialSize = paneInput{width: max(2, min(content.Width, terminal.MaxColumns)), height: max(2, min(content.Height, terminal.MaxRows)), resizeID: 1}
+				p.initialSize = paneInput{width: size.Width, height: size.Height, resizeID: 1}
 				p.initialHost = u.data.Host
 				p.initialHost.Terminals = nil
 			}
@@ -977,9 +989,9 @@ func (u *workspaceUI) reconcile() {
 		} else if p.placement.Rect != place.Rect {
 			oldRect := p.placement.Rect
 			p.placement = place
-			oldContent, content := paneContentRect(oldRect), paneContentRect(place.Rect)
-			if !u.readOnly && info.State == "running" && (oldContent.Width != content.Width || oldContent.Height != content.Height) {
-				if !p.resize(content.Width, content.Height) {
+			size := paneTerminalSize(place.Rect)
+			if !u.readOnly && info.State == "running" && paneTerminalSize(oldRect) != size {
+				if !p.resize(size.Width, size.Height) {
 					p.placement.Rect = oldRect
 					u.message = "Pane input queue is full; resize pending"
 				}
@@ -1015,7 +1027,7 @@ func (u *workspaceUI) framesReady() bool {
 		if p == nil {
 			return u.viewError
 		}
-		s, geometry, err, ready := p.read()
+		s, geometry, err, ready := p.readFor(place)
 		if err != nil {
 			continue
 		}
@@ -1662,7 +1674,7 @@ func (u *workspaceUI) paint() error {
 			continue
 		}
 		if p != nil {
-			frame, want, err, ready := p.read()
+			frame, want, err, ready := p.readFor(place)
 			if err != nil {
 				label = err.Error()
 				noticeKind = "error"
