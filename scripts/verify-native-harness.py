@@ -9,6 +9,7 @@ import json
 import os
 import secrets
 from pathlib import Path, PurePosixPath
+import re
 import shlex
 import shutil
 import subprocess
@@ -92,8 +93,11 @@ class NativeCheck(harness.HarnessCheck):
         if self.remote:
             command = self.ssh + ["--", self.args.ssh, shlex.join(
                 [*self.remote_env(), *command])]
-        return json.loads(subprocess.check_output(command, input=json.dumps(value),
-                          env=self.env, text=True, stderr=subprocess.PIPE, timeout=20))
+        response = json.loads(subprocess.check_output(command, input=json.dumps(value),
+                              env=self.env, text=True, stderr=subprocess.PIPE, timeout=20))
+        if method == "native.session" and response.get("writers") is None:
+            response["writers"] = []
+        return response
 
     def executable(self, name):
         if self.remote:
@@ -133,7 +137,8 @@ class NativeCheck(harness.HarnessCheck):
         self.epoch = status["epoch"]
         self.started = True
         codex = [self.executable(self.args.codex_bin), "--no-daemon", "--sandbox", "read-only",
-                 "--ask-for-approval", "on-request", "-c", 'approvals_reviewer="user"', "--cd", self.workspace]
+                 "--ask-for-approval", "on-request", "-c", 'approvals_reviewer="user"',
+                 "-c", "check_for_update_on_startup=false", "--cd", self.workspace]
         if self.args.suppress_model_offer:
             codex += ["-c", "notice.hide_rate_limit_model_nudge=true"]
         if self.args.model:
@@ -251,6 +256,19 @@ print("\\n".join("".join(c.get("t"," ") for c in cells[i:i+width]) for i in rang
             return
         raise RuntimeError("folder access repeatedly consumed the disposable draft")
 
+    def wait_fixture_reply(self, ident, reply, draft_start, label):
+        trust = "Trust this folder?"
+        text = self.wait_terminal(ident, lambda t: reply(t) or trust in t, label)
+        if trust not in text or reply(text):
+            return
+        self.trust_fixture(text)
+        draft = re.compile(r"^[ \t]*› " + re.escape(draft_start), re.M)
+        text = self.wait_terminal(ident, lambda t: trust not in t and (reply(t) or draft.search(t)),
+                                  "reply or restored draft after folder access")
+        if not reply(text):
+            self.send(b"\r")
+            self.wait_terminal(ident, reply, label)
+
     def conversation_ids(self, cwd):
         # Read only IDs for our exact disposable cwd. Never inspect another
         # conversation, its transcript, auth data, or modify the harness store.
@@ -315,15 +333,19 @@ print(json.dumps(sorted(result)))
         doc = dict(version=1, workspace_id=second_id, terminals=[dict(id="b-"+ident) for ident, _ in self.fixture_programs], tabs=tabs, loans=[])
         self.native_request("buffer.save", dict(edits=[dict(expected_revision=0, buffer=doc)]))
         self.recipe_path = str(PurePosixPath(self.base) / "native-recipes.toml")
-        fresh_argv = list(self.fixture_programs[0][1])
-        fresh_argv = fresh_argv[:fresh_argv.index("--cd")] + fresh_argv[fresh_argv.index("--cd")+2:]
-        recipe = "version=1\n[programs.agent]\nrole='agent'\nfresh_argv=" + json.dumps(fresh_argv) + "\ncwd='.'\n"
+        recipe = "version=1\n[theme]\nmotion='subtle'\n"
+        for ident, argv in self.fixture_programs:
+            role = "agent" if ident == "codex" else ident
+            if role == "agent":
+                cd = argv.index("--cd")
+                argv = argv[:cd] + argv[cd+2:]
+            recipe += f"[programs.{role}]\nrole='{role}'\nfresh_argv={json.dumps(argv)}\ncwd='.'\n"
         self.run(["python3", "-c", "import os,pathlib,sys;p=pathlib.Path(sys.argv[1]);p.write_text(sys.argv[2]);p.chmod(0o600)", self.recipe_path, recipe])
         self.attach()
         self.await_native(lambda d: "codex" in d["writers"], "original conversation attachment")
         nonce = "MEMORY-" + secrets.token_hex(6)
         self.submit_fixture_draft("codex", "Remember the token " + nonce + ". Reply with ST6 and SOURCE joined by a hyphen. No tools.", "Remember the token")
-        self.wait_terminal("codex", lambda t: "ST6-SOURCE" in t, "source conversation memory")
+        self.wait_fixture_reply("codex", lambda t: "ST6-SOURCE" in t, "Remember the token " + nonce, "source conversation memory")
         original_ids = self.conversation_ids(self.workspace)
         if len(original_ids) != 1:
             raise RuntimeError("could not identify exactly one original fixture conversation")
@@ -381,8 +403,9 @@ print(json.dumps(sorted(result)))
         if "Trust this folder?" in text:
             self.trust_fixture(text)
             self.wait_terminal(fresh_id, lambda t: "Trust this folder?" not in t, "fresh folder access")
-        self.submit_fixture_draft(fresh_id, "Reply with ST6, FRESH and " + secrets.token_hex(3) + " joined by hyphens. No tools.", "Reply with ST6")
-        self.wait_terminal(fresh_id, lambda t: "ST6-FRESH-" in t, "fresh conversation response")
+        fresh_draft = "Reply with ST6, FRESH and " + secrets.token_hex(3)
+        self.submit_fixture_draft(fresh_id, fresh_draft + " joined by hyphens. No tools.", fresh_draft)
+        self.wait_fixture_reply(fresh_id, lambda t: "ST6-FRESH-" in t, fresh_draft, "fresh conversation response")
         if len(self.conversation_ids(self.workspace) - original_ids) != 1:
             raise RuntimeError("fresh harness did not create a distinct conversation")
         if nonce in self.native_screen(fresh_id):
@@ -395,7 +418,7 @@ print(json.dumps(sorted(result)))
         self.send(b"\r")
         data = self.await_native(lambda d: any(l["terminal_id"] == "codex" for l in self.saved(d, original_workspace)["loans"]) and "codex" in d["writers"], "cross-tree borrow")
         self.submit_fixture_draft("codex", "Reply with BORROWED, a hyphen, then the token I asked you to remember earlier. No tools.", "Reply with BORROWED")
-        self.wait_terminal("codex", lambda t: "BORROWED-"+nonce in t, "borrowed original conversation memory")
+        self.wait_fixture_reply("codex", lambda t: "BORROWED-"+nonce in t, "Reply with BORROWED", "borrowed original conversation memory")
         self.observe("cross_tree_loan_preserves_conversation")
         self.detach(crash=True)
         self.attach()
@@ -455,8 +478,16 @@ print(json.dumps(sorted(result)))
 class NativeDesktopCheck(harness.DesktopHarnessCheck, NativeCheck):
     def prepare_view(self):
         if self.args.workspace_client:
-            self.wait(lambda text: "1 codex" in text.lower() and "2 nvim" in text.lower() and "Attaching / resizing" not in text,
+            self.wait(lambda text: "codex [1]" in text.lower() and "nvim [2]" in text.lower() and "Attaching / resizing" not in text,
                       "workspace pane rendered before typing", timeout=20)
+
+    def text(self):
+        screen = super().text()
+        if self.args.workspace_client:
+            # Prompt guards are anchored to a child line. Strip the outer
+            # sidebar and pane edges immediately before its prompt marker.
+            return re.sub(r"^(?:[ \t]*[│|]){1,2}(?=[ \t]*›[ \t])", "", screen, flags=re.M)
+        return screen
 
 
     def gui_command(self, *args, **kwargs):
