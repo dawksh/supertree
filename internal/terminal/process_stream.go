@@ -47,11 +47,17 @@ func (p *process) subscribeSized(info Info, size *Size) (Screen, Info, chan stru
 	}
 	return f, p.infoLocked(info), ch, func() { p.mu.Lock(); delete(p.subscribers, ch); p.mu.Unlock() }, nil
 }
-func (p *process) capture(info Info) (Screen, Info, error) {
+
+// An ordinary stream paint returns a zero frame during a synchronized update.
+// Explicit refreshes and geometry acknowledgments always get the current grid.
+func (p *process) capture(info Info, force bool) (Screen, Info, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disposed {
 		return Screen{}, Info{}, failure("stale_generation", "terminal generation was replaced; reattach explicitly")
+	}
+	if !force && time.Now().Before(p.outputHold) {
+		return Screen{}, Info{}, nil
 	}
 	f, err := p.screenLocked(info, 0, p.vt.Height())
 	return f, p.infoLocked(info), err
@@ -67,7 +73,16 @@ func validateInput(input *Input) error {
 	if input.Focus != nil && (input.Key != nil || input.Text != "" || input.Paste) {
 		return failure("invalid_arguments", "focus cannot contain a key or text/paste")
 	}
-	if input.Key == nil && input.Text == "" && !input.Paste && input.Focus == nil {
+	if input.Wheel != nil {
+		m := input.Wheel.Mouse()
+		if input.Key != nil || input.Text != "" || input.Paste || input.Focus != nil ||
+			m.Button < uv.MouseWheelUp || m.Button > uv.MouseWheelRight ||
+			m.X < 0 || m.X >= MaxColumns || m.Y < 0 || m.Y >= MaxRows ||
+			m.Mod & ^(uv.ModShift|uv.ModAlt|uv.ModCtrl) != 0 {
+			return failure("invalid_arguments", "invalid terminal wheel event")
+		}
+	}
+	if input.Key == nil && input.Text == "" && !input.Paste && input.Focus == nil && input.Wheel == nil {
 		return failure("invalid_arguments", "terminal input is empty")
 	}
 	return nil
@@ -111,6 +126,12 @@ func (p *process) inputLocked(input *Input) error {
 		}
 	case input.Key != nil:
 		p.vt.SendKey(uv.KeyPressEvent(*input.Key))
+	case input.Wheel != nil:
+		wheel := input.Wheel.Mouse()
+		if wheel.X >= p.vt.Width() || wheel.Y >= p.vt.Height() {
+			return nil
+		}
+		p.vt.SendMouse(*input.Wheel)
 	case input.Paste:
 		p.vt.Paste(input.Text)
 	default:

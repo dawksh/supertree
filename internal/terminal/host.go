@@ -214,6 +214,7 @@ func (h *host) status() Status {
 	result.Capabilities = append(result.Capabilities, "screen-runs-v1")
 	result.Capabilities = append(result.Capabilities, "stream-hello-v1")
 	result.Capabilities = append(result.Capabilities, "unattended-stop-v1", "unattended-stop-v2")
+	result.Capabilities = append(result.Capabilities, "wheel-events-v1")
 	return result
 }
 

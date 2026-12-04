@@ -25,6 +25,20 @@ func navigationFixture() *workspaceUI {
 	return u
 }
 
+func TestUnopenedWorktreeComesAfterExistingBuffersAndRequiresWritableView(t *testing.T) {
+	u := navigationFixture()
+	u.workspaces["c"] = workspace.Workspace{ID: "c", RepositoryPath: "/repo", Path: "/repo/c", Label: "delegated", Managed: true, Kind: "linked", State: "available"}
+	u.bufferPicker()
+	if len(u.menu.items) != 4 || u.menu.items[2].label != "delegated" || u.menu.items[2].disabled == "" {
+		t.Fatalf("picker did not put the disabled unopened worktree after buffers: %+v", u.menu.items)
+	}
+	u.sidebarFocused, u.sidebarSelection = true, "c"
+	u.sidebarKey(uv.Key{Code: uv.KeyEnter})
+	if u.workspace != "a" || len(u.requests) != 0 || !strings.Contains(u.message, "Writable view required") {
+		t.Fatal("sidebar tried to start a worktree without a writable view")
+	}
+}
+
 func TestTakeoverIsExplicitConfirmedAndUnavailableToReadOnlyClients(t *testing.T) {
 	u := navigationFixture()
 	u.dispatch("view.takeover")
@@ -275,7 +289,7 @@ func TestTabStripKeepsSelectedSlotVisibleAndPickerFitsTinyScreen(t *testing.T) {
 	for x := 0; x < u.width; x++ {
 		line += screen.CellAt(x, u.tabRow()).Content
 	}
-	if !strings.Contains(line, "program32 [32]") {
+	if !strings.Contains(line, "program32") {
 		t.Fatal("selected tab was scrolled out of view", line)
 	}
 	for _, size := range [][2]int{{1, 1}, {2, 2}, {20, 4}} {

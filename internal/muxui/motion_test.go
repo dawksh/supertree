@@ -25,7 +25,7 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 	}
 	u.config.Theme.Motion = "subtle"
 	u.beginPaneMotion(paneMotionMove, before, old.PaneID)
-	if u.motion.target != final || u.motion.shift != -2 {
+	if u.motion.target != final || u.motion.edge != edgeLeft {
 		t.Fatalf("move cue did not use the final placement and direction: %+v", u.motion)
 	}
 

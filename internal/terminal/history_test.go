@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/vt"
@@ -17,6 +18,30 @@ func historyProcess(t *testing.T, width, height int) *process {
 	p.vt.SetScrollbackSize(ScrollbackLines)
 	t.Cleanup(func() { _ = p.vt.Close() })
 	return p
+}
+
+func TestSynchronizedOutputPublishesCompleteFramesAndTimesOut(t *testing.T) {
+	p := historyProcess(t, 30, 4)
+	updates := make(chan struct{}, 1)
+	p.subscribers = map[chan struct{}]bool{updates: true}
+	p.updateOutput([]byte("\x1b[?2026hFIRST"))
+	if frame, _, err := p.capture(Info{}, false); err != nil || frame.Sequence != 0 || len(updates) != 0 {
+		t.Fatalf("published an unfinished synchronized update: seq=%d err=%v", frame.Sequence, err)
+	}
+	p.updateOutput([]byte(" SECOND\x1b[?2026l"))
+	if frame, _, err := p.capture(Info{}, false); err != nil || !strings.Contains(screenText(frame), "FIRST SECOND") || len(updates) != 1 {
+		t.Fatalf("complete synchronized update was not published: seq=%d err=%v", frame.Sequence, err)
+	}
+	<-updates
+	p.updateOutput([]byte("\x1b[?2026h STILL LIVE"))
+	select {
+	case <-updates:
+	case <-time.After(time.Second):
+		t.Fatal("an unclosed synchronized update blocked the stream")
+	}
+	if frame, _, err := p.capture(Info{}, false); err != nil || !strings.Contains(screenText(frame), "STILL LIVE") {
+		t.Fatal("timeout did not release the latest screen", err)
+	}
 }
 
 func TestHistoryFreezesUnicodeAndPrimaryScrollbackWithoutLeasingOrMutating(t *testing.T) {

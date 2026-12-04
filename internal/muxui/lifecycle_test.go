@@ -81,18 +81,21 @@ func press(u *workspaceUI, code rune, mod uv.KeyMod) { u.key(uv.Key{Code: code, 
 
 func TestCreateWizardGoesBackWithAnswersAndCancelsBeforeCreating(t *testing.T) {
 	u := lifecycleFixture(t)
+	agent := u.config.Programs["agent"]
+	agent.FreshArgv = []string{"/fixture/codex"}
+	u.config.Programs["agent"] = agent
 	u.key(uv.Key{Code: 'r', Mod: uv.ModAlt})
-	if u.menu == nil || !strings.Contains(u.menu.title, "1/5") {
+	if u.menu == nil || u.menu.step != "1/5" {
 		t.Fatal("Option-r did not open the repository step")
 	}
 	press(u, uv.KeyEnter, 0)
 	u.pickerQuery("feat")
 	press(u, uv.KeyEnter, 0)
-	if !strings.Contains(u.menu.title, "3/5") || u.create.branch != "feat" {
+	if u.menu.step != "3/5" || u.create.branch != "feat" {
 		t.Fatalf("branch step: %q %+v", u.menu.title, u.create)
 	}
 	press(u, uv.KeyEscape, 0)
-	if !strings.Contains(u.menu.title, "2/5") || u.menu.query != "feat" {
+	if u.menu.step != "2/5" || u.menu.query != "feat" {
 		t.Fatal("Escape did not return to the branch with its answer kept")
 	}
 	press(u, uv.KeyEnter, 0)
@@ -121,8 +124,11 @@ func TestCreateWizardGoesBackWithAnswersAndCancelsBeforeCreating(t *testing.T) {
 	u.menu.query = ""
 	u.pickerQuery("origin/x")
 	press(u, uv.KeyEnter, 0)
-	if u.create.base != "origin/x" || !strings.Contains(u.menu.title, "4/5") {
+	if u.create.base != "origin/x" || u.menu.step != "4/5" {
 		t.Fatalf("typed base not accepted: %+v", u.create)
+	}
+	if u.menu.items[0].label != "[x] Codex" || u.menu.items[1].label != "[x] Shell" {
+		t.Fatalf("starting tab labels: %q, %q", u.menu.items[0].label, u.menu.items[1].label)
 	}
 	press(u, uv.KeyUp, 0)
 	press(u, uv.KeyEnter, 0) // toggles the shell tab off
@@ -131,15 +137,15 @@ func TestCreateWizardGoesBackWithAnswersAndCancelsBeforeCreating(t *testing.T) {
 	}
 	press(u, uv.KeyDown, 0)
 	press(u, uv.KeyEnter, 0)
-	if !strings.Contains(u.menu.title, "5/5") || !strings.Contains(u.menu.title, "feat from origin/x with agent") {
-		t.Fatalf("review: %q", u.menu.title)
+	if u.menu.step != "5/5" || u.menu.summary[2] != "Base        origin/x" || u.menu.summary[3] != "Tabs        Codex" {
+		t.Fatalf("review: %q %q", u.menu.title, u.menu.summary)
 	}
 	press(u, 'g', uv.ModCtrl)
 	if u.menu != nil || u.pending || len(u.requests) != 0 {
 		t.Fatal("Ctrl-G did not cancel without a request")
 	}
 	u.dispatch("buffer.new")
-	if !strings.Contains(u.menu.title, "1/5") || u.create.branch != "feat" {
+	if u.menu.step != "1/5" || u.create.branch != "feat" {
 		t.Fatal("reopening the wizard lost answers before creation")
 	}
 	u.create.repo, u.create.repoLabel = "/repo", "repo"

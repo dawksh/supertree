@@ -101,7 +101,7 @@ func TestInitialGeometryAdmissionFailureDoesNotResize(t *testing.T) {
 	}
 	_, _, _, _, err = p.subscribeSized(Info{}, &Size{Columns: 90, Rows: 30})
 	assertCode(t, err, "resource_limit")
-	frame, _, err := p.capture(Info{})
+	frame, _, err := p.capture(Info{}, true)
 	if err != nil || frame.Columns != definition.Columns || frame.Height != definition.Rows || frame.Geometry != 1 {
 		t.Fatal("refused subscription resized the existing terminal", frame.Columns, frame.Height, frame.Geometry, err)
 	}

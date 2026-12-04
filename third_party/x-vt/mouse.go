@@ -108,7 +108,12 @@ func (e *Emulator) SendMouse(m Mouse) {
 	// XXX: Support [ansi.Utf8ExtMouseMode], [ansi.UrxvtExtMouseMode], and
 	// [ansi.SgrPixelExtMouseMode].
 	case nil: // X10 mouse encoding
-		_, _ = io.WriteString(e.pw, ansi.MouseX10(b, mouse.X, mouse.Y))
+		// Legacy coordinates are bytes offset by 33. A larger cell would
+		// wrap around to an unrelated column or row.
+		if mouse.X < 0 || mouse.Y < 0 || mouse.X > 222 || mouse.Y > 222 {
+			return
+		}
+		_, _ = e.pw.Write([]byte{'\x1b', '[', 'M', b + 32, byte(mouse.X + 33), byte(mouse.Y + 33)})
 	case ansi.ModeMouseExtSgr: // SGR mouse encoding
 		_, _ = io.WriteString(e.pw, ansi.MouseSgr(b, mouse.X, mouse.Y, isRelease))
 	}

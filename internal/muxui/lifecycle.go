@@ -417,26 +417,34 @@ func (u *workspaceUI) createRoot() {
 	}
 	items := []menuItem{}
 	selected := 0
+	labels := map[string]int{}
+	for _, r := range repos {
+		labels[r.label]++
+	}
 	for i, r := range repos {
-		r := r
 		if r.path == current {
 			selected = i
 		}
-		items = append(items, menuItem{label: r.label + "  " + r.path, search: r.path, run: func() {
+		meta := ""
+		if labels[r.label] > 1 {
+			meta = filepath.Dir(r.path)
+		}
+		items = append(items, menuItem{label: r.label, meta: meta, detail: r.path, search: r.path, run: func() {
 			u.create.repo, u.create.repoLabel = r.path, r.label
 			u.createBranch()
 		}})
 	}
-	u.menu = &picker{title: "New worktree 1/5: repository", items: items, selected: selected}
+	u.menu = &picker{title: "Choose repository", step: "1/5", items: items, selected: selected}
 }
 
 func (u *workspaceUI) createBranch() {
-	p := &picker{title: "New worktree 2/5: branch name in " + u.create.repoLabel, query: u.create.branch, back: u.createRoot}
+	p := &picker{title: "Name the branch", step: "2/5", summary: []string{u.create.repoLabel}, query: u.create.branch, back: u.createRoot}
 	p.free = func(text string) {
 		text = strings.TrimSpace(text)
 		if text == "" || strings.ContainsAny(text, " \t") || strings.HasPrefix(text, "-") {
-			u.message = "Branch names cannot be empty, contain spaces or start with -"
+			u.create.branch = text
 			u.createBranch()
+			u.menu.notice = "Enter a branch name without spaces or a leading dash"
 			return
 		}
 		u.create.branch = text
@@ -456,7 +464,7 @@ func (u *workspaceUI) createBase() {
 		}
 	}
 	slices.SortStableFunc(items[1:], func(a, b menuItem) int { return strings.Compare(a.label, b.label) })
-	p := &picker{title: "New worktree 3/5: base for " + u.create.branch, items: items, back: u.createBranch}
+	p := &picker{title: "Choose a base", step: "3/5", summary: []string{u.create.branch}, items: items, back: u.createBranch}
 	// Coming back keeps the earlier answer: select its row, or refill typed text.
 	if index := slices.IndexFunc(items, func(i menuItem) bool { return i.label == u.create.base }); u.create.base != "" && index > 0 {
 		p.selected = index
@@ -479,7 +487,7 @@ func (u *workspaceUI) createTabsAt(selected int) {
 		if slices.Contains(u.create.tabs, name) {
 			mark = "[x]"
 		}
-		items = append(items, menuItem{label: mark + " " + name, run: func() {
+		items = append(items, menuItem{label: mark + " " + u.configuredProgramLabel(name), run: func() {
 			if slices.Contains(u.create.tabs, name) {
 				u.create.tabs = slices.DeleteFunc(u.create.tabs, func(t string) bool { return t == name })
 			} else {
@@ -492,8 +500,8 @@ func (u *workspaceUI) createTabsAt(selected int) {
 	}
 	items = append(items, menuItem{label: "Continue to review", run: func() {
 		if len(u.create.tabs) == 0 {
-			u.message = "Choose at least one starting tab"
 			u.createTabs()
+			u.menu.notice = "Choose at least one starting tab"
 			return
 		}
 		u.createReview()
@@ -501,7 +509,7 @@ func (u *workspaceUI) createTabsAt(selected int) {
 	if selected < 0 || selected >= len(items) {
 		selected = len(items) - 1
 	}
-	u.menu = &picker{title: "New worktree 4/5: starting tabs · Enter toggles", items: items, selected: selected, back: u.createBase}
+	u.menu = &picker{title: "Choose starting tabs", step: "4/5", items: items, selected: selected, back: u.createBase, choicesOnly: true}
 }
 
 func (u *workspaceUI) createReview() {
@@ -509,10 +517,18 @@ func (u *workspaceUI) createReview() {
 	if base == "" {
 		base = "repository default"
 	}
-	title := fmt.Sprintf("New worktree 5/5: %s / %s from %s with %s", u.create.repoLabel, u.create.branch, base, strings.Join(u.create.tabs, ", "))
-	u.menu = &picker{title: title, back: u.createTabs, items: []menuItem{
-		{label: "Create worktree, run setup and open it", run: u.runCreate},
-		{label: "Cancel (nothing is created)", run: func() { u.create = nil }},
+	tabs := make([]string, 0, len(u.create.tabs))
+	for _, name := range u.create.tabs {
+		tabs = append(tabs, u.configuredProgramLabel(name))
+	}
+	u.menu = &picker{title: "Review new worktree", step: "5/5", back: u.createTabs, choicesOnly: true, summary: []string{
+		"Repository  " + u.create.repo,
+		"Branch      " + u.create.branch,
+		"Base        " + base,
+		"Tabs        " + strings.Join(tabs, ", "),
+	}, items: []menuItem{
+		{label: "Create and open", run: u.runCreate},
+		{label: "Cancel", run: func() { u.create = nil }},
 	}}
 }
 
@@ -577,9 +593,9 @@ func (u *workspaceUI) runCreate() {
 		case errors.Is(err, ErrSetupFailed):
 			u.create = nil
 			u.message = ""
-			u.menu = &picker{title: log.fail("Setup failed") + " | worktree kept at " + path, items: []menuItem{
-				{label: "Open it anyway", run: func() { u.background("Opening…", open, opened) }},
-				{label: "Leave it closed (run st native there later)", run: func() {}},
+			u.menu = &picker{title: "Worktree setup failed", choicesOnly: true, summary: []string{path, log.fail("Setup log")}, items: []menuItem{
+				{label: "Open worktree", run: func() { u.background("Opening…", open, opened) }},
+				{label: "Leave closed", run: func() {}},
 			}}
 		case err != nil && path == "":
 			// Nothing was created, so the answers stay for another attempt.

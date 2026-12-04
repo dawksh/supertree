@@ -31,6 +31,8 @@ type process struct {
 	noticePeak                      atomic.Uint64
 	sequence                        uint64
 	geometry                        uint64
+	outputHold                      time.Time
+	outputTimer                     *time.Timer
 	exitCode                        *int
 	signal                          int
 	inputError                      string
@@ -203,22 +205,63 @@ func (p *process) readReplies() {
 }
 
 func (p *process) readOutput() {
-	defer close(p.outputDone)
+	defer func() {
+		p.mu.Lock()
+		if !p.outputHold.IsZero() {
+			p.finishOutputBatch()
+			p.notifyLocked()
+		}
+		p.mu.Unlock()
+		close(p.outputDone)
+	}()
 	buf := make([]byte, 16<<10)
 	for {
 		n, err := p.pty.Read(buf)
 		if n > 0 {
-			p.mu.Lock()
-			_, _ = p.vt.Write(buf[:n])
-			p.sequence++
-			p.notifyLocked()
-			p.mu.Unlock()
-			p.bytes.Add(uint64(n))
+			p.updateOutput(buf[:n])
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+const maxOutputHold = 120 * time.Millisecond
+
+func (p *process) updateOutput(data []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, _ = p.vt.Write(data)
+	p.sequence++
+	p.bytes.Add(uint64(len(data)))
+	if !p.vt.SynchronizedOutput() {
+		p.finishOutputBatch()
+		p.notifyLocked()
+		return
+	}
+	if p.outputHold.IsZero() {
+		deadline := time.Now().Add(maxOutputHold)
+		p.outputHold = deadline
+		p.outputTimer = time.AfterFunc(maxOutputHold, func() {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if p.outputHold == deadline {
+				p.outputTimer = nil
+				p.notifyLocked() // A missing end marker must never freeze the pane.
+			}
+		})
+	} else if !time.Now().Before(p.outputHold) {
+		p.notifyLocked()
+	}
+}
+
+// finishOutputBatch requires p.mu.
+func (p *process) finishOutputBatch() {
+	if p.outputTimer != nil {
+		p.outputTimer.Stop()
+		p.outputTimer = nil
+	}
+	p.outputHold = time.Time{}
 }
 
 // signalSession inventories only the session created by pty.Start. Every PID is

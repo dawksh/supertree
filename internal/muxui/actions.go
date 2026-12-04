@@ -395,7 +395,9 @@ func (u *workspaceUI) dispatch(id actionID) {
 			{label: "Cancel", run: func() {}},
 			{label: "Take over input for this buffer", run: func() { u.claimViewWithTakeover(true); u.reconcile() }},
 		}}
-	case "actions", "help":
+	case "actions":
+		u.actionMenu(false)
+	case "help":
 		u.help()
 	}
 }

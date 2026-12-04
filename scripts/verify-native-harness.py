@@ -478,7 +478,8 @@ print(json.dumps(sorted(result)))
 class NativeDesktopCheck(harness.DesktopHarnessCheck, NativeCheck):
     def prepare_view(self):
         if self.args.workspace_client:
-            self.wait(lambda text: "codex [1]" in text.lower() and "nvim [2]" in text.lower() and "Attaching / resizing" not in text,
+            self.wait(lambda text: "1 codex" in text.lower() and "2 nvim" in text.lower()
+                      and "Connecting…" not in text and "Resizing…" not in text,
                       "workspace pane rendered before typing", timeout=20)
 
     def text(self):

@@ -236,6 +236,43 @@ ST_POST_CREATE='
 	}
 	run(binary, repo, "terminal", "host", "resume", "--state", dir)
 	tool("agent_launch", refused, nil, "host_draining")
+	handoffOnly := core.AgentHandoffArgs{WorkspaceID: failed.WorkspaceID, Handoff: core.AgentHandoffBody{
+		Intent: "Check bootstrap", Mode: "direct", Summary: "The setup hook needs attention",
+		ChangedFiles: []string{}, Commits: []string{}, Checks: []string{}, Blockers: []string{"Setup hook exited"},
+		Continue: "Review the setup hook",
+	}}
+	var unopenedHandoff core.AgentHandoff
+	tool("agent_handoff_submit", handoffOnly, &unopenedHandoff, "")
+	// The human can reach a handoff before the agent has started any native
+	// pane. Simply listing or filtering it must not create a buffer.
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "broken-setup") })
+	if err := mainUI.write([]byte("\x1bw")); err != nil {
+		t.Fatal(err)
+	}
+	nativeAwait(t, func() bool {
+		return strings.Contains(mainUI.text(), "Switch worktree") && strings.Contains(mainUI.text(), "broken-setup")
+	})
+	tool("agent_inspect", core.InspectArgs{WorkspaceID: failed.WorkspaceID}, &inspected, "")
+	if inspected.BufferRevision != 0 {
+		t.Fatal("listing an unopened worktree launched its programs")
+	}
+	_ = mainUI.write([]byte("broken-setup\r"))
+	nativeAwait(t, func() bool {
+		return strings.Contains(mainUI.text(), "/ broken-setup") && strings.Contains(mainUI.text(), "HUMAN_SHELL_READY")
+	})
+	_ = mainUI.write([]byte("\x1b "))
+	nativeAwait(t, func() bool {
+		return strings.Contains(mainUI.text(), "Read agent handoff") || strings.Contains(mainUI.text(), "Actions")
+	})
+	_ = mainUI.write([]byte("Read agent handoff\r"))
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "The setup hook needs attention") })
+	_ = mainUI.write([]byte("\x07"))
+	_ = mainUI.write([]byte("\x1bw"))
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "Switch worktree") })
+	_ = mainUI.write([]byte("\r"))
+	nativeAwait(t, func() bool {
+		return strings.Contains(mainUI.text(), "/ main") && strings.Contains(mainUI.text(), "HUMAN_SHELL_READY")
+	})
 	if system := strings.Count(mainUI.text(), "DELEGATED_WORK_READY"); system != 0 {
 		t.Fatal("background work took focus")
 	}
@@ -312,7 +349,7 @@ ST_POST_CREATE='
 	if err := workerUI.write([]byte("\x1b ")); err != nil {
 		t.Fatal(err)
 	}
-	nativeAwait(t, func() bool { return strings.Contains(workerUI.text(), "Actions / keys") })
+	nativeAwait(t, func() bool { return strings.Contains(workerUI.text(), "Actions") })
 	_ = workerUI.write([]byte("Read agent handoff\r"))
 	nativeAwait(t, func() bool { return strings.Contains(workerUI.text(), "The delegated work is ready") })
 	_ = workerUI.write([]byte("\t"))

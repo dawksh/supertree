@@ -22,6 +22,7 @@ type Attachment struct {
 	received, coalesced    atomic.Uint64
 	Attached               Attached
 	focusEvents            bool
+	wheelEvents            bool
 	screenRuns             bool
 	conn                   net.Conn
 	namespace, epoch       string
@@ -112,6 +113,7 @@ func dialManagedAttachment(ctx context.Context, dir string, target Target, readO
 	lifetime, cancel := context.WithCancel(ctx)
 	s := &Attachment{Attached: *welcome.Attached, conn: conn, namespace: status.Namespace, epoch: status.Epoch, ctx: lifetime, cancel: cancel, frames: make(chan Snapshot, 1), acks: make(chan Ack, 1), done: make(chan struct{}), heartbeatDone: make(chan struct{})}
 	s.focusEvents = RequireCapabilities(*status, "focus-events-v1") == nil
+	s.wheelEvents = RequireCapabilities(*status, "wheel-events-v1") == nil
 	s.screenRuns = request.ScreenRuns
 	_ = conn.SetDeadline(time.Time{})
 	go s.read()
@@ -196,6 +198,19 @@ func (a *Attachment) SendFocus(ctx context.Context, focused bool) error {
 		return nil
 	}
 	_, err := a.mutate(ctx, Request{Op: "input", Input: &Input{Lease: a.Attached.Lease, Focus: &focused}})
+	return err
+}
+
+// SendWheel uses the existing writer lease and skips hosts that predate wheel input.
+func (a *Attachment) SendWheel(ctx context.Context, wheel uv.MouseWheelEvent) error {
+	if !a.wheelEvents || a.Attached.ReadOnly {
+		return nil
+	}
+	input := &Input{Lease: a.Attached.Lease, Number: 1, Wheel: &wheel}
+	if err := validateInput(input); err != nil {
+		return err
+	}
+	_, err := a.mutate(ctx, Request{Op: "input", Input: input})
 	return err
 }
 func (a *Attachment) Resize(ctx context.Context, columns, rows int) (uint64, error) {

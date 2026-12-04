@@ -9,14 +9,28 @@ import (
 
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/core"
+	"github.com/dawksh/supertree/internal/rpc"
 	"github.com/dawksh/supertree/internal/workflow"
+	"github.com/dawksh/supertree/internal/workspace"
 )
 
 type selection struct {
 	Tab   string
 	Focus map[string]string
 }
-type bufferEntry struct{ ID, Repo, Label, Path, Branch, State string }
+type bufferEntry struct {
+	ID, Repo, Label, Path, Branch, State string
+	Unopened                             bool
+}
+
+func worktreeEntry(w workspace.Workspace) bufferEntry {
+	label := strings.TrimPrefix(w.Label, filepath.Base(w.RepositoryPath)+"/")
+	if label == "" {
+		label = filepath.Base(w.Path)
+	}
+	return bufferEntry{ID: w.ID, Repo: w.RepositoryPath, Label: label, Path: w.Path, Branch: w.Branch, State: w.State}
+}
 
 func (u *workspaceUI) bufferEntries() []bufferEntry {
 	result := []bufferEntry{}
@@ -24,26 +38,80 @@ func (u *workspaceUI) bufferEntries() []bufferEntry {
 		id := saved.Buffer.WorkspaceID
 		e := bufferEntry{ID: id, Label: id, State: "unknown"}
 		if w, ok := u.workspaces[id]; ok {
-			e.Repo = w.RepositoryPath
-			e.Path = w.Path
-			e.Branch = w.Branch
-			e.State = w.State
-			e.Label = strings.TrimPrefix(w.Label, filepath.Base(w.RepositoryPath)+"/")
-			if e.Label == "" {
-				e.Label = filepath.Base(w.Path)
-			}
+			e = worktreeEntry(w)
 		}
 		result = append(result, e)
 	}
-	slices.SortFunc(result, func(a, b bufferEntry) int {
-		for _, pair := range [][2]string{{a.Repo, b.Repo}, {a.Path, b.Path}, {a.ID, b.ID}} {
-			if n := strings.Compare(pair[0], pair[1]); n != 0 {
-				return n
-			}
-		}
-		return 0
-	})
+	slices.SortFunc(result, compareWorktrees)
 	return result
+}
+
+func compareWorktrees(a, b bufferEntry) int {
+	for _, pair := range [][2]string{{a.Repo, b.Repo}, {a.Path, b.Path}, {a.ID, b.ID}} {
+		if n := strings.Compare(pair[0], pair[1]); n != 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+func (u *workspaceUI) worktreeEntries() []bufferEntry {
+	entries := u.bufferEntries()
+	saved := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		saved[e.ID] = true
+	}
+	for id, w := range u.workspaces {
+		if !saved[id] && w.Managed && w.State == "available" && w.Kind != "bare" {
+			e := worktreeEntry(w)
+			e.Unopened = true
+			entries = append(entries, e)
+		}
+	}
+	slices.SortFunc(entries, compareWorktrees)
+	return entries
+}
+
+func (u *workspaceUI) openWorktree(entry bufferEntry) {
+	// An explicit selection may initialize an unopened tree. The cycling
+	// shortcuts and MRU continue to switch only between cached buffers.
+	for _, saved := range u.data.Buffers.Buffers {
+		if saved.Buffer.WorkspaceID == entry.ID {
+			u.selectBuffer(entry.ID)
+			return
+		}
+	}
+	w, ok := u.workspaces[entry.ID]
+	if !ok || !w.Managed || w.State != "available" || w.Kind == "bare" {
+		u.message = "Worktree unavailable"
+		return
+	}
+	if u.readOnly || u.view == nil {
+		u.message = "Writable view required to open worktree"
+		return
+	}
+	ctx, socket, cfg := u.ctx, u.socket, u.config
+	tabs := cfg.TabOrder()
+	var partial error
+	u.background("Opening "+entry.Label+"…", func() (core.NativeSession, error) {
+		if err := EnsureBuffer(ctx, socket, rpc.Meta{Directory: w.Path}, w, cfg, tabs); IsPartialOpen(err) {
+			partial = err
+		} else if err != nil {
+			return core.NativeSession{}, err
+		}
+		return readNativeSession(ctx, socket)
+	}, func(err error) {
+		if err != nil {
+			return
+		}
+		u.recordAction("workspace.open", workflow.OpenArgs{WorkspaceID: w.ID, Tabs: tabs}, workflow.TreeResult{WorkspaceID: w.ID, Path: w.Path})
+		u.recordInhibit = true
+		u.selectBuffer(w.ID)
+		u.recordInhibit = false
+		if partial != nil {
+			u.message = partial.Error()
+		}
+	})
 }
 func (u *workspaceUI) rememberSelection() {
 	if u.selections == nil {
@@ -145,7 +213,12 @@ func (u *workspaceUI) sidebarKey(k uv.Key) {
 	case uv.KeyDown, 'j':
 		u.moveSidebar(1)
 	case uv.KeyEnter:
-		u.selectBuffer(u.sidebarSelection)
+		for _, entry := range u.worktreeEntries() {
+			if entry.ID == u.sidebarSelection {
+				u.openWorktree(entry)
+				break
+			}
+		}
 	case '+':
 		u.sidebarFocused = false
 		u.dispatch("buffer.new")
@@ -156,7 +229,7 @@ func (u *workspaceUI) sidebarKey(k uv.Key) {
 	}
 }
 func (u *workspaceUI) moveSidebar(delta int) {
-	rows := u.bufferEntries()
+	rows := u.worktreeEntries()
 	if len(rows) == 0 {
 		return
 	}
@@ -295,7 +368,10 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 		if len(visible) > 0 && p.selected >= 0 && p.selected < len(visible) {
 			item := p.items[visible[p.selected]]
 			if item.disabled != "" {
-				u.message = item.disabled
+				return
+			}
+			if item.action == "" && item.run == nil && item.detail != "" {
+				p.inspect, p.inspectScroll = true, 0
 				return
 			}
 			u.menu = nil
@@ -311,6 +387,7 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 			p.query = p.query[:len(p.query)-n]
 			p.selected = 0
 			p.moved = false
+			p.notice = ""
 		}
 	default:
 		if k.Mod == uv.ModCtrl {
@@ -321,6 +398,7 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 				p.query = ""
 				p.selected = 0
 				p.moved = false
+				p.notice = ""
 			case 'n':
 				p.selected = min(max(0, len(p.visible())-1), p.selected+1)
 				p.moved = true
@@ -341,7 +419,7 @@ func (u *workspaceUI) cancelPicker() {
 	}
 }
 func (u *workspaceUI) pickerQuery(text string) {
-	if u.menu == nil || u.menu.inspect {
+	if u.menu == nil || u.menu.inspect || u.menu.choicesOnly {
 		return
 	}
 	text = strings.Map(func(r rune) rune {
@@ -351,35 +429,50 @@ func (u *workspaceUI) pickerQuery(text string) {
 		return r
 	}, text)
 	if len(u.menu.query)+len(text) > 256 {
-		u.message = "Search is limited to 256 bytes"
+		u.menu.notice = "Search is limited to 256 bytes"
 		return
 	}
 	u.menu.query += text
+	u.menu.notice = ""
 	u.menu.selected = 0
 	u.menu.moved = false
 }
-func (u *workspaceUI) actionHelp() {
+func (u *workspaceUI) actionMenu(shortcutsFirst bool) {
 	items := []menuItem{}
-	for _, a := range u.keys.actions {
+	actions := u.keys.actions
+	if shortcutsFirst {
+		actions = slices.Clone(actions)
+		slices.SortStableFunc(actions, func(a, b clientAction) int {
+			switch {
+			case len(a.Keys) != 0 && len(b.Keys) == 0:
+				return -1
+			case len(a.Keys) == 0 && len(b.Keys) != 0:
+				return 1
+			default:
+				return 0
+			}
+		})
+	}
+	for _, a := range actions {
 		keys := strings.Join(a.Keys, ", ")
 		if u.keys.prefix != "" && len(a.Keys) > 0 && strings.HasPrefix(a.Keys[0], "alt+") {
 			keys += " / " + u.keys.prefix + " then " + strings.TrimPrefix(a.Keys[0], "alt+")
-		}
-		if keys == "" {
-			keys = "palette"
 		}
 		label := a.Title
 		disabled := ""
 		if a.Mutates && (u.readOnly || u.view == nil) {
 			disabled = "Writable view required"
-			label += " (read only)"
 		}
 		items = append(items, menuItem{label: label, meta: keys, detail: string(a.ID), search: string(a.ID), action: a.ID, disabled: disabled})
 	}
-	if u.keys.prefix != "" {
-		items = append(items, menuItem{label: "Prefix: " + u.keys.prefix + "; repeat it to pass through; Escape cancels", run: func() {}})
+	title := "Actions"
+	if shortcutsFirst {
+		title = "Keys & actions"
+		if u.keys.prefix != "" {
+			items = append(items, menuItem{label: "Prefix", meta: u.keys.prefix, detail: "Repeat the prefix to pass it through to the program. Escape cancels it."})
+		}
 	}
-	u.menu = &picker{title: "Actions / keys", items: items}
+	u.menu = &picker{title: title, items: items}
 }
 
 func (u *workspaceUI) restorePicker() {
@@ -426,10 +519,10 @@ func (u *workspaceUI) reorderTab(delta int) {
 }
 
 // recentEntries orders the picker for switching back: the buffer used just
-// before this one first, then older ones, then never-used buffers in sidebar
-// order, and the current buffer last. The sidebar keeps its stable order.
+// before this one first, then older ones, then never-used buffers and the
+// current buffer. Unopened worktrees come last to keep Enter a quick switch.
 func (u *workspaceUI) recentEntries() []bufferEntry {
-	entries := u.bufferEntries()
+	entries := u.worktreeEntries()
 	rank := map[string]int{}
 	for i, id := range u.history {
 		rank[id] = len(u.history) - i
@@ -437,6 +530,8 @@ func (u *workspaceUI) recentEntries() []bufferEntry {
 	position := func(e bufferEntry) int {
 		switch {
 		case e.ID == u.workspace:
+			return (1 << 30) - 1
+		case e.Unopened:
 			return 1 << 30
 		case rank[e.ID] > 0:
 			return rank[e.ID]

@@ -150,12 +150,13 @@ type Size struct {
 }
 
 type Input struct {
-	Focus  *bool   `json:"focus,omitempty"`
-	Lease  string  `json:"lease"`
-	Number uint64  `json:"number"`
-	Key    *uv.Key `json:"key,omitempty"`
-	Text   string  `json:"text,omitempty"`
-	Paste  bool    `json:"paste,omitempty"`
+	Focus  *bool               `json:"focus,omitempty"`
+	Lease  string              `json:"lease"`
+	Number uint64              `json:"number"`
+	Key    *uv.Key             `json:"key,omitempty"`
+	Text   string              `json:"text,omitempty"`
+	Paste  bool                `json:"paste,omitempty"`
+	Wheel  *uv.MouseWheelEvent `json:"wheel,omitempty"`
 }
 type Resize struct {
 	Lease   string `json:"lease"`

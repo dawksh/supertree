@@ -34,6 +34,7 @@ import (
 type paneInput struct {
 	focused       *bool
 	key           *uv.Key
+	wheel         *uv.MouseWheelEvent
 	text          string
 	paste         bool
 	width, height int
@@ -70,7 +71,7 @@ func (p *livePane) readFor(place buffer.Placement) (*terminal.Snapshot, uint64, 
 	frame, geometry, err, ready := p.read()
 	return frame, geometry, err, ready && p.placement.Rect == place.Rect
 }
-func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) {
+func (p *livePane) run(dir, view string, readOnly bool, notify, retryResize chan<- struct{}) {
 	defer close(p.done)
 	defer p.cancel()
 	signal := func() {
@@ -146,7 +147,10 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 				return
 			}
 			if p.resizeRetry.Load() && p.resizeRetry.Swap(false) {
-				signal()
+				select {
+				case retryResize <- struct{}{}:
+				default:
+				}
 			}
 			if in.retire {
 				return
@@ -190,7 +194,12 @@ func (p *livePane) run(dir, view string, readOnly bool, notify chan<- struct{}) 
 				if exited {
 					continue
 				}
-				if err = a.SendInput(p.ctx, in.key, in.text, in.paste); err != nil {
+				if in.wheel != nil {
+					err = a.SendWheel(p.ctx, *in.wheel)
+				} else {
+					err = a.SendInput(p.ctx, in.key, in.text, in.paste)
+				}
+				if err != nil {
 					var coded *command.Error
 					if errors.As(err, &coded) && coded.Code == "terminal_exited" {
 						// The program can exit after input was queued, before its
@@ -291,10 +300,14 @@ type menuItem struct {
 	run      func()
 }
 type picker struct {
-	query    string
-	title    string
-	items    []menuItem
-	selected int
+	query       string
+	title       string
+	items       []menuItem
+	selected    int
+	step        string
+	summary     []string
+	notice      string
+	choicesOnly bool
 	// back runs on Escape (wizard steps return with answers kept); Ctrl-G
 	// always cancels. free accepts typed text that matches no item.
 	back func()
@@ -310,6 +323,7 @@ type picker struct {
 type workspaceReply struct {
 	copy           *copyReply
 	handoff        *core.AgentHandoff
+	handoffPicker  *picker
 	data           core.NativeSession
 	err            error
 	mutation       bool
@@ -366,6 +380,7 @@ type workspaceUI struct {
 	views                          sync.WaitGroup
 	panes                          map[string]*livePane
 	notify                         chan struct{}
+	retryResize                    chan struct{}
 	width, height                  int
 	geometry                       buffer.Geometry
 	motion                         paneMotion
@@ -432,7 +447,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	defer cleanup()
 	life, cancel := context.WithCancel(o.ctx)
 	defer cancel()
-	u := &workspaceUI{ctx: life, outer: o, socket: socket, hostDir: hostDir, config: config, configPath: configPath, data: data, workspaces: map[string]workspace.Workspace{}, workspace: id, tab: tab, readOnly: readOnly, panes: map[string]*livePane{}, notify: make(chan struct{}, 1), requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2), viewReplies: make(chan viewReply, 8)}
+	u := &workspaceUI{ctx: life, outer: o, socket: socket, hostDir: hostDir, config: config, configPath: configPath, data: data, workspaces: map[string]workspace.Workspace{}, workspace: id, tab: tab, readOnly: readOnly, panes: map[string]*livePane{}, notify: make(chan struct{}, 1), retryResize: make(chan struct{}, 1), requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2), viewReplies: make(chan viewReply, 8)}
 	for _, w := range data.Workspaces {
 		u.workspaces[w.ID] = w
 	}
@@ -569,6 +584,8 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			}
 			dirty()
 		case <-u.notify:
+			dirty()
+		case <-u.retryResize:
 			u.reconcile()
 			dirty()
 		case <-paint:
@@ -604,7 +621,8 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			dirty()
 		case r := <-u.replies:
 			if r.handoff != nil {
-				if r.workspace == u.workspace {
+				if r.workspace == u.workspace && r.handoffPicker == u.menu {
+					u.menu = nil
 					u.showAgentHandoff(*r.handoff, r.err)
 					dirty()
 				}
@@ -695,10 +713,11 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 		case e := <-o.events:
 			switch e := e.(type) {
 			case uv.KeyPressEvent:
+				motionCleared := u.motion.kind != 0
 				u.motion = paneMotion{}
 				beforeWorkspace, beforeTab, beforeFocus := u.workspace, u.tab, u.focus
 				beforeSidebar, beforeZoom := u.sidebarWidth(), u.zoom
-				u.key(e.Key())
+				changed := u.key(e.Key())
 				if u.workspace != beforeWorkspace || u.tab != beforeTab || u.focus != beforeFocus || u.sidebarWidth() != beforeSidebar || u.zoom != beforeZoom {
 					awaitingFrame = true
 					awaitingSince = time.Now()
@@ -706,7 +725,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				if u.wantDetach {
 					return nil
 				}
-				dirty()
+				if changed || motionCleared {
+					dirty()
+				}
 			case uv.PasteEvent:
 				if u.motion.kind != 0 {
 					u.motion = paneMotion{}
@@ -715,11 +736,23 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				if u.copy != nil {
 					if u.copy.searching {
 						u.copy.searchText(e.Content)
+						dirty()
 					}
 				} else if u.menu != nil {
 					u.pickerQuery(e.Content)
+					dirty()
 				} else if u.workflowRun == nil && u.draft == nil && !u.sidebarFocused && !u.prefixPending {
+					before := u.message
 					u.send(paneInput{text: e.Content, paste: true})
+					if u.message != before {
+						dirty()
+					}
+				}
+			case uv.MouseWheelEvent:
+				before := u.message
+				u.scrollPane(e)
+				if u.message != before {
+					dirty()
 				}
 			case uv.FocusEvent:
 				u.outerBlurred = false
@@ -993,7 +1026,7 @@ func (u *workspaceUI) reconcile() {
 				p.initialHost = u.data.Host
 				p.initialHost.Terminals = nil
 			}
-			go p.run(u.hostDir, view, u.readOnly, u.notify)
+			go p.run(u.hostDir, view, u.readOnly, u.notify, u.retryResize)
 		} else if p.placement.Rect != place.Rect {
 			oldRect := p.placement.Rect
 			p.placement = place
@@ -1071,6 +1104,40 @@ func (u *workspaceUI) send(in paneInput) {
 		u.message = "Input queue full; this key was not sent"
 	}
 }
+
+func (u *workspaceUI) scrollPane(wheel uv.MouseWheelEvent) {
+	if u.readOnly || u.pending || u.menu != nil || u.copy != nil || u.draft != nil || u.sidebarFocused || u.prefixPending || u.workflowRun != nil {
+		return
+	}
+	for _, place := range u.geometry.Panes {
+		pane := u.panes[place.PaneID]
+		if pane == nil || place.Placeholder {
+			continue
+		}
+		area := paneContentRect(place.Rect)
+		local := wheel
+		local.X, local.Y = wheel.X-area.X, wheel.Y-area.Y
+		if local.X < 0 || local.Y < 0 || local.X >= area.Width || local.Y >= area.Height {
+			continue
+		}
+		if u.data.Host.Version != 0 && terminal.RequireCapabilities(u.data.Host, "wheel-events-v1") != nil {
+			u.message = "Scroll needs a newer terminal host · " + u.keyHint("pane.copy") + " history"
+			return
+		}
+		frame, geometry, err, ready := pane.readFor(place)
+		if err != nil || !ready || frame == nil || frame.Info.State != "running" || frame.Screen.Geometry < geometry ||
+			local.X >= frame.Screen.Columns || local.Y >= frame.Screen.Height {
+			return
+		}
+		// A wheel gesture targets the hovered pane without moving keyboard focus.
+		// Drop excess wheel ticks if the pane cannot keep up with the gesture.
+		select {
+		case pane.queue <- paneInput{wheel: &local}:
+		default:
+		}
+		return
+	}
+}
 func (u *workspaceUI) args() core.PaneArgs {
 	a := core.PaneArgs{RequestID: requestID(), WorkspaceID: u.workspace, ExpectedRevisions: map[string]int64{}}
 	if u.workflowStep != nil && u.workflowStep.issued {
@@ -1127,87 +1194,91 @@ func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
 	}
 }
 
-func (u *workspaceUI) key(k uv.Key) {
+// key reports whether the workbench changed. A forwarded key waits for the
+// program's next screen; painting the old screen adds work to the input path.
+func (u *workspaceUI) key(k uv.Key) bool {
 	if u.keys == nil {
 		u.keys, _ = buildKeymap(u.config)
 	}
 	name := keyName(k)
 	if id, ok := u.keys.keys[name]; ok && id == "detach" {
 		u.dispatch(id)
-		return
+		return true
 	}
 	if u.workflowRun != nil {
 		if k.Code == 'g' && k.Mod == uv.ModCtrl || u.keys.keys[name] == "macro.cancel" {
 			u.cancelWorkflow()
-			return
+			return true
 		}
 		if u.keys.keys[name] == "config.reload" {
 			u.reloadConfig()
-			return
+			return true
 		}
 		if u.menu != nil {
 			u.pickerKey(k)
-			return
+			return true
 		}
 		u.message = "Workflow owns workspace keys · C-g cancels queued steps"
-		return
+		return true
 	}
 	if u.copy != nil {
 		u.copyKey(k)
-		return
+		return true
 	}
 	if u.menu != nil {
 		u.pickerKey(k)
-		return
+		return true
 	}
 	if u.draft != nil {
 		u.resizeKey(k)
-		return
+		return true
 	}
 	if u.prefixPending {
 		u.prefixPending = false
 		if k.Code == uv.KeyEscape {
-			return
+			return true
 		}
 		if name == u.keys.prefix {
 			u.sendPrefixInput(u.prefixKey)
-			return
+			return true
 		}
 		candidate := k
 		candidate.Mod |= uv.ModAlt
 		if id, ok := u.keys.keys[keyName(candidate)]; ok {
 			u.dispatch(id)
-			return
+			return true
 		}
 		u.sendPrefixInput(u.prefixKey)
 		u.sendPrefixInput(k)
-		return
+		return true
 	}
 	if u.keys.prefix != "" && name == u.keys.prefix {
 		u.prefixPending = true
 		u.prefixKey = k
 		u.prefixPane = u.panes[u.focus]
 		u.message = ""
-		return
+		return true
 	}
 	if id, ok := u.keys.keys[name]; ok {
 		u.dispatch(id)
-		return
+		return true
 	}
 	if u.sidebarFocused {
 		u.sidebarKey(k)
-		return
+		return true
 	}
 	if k.Code == uv.KeyEnter {
 		for _, n := range u.currentTab().Nodes {
 			if n.ID == u.focus && n.Kind == "placeholder" {
 				u.returnPane()
-				return
+				return true
 			}
 		}
 	}
 	key := k
+	before := u.message
 	u.send(paneInput{key: &key})
+	return u.message != before
 }
 func (u *workspaceUI) sendPrefixInput(k uv.Key) {
 	p := u.prefixPane
@@ -1343,11 +1414,12 @@ func (u *workspaceUI) resizeKey(k uv.Key) {
 }
 func (u *workspaceUI) bufferPicker() {
 	items := []menuItem{}
+	entries := u.recentEntries()
 	repos := map[string]bool{}
-	for _, entry := range u.bufferEntries() {
+	for _, entry := range entries {
 		repos[entry.Repo] = true
 	}
-	for _, entry := range u.recentEntries() {
+	for _, entry := range entries {
 		entry := entry
 		label := entry.Label
 		if entry.ID == u.workspace {
@@ -1357,6 +1429,13 @@ func (u *workspaceUI) bufferPicker() {
 		if state == "available" {
 			state = ""
 		}
+		disabled := ""
+		if entry.Unopened {
+			state = "unopened"
+			if u.readOnly || u.view == nil {
+				disabled = "Writable view required to open worktree"
+			}
+		}
 		if len(repos) > 1 {
 			repo := filepath.Base(entry.Repo)
 			if repo == "." || repo == "" {
@@ -1364,9 +1443,13 @@ func (u *workspaceUI) bufferPicker() {
 			}
 			state = strings.TrimSuffix(repo+" · "+state, " · ")
 		}
-		items = append(items, menuItem{label: label, meta: state, detail: entry.Path, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.selectBuffer(entry.ID) }})
+		items = append(items, menuItem{label: label, meta: state, detail: entry.Path, disabled: disabled, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.openWorktree(entry) }})
 	}
-	items = append(items, menuItem{label: "New worktree...", action: "buffer.new"})
+	add := menuItem{label: "New worktree…", action: "buffer.new", meta: u.keyHint("buffer.new")}
+	if u.readOnly || u.view == nil {
+		add.disabled = "Writable view required to create a worktree"
+	}
+	items = append(items, add)
 	u.menu = &picker{title: "Switch worktree", items: items}
 }
 
@@ -1407,7 +1490,8 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 	if !crossOnly && !mergeOnly {
 		for _, name := range u.config.Names() {
 			name := name
-			items = append(items, menuItem{label: "Start new " + name + " (" + filepath.Base(u.config.Programs[name].FreshArgv[0]) + ") process", run: func() {
+			program := u.config.Programs[name]
+			items = append(items, menuItem{label: "Start " + u.configuredProgramLabel(name), detail: program.FreshArgv[0], search: name, run: func() {
 				w, ok := u.workspaces[u.workspace]
 				if !ok {
 					u.message = "Workspace directory unavailable"
@@ -1452,12 +1536,11 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 				if wid == u.workspace {
 					verb = "Merge "
 				}
-				owner := wid
+				owner := ""
 				search := wid + " " + node.TerminalID + " " + tab.Name + " " + u.programLabel(node.TerminalID)
 				if w, ok := u.workspaces[wid]; ok {
-					owner = w.Label
-					if w.Branch != "" {
-						owner = w.Branch
+					if wid != u.workspace {
+						owner = w.Label
 					}
 					search += " " + w.Path + " " + w.RepositoryPath + " " + w.Branch
 				}
@@ -1469,7 +1552,13 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 					state = ""
 				}
 				meta := strings.Trim(strings.Join([]string{state, availability}, " · "), " ·")
-				label := verb + name + " · " + owner
+				if meta == "" {
+					meta = owner
+				}
+				label := name
+				if !crossOnly && !mergeOnly {
+					label = verb + label
+				}
 				items = append(items, menuItem{label: label, meta: meta, detail: u.locationLabel(source), search: search, run: func() {
 					a := u.args()
 					a.Source = source
@@ -1645,7 +1734,7 @@ func (u *workspaceUI) confirmStop(force bool) {
 		}
 	}}}}
 }
-func (u *workspaceUI) help() { u.actionHelp() }
+func (u *workspaceUI) help() { u.actionMenu(true) }
 
 func (u *workspaceUI) paint() error {
 	u.syncFocus()
@@ -1657,23 +1746,27 @@ func (u *workspaceUI) paint() error {
 		}
 		return screen.Flush()
 	}
-	defaults := u.style("surface")
+	defaults := u.style("canvas")
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, defaults)
 	u.paintChrome(screen)
-	_ = screen.HideCursor()
+	u.paintPaneDividers(screen)
+	cursorDrawn := false
 	for _, place := range u.geometry.Panes {
-		u.paintPaneFrame(screen, place)
+		u.paintPaneHeading(screen, place)
 		u.paintPaneMotion(screen, place)
 		rect := paneContentRect(place.Rect)
 		p := u.panes[place.PaneID]
-		label := "Not started / unavailable"
+		label, detail := "Terminal unavailable", ""
 		noticeKind := "muted"
 		if !u.readOnly && u.view == nil {
-			label = "Writable view unavailable; inspect the status below"
+			label = "Input unavailable"
 		}
 		for _, info := range u.data.Host.Terminals {
 			if info.TerminalID == place.TerminalID && info.State != "running" && info.State != "exited" {
-				label = info.State + " | " + u.keyHint("pane.actions") + " then Restart"
+				label = info.State
+				if info.State != "starting" && !u.readOnly {
+					detail = u.keyHint("pane.actions") + " restart"
+				}
 			}
 		}
 		if place.Placeholder {
@@ -1685,6 +1778,7 @@ func (u *workspaceUI) paint() error {
 			frame, want, err, ready := p.readFor(place)
 			if err != nil {
 				label = err.Error()
+				detail = u.keyHint("pane.actions") + " pane actions"
 				noticeKind = "error"
 			} else if frame != nil && ready && frame.Screen.Geometry >= want {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
@@ -1692,17 +1786,18 @@ func (u *workspaceUI) paint() error {
 				// grid and cell-by-cell copy add allocation/GC to every frame.
 				paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
 				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.sidebarFocused && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
-					_ = screen.SetCursorPosition(rect.X+frame.Screen.CursorX, rect.Y+frame.Screen.CursorY)
-					_ = screen.SetCursorStyle(uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink)
-					_ = screen.ShowCursor()
+					showCursor(screen, rect.X+frame.Screen.CursorX, rect.Y+frame.Screen.CursorY, uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink)
+					cursorDrawn = true
 				}
 				continue
+			} else if frame == nil {
+				label, detail = "Connecting…", ""
 			} else {
-				label = "Attaching / resizing…"
+				label, detail = "Resizing…", ""
 			}
 		}
 		if rect.Height > 0 {
-			u.paintPaneNotice(screen, rect, label, u.keyHint("pane.actions")+" pane actions · "+u.keyHint("detach")+" detach", noticeKind)
+			u.paintPaneNotice(screen, rect, label, detail, noticeKind)
 		}
 	}
 	if len(u.geometry.Panes) == 0 {
@@ -1749,8 +1844,8 @@ func (u *workspaceUI) paint() error {
 		hint = ""
 	}
 	u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, hint, "surface")
-	if u.sidebarFocused {
-		_ = screen.HideCursor()
+	if !cursorDrawn && u.menu == nil {
+		hideCursor(screen)
 	}
 	// At narrow widths the focused sidebar overlays the child content.
 	if u.width < 72 && u.sidebarFocused {

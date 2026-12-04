@@ -61,7 +61,7 @@ A configured program starts in its own session.
 
 ## Open the work
 
-Switch to the new worktree with Option-w or run
+Find the new worktree with Option-w even if the agent has yet to start a tab, or run
 `st native open --workspace <id> --tab <tab-id>`. If the agent started the
 first tab, the workspace opens with the saved programs. Add others with
 Option-v. Use **Read agent handoff** in the action palette (Option-Space) for
