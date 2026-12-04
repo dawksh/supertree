@@ -80,7 +80,7 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 				}
 				screen.SetCell(x, height-1, &cell)
 			}
-			_ = screen.HideCursor()
+			hideCursor(screen)
 		}
 		if err := screen.Render(); err != nil {
 			return err
@@ -153,6 +153,17 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 				if err = attachment.SendInput(ctx, nil, event.Content, true); err != nil {
 					return err
 				}
+			case uv.MouseWheelEvent:
+				if readOnly || latest == nil || latest.Info.State != "running" || latest.Screen.Geometry < desiredGeometry ||
+					event.X < 0 || event.Y < 0 || event.X >= min(width, latest.Screen.Columns) || event.Y >= min(height, latest.Screen.Height) {
+					continue
+				}
+				if err = attachment.SendWheel(ctx, event); err != nil {
+					var coded *command.Error
+					if !errors.As(err, &coded) || coded.Code != "terminal_exited" {
+						return err
+					}
+				}
 			}
 		}
 	}
@@ -217,11 +228,9 @@ func paintScreen(screen uv.Screen, frame terminal.Screen, width, height int) {
 	paintCells(screen, frame, 0, 0, width, height)
 	if terminalScreen, ok := screen.(*uv.TerminalScreen); ok {
 		if frame.CursorHidden || frame.CursorX < 0 || frame.CursorY < 0 || frame.CursorX >= width || frame.CursorY >= height {
-			_ = terminalScreen.HideCursor()
+			hideCursor(terminalScreen)
 		} else {
-			_ = terminalScreen.SetCursorPosition(frame.CursorX, frame.CursorY)
-			_ = terminalScreen.SetCursorStyle(uv.CursorShape(frame.CursorShape), frame.CursorBlink)
-			_ = terminalScreen.ShowCursor()
+			showCursor(terminalScreen, frame.CursorX, frame.CursorY, uv.CursorShape(frame.CursorShape), frame.CursorBlink)
 		}
 	}
 }

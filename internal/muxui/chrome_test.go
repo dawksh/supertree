@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,7 +145,7 @@ func TestWorkspaceBarMeasuresRenderedLabelsBeforeSharingARow(t *testing.T) {
 	u.sidebarVisible = false
 	u.paintChrome(screen)
 	bar := screenLine(screen, 0)
-	if u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "Shell [3]") {
+	if u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "3 Shell") {
 		t.Fatalf("short breadcrumb and tabs should share the row: %q", bar)
 	}
 	u.width = 96
@@ -157,7 +158,7 @@ func TestWorkspaceBarMeasuresRenderedLabelsBeforeSharingARow(t *testing.T) {
 	}
 	u.saved().Buffer.Tabs = tabs
 	u.paintChrome(screen)
-	if u.headerRows() != 2 || !strings.Contains(screenLine(screen, 1), "[4]") {
+	if u.headerRows() != 2 || !strings.Contains(screenLine(screen, 1), "4 Program") {
 		t.Fatalf("long tab labels should have a dedicated row: %q", screenLine(screen, 1))
 	}
 }
@@ -168,7 +169,7 @@ func TestCollapsedSplitShowsTheActualProgram(t *testing.T) {
 		u.zoom, u.geometry.Narrow = zoom, !zoom
 		place := placementByID(u.geometry, u.focus)
 		u.geometry.Panes = []buffer.Placement{place}
-		u.paintPaneFrame(screen, place)
+		u.paintPaneHeading(screen, place)
 		if !strings.Contains(screenLine(screen, place.Rect.Y), "Nvim") {
 			t.Fatalf("zoom=%t: collapsed split lost its Nvim title", zoom)
 		}
@@ -182,14 +183,14 @@ func TestLongLoanOriginLeavesProcessStateVisible(t *testing.T) {
 	owner.Label = "feat/" + strings.Repeat("loan-source-", 12)
 	u.workspaces["b"] = owner
 	u.saved().Buffer.Loans = []buffer.Loan{{TerminalID: place.TerminalID, Source: buffer.Location{WorkspaceID: "b"}}}
-	u.paintPaneFrame(screen, place)
+	u.paintPaneHeading(screen, place)
 	if title := screenLine(screen, place.Rect.Y); !strings.Contains(title, "feat/loan-source-") || !strings.Contains(title, u.ellipsis()) {
 		t.Fatalf("running loan source should truncate in place: %q", title)
 	}
 	info := &u.panes[place.PaneID].snapshot.Info
 	exit := 1
 	info.State, info.ExitCode = "exited", &exit
-	u.paintPaneFrame(screen, place)
+	u.paintPaneHeading(screen, place)
 	if title := screenLine(screen, place.Rect.Y); !strings.Contains(title, "exited 1") {
 		t.Fatalf("long loan origin hid process exit state: %q", title)
 	}
@@ -258,7 +259,7 @@ func TestWorkspaceHeadersReserveChildRowsAndPreserveExplicitColors(t *testing.T)
 		}
 	}
 	bar := screenLine(s, u.tabRow())
-	if !strings.Contains(bar, "Codex [1]") || strings.Contains(strings.ToLower(bar), "agent") {
+	if !strings.Contains(bar, "1 Codex") || strings.Contains(strings.ToLower(bar), "agent") {
 		t.Fatal("active tab must show only its number and program label")
 	}
 	if u.headerRows() != 1 || !strings.Contains(bar, "supertree / feat/native-mux") {
@@ -286,7 +287,7 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 				t.Errorf("%s %s: contrast %.2f < 4.5", name, kind, ratio)
 			}
 		}
-		for _, kind := range []string{"border", "pane-focus", "surface-border", "overlay-border"} {
+		for _, kind := range []string{"divider", "surface-border", "overlay-border"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 3 {
 				t.Errorf("%s %s: contrast %.2f < 3", name, kind, ratio)
@@ -308,18 +309,23 @@ func TestWorkspaceKeepsRepositoryNeutralAndFocusDistinct(t *testing.T) {
 			t.Errorf("%s: repository heading used a competing accent", name)
 		}
 		bar := screenLine(screen, u.tabRow())
-		at := strings.Index(bar, "Codex [1]")
+		at := strings.Index(bar, "1 Codex")
 		if at < 0 || !sameColor(screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Fg, chromeColor(p.Accent)) {
 			t.Errorf("%s: active tab lost the workspace focus accent", name)
 		}
 		for _, pane := range u.geometry.Panes {
-			want := p.Border
-			if pane.PaneID == u.focus {
-				want = p.Focus
+			header := screen.CellAt(pane.Rect.X+2, pane.Rect.Y)
+			focused := pane.PaneID == u.focus
+			if (header.Content == "●") != focused || sameColor(header.Style.Bg, chromeColor(p.Selection)) != focused {
+				t.Errorf("%s: pane %s lost its heading focus treatment", name, pane.PaneID)
 			}
-			if border := screen.CellAt(pane.Rect.X, pane.Rect.Y+1); border.Content != "│" || !sameColor(border.Style.Fg, chromeColor(want)) {
-				t.Errorf("%s: pane %s lost its frame or focus treatment", name, pane.PaneID)
+			if gutter := screen.CellAt(pane.Rect.X, pane.Rect.Y+1); gutter.Content == "│" {
+				t.Errorf("%s: pane %s drew an extra border in the content gutter", name, pane.PaneID)
 			}
+		}
+		first := u.geometry.Panes[0].Rect
+		if seam := screen.CellAt(first.X+first.Width, first.Y+1); seam.Content != "│" || !sameColor(seam.Style.Fg, chromeColor(p.Border)) {
+			t.Errorf("%s: split lost its shared divider", name)
 		}
 	}
 }
@@ -396,6 +402,93 @@ func TestQuietPickerKeepsOneHintAndFullDetailsOnTab(t *testing.T) {
 	}
 }
 
+func TestShortWizardKeepsValidationVisible(t *testing.T) {
+	u, screen := visualFixture(t, 60, 4, "dark")
+	u.create = &createAnswers{}
+	u.createTabs()
+	u.pickerKey(uv.Key{Code: uv.KeyEnter})
+	if err := screen.ShowCursor(); err != nil {
+		t.Fatal(err)
+	}
+	u.paintPicker(screen)
+	if screen.CursorVisible() {
+		t.Fatal("choice-only wizard retained the cursor from the program behind it")
+	}
+	if !strings.Contains(screenLine(screen, 1), "Continue to review") ||
+		!strings.Contains(screenLine(screen, 2), "Choose at least one starting tab") {
+		t.Fatal("short wizard hid the selected action or its validation message")
+	}
+}
+
+func TestWheelTargetsHoveredPaneWithoutTakingKeyboardFocus(t *testing.T) {
+	u, _ := visualFixture(t, 120, 32, "dark")
+	place := u.geometry.Panes[0]
+	if place.PaneID == u.focus {
+		t.Fatal("fixture must have another focused pane")
+	}
+	for _, pane := range u.panes {
+		pane.queue = make(chan paneInput, 1)
+	}
+	area := paneContentRect(place.Rect)
+	wheel := uv.MouseWheelEvent{X: area.X + 3, Y: area.Y + 4, Button: uv.MouseWheelDown}
+	u.scrollPane(wheel)
+	pane := u.panes[place.PaneID]
+	if len(pane.queue) != 1 || len(u.panes[u.focus].queue) != 0 || u.focus == place.PaneID {
+		t.Fatal("wheel changed focus or used the keyboard pane")
+	}
+	if got := (<-pane.queue).wheel; got == nil || got.X != 3 || got.Y != 4 || got.Button != wheel.Button {
+		t.Fatalf("wheel coordinates were not relative to child content: %+v", got)
+	}
+	u.menu = &picker{}
+	u.scrollPane(wheel)
+	u.menu = nil
+	u.scrollPane(uv.MouseWheelEvent{X: area.X, Y: place.Rect.Y, Button: uv.MouseWheelDown})
+	if len(pane.queue) != 0 {
+		t.Fatal("wheel on workspace chrome reached a child program")
+	}
+	u.data.Host.Version = terminal.ProtocolVersion
+	u.scrollPane(wheel)
+	if len(pane.queue) != 0 || !strings.Contains(u.message, "newer terminal host") {
+		t.Fatal("wheel on an older host failed silently")
+	}
+}
+
+func TestWorkspaceRedrawDoesNotRestartChildCursor(t *testing.T) {
+	u, _ := visualFixture(t, 96, 30, "ansi")
+	var wire bytes.Buffer
+	screen := uv.NewTerminalScreen(&wire, uv.Environ{"TERM=xterm-256color"})
+	u.outer.screen = screen
+	for _, err := range []error{screen.Resize(u.width, u.height), screen.EnterAltScreen(), screen.SetSynchronizedUpdates(true)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	frame := &u.panes[u.focus].snapshot.Screen
+	frame.CursorX, frame.CursorY, frame.CursorShape, frame.CursorBlink = 2, 2, int(uv.CursorBar), true
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if !screen.CursorVisible() || !strings.Contains(wire.String(), ansi.ShowCursor) {
+		t.Fatal("initial frame did not show the child cursor")
+	}
+	wire.Reset()
+	frame.CursorX++
+	frame.Cells[0] = terminal.Cell{Text: "X", Width: 1}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	update := wire.String()
+	if !strings.Contains(update, ansi.SetModeSynchronizedOutput) || !strings.Contains(update, "X") ||
+		strings.Contains(update, ansi.HideCursor) || strings.Contains(update, ansi.ShowCursor) || strings.Contains(update, " q") {
+		t.Fatalf("redraw flashed or restyled the cursor: %q", update)
+	}
+	wire.Reset()
+	u.menu = &picker{choicesOnly: true}
+	if err := u.paint(); err != nil || screen.CursorVisible() || !strings.Contains(wire.String(), ansi.HideCursor) {
+		t.Fatal("opening a choice-only picker did not hide the program cursor", err)
+	}
+}
+
 func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
 	t.Setenv("ST_THEME", "")
 	t.Setenv("NO_COLOR", "")
@@ -427,7 +520,7 @@ func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
 		}
 	}
 	bar := screenLine(screen, u.tabRow())
-	at := strings.Index(bar, "Codex [1]")
+	at := strings.Index(bar, "1 Codex")
 	if at < 0 || screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Attrs&uv.AttrReverse == 0 {
 		t.Fatal("terminal palette mode lost its visible focus treatment")
 	}
@@ -493,6 +586,8 @@ func TestNativeVisualStates(t *testing.T) {
 		{"error", "dark", 100, 28, false, false},
 		{"read-only", "dark", 100, 28, false, false},
 		{"wizard", "dark", 110, 32, false, false},
+		{"wizard-review", "dark", 100, 28, false, false},
+		{"handoff", "dark", 100, 28, false, false},
 		{"palette", "dark", 120, 36, false, false},
 		{"ascii", "dark", 100, 28, true, false},
 		{"ansi", "ansi", 100, 28, true, false},
@@ -533,10 +628,21 @@ func TestNativeVisualStates(t *testing.T) {
 					}
 				}
 			case "wizard":
-				u.menu = &picker{title: "New worktree · 2/5 — branch name", query: "feat/instant-switch", free: func(string) {}}
+				u.menu = &picker{title: "Name the branch", step: "2/5", query: "feat/instant-switch", free: func(string) {}}
+			case "wizard-review":
+				u.config.Programs = map[string]nativeconfig.Program{
+					"agent":  {FreshArgv: []string{"codex"}},
+					"editor": {FreshArgv: []string{"nvim"}},
+					"shell":  {FreshArgv: []string{"zsh"}},
+				}
+				u.create = &createAnswers{repo: "/projects/supertree", branch: "feat/instant-switch", base: "main", tabs: []string{"agent", "editor", "shell"}}
+				u.createReview()
+			case "handoff":
+				u.showAgentHandoff(core.AgentHandoff{Handoff: &core.AgentHandoffBody{Summary: "Buffer switching stays off the Git path.", Checks: []string{"go test ./internal/muxui", "Keyboard walkthrough in WezTerm"}, Mode: "provider_subagent", Provider: "Codex"}}, nil)
+				u.menu.selected = slices.IndexFunc(u.menu.items, func(item menuItem) bool { return item.label == "Checks" })
 			case "palette":
 				u.view = &terminal.View{Claim: terminal.ViewClaim{Token: "fixture-view"}}
-				u.help()
+				u.actionMenu(false)
 			}
 			if err := u.paint(); err != nil {
 				t.Fatal(err)

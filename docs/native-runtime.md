@@ -67,7 +67,7 @@ The native child profile is independent of the outer terminal:
 |---|---|
 | Environment | `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=supertree-native`; outer tmux/WezTerm/Kitty/iTerm session markers are removed. |
 | Terminfo | Standard OS `xterm-256color`; no Supertree entry or `tic` installation is required. Applications that consult terminfo still need the OS's standard entry. A missing/unknown outer entry uses the built-in key decoder; it never changes the child profile. |
-| Screen | UTF-8 graphemes (including wide, combining and ZWJ), 256-byte grapheme bound, wrapping, scrolling regions, main/alternate screens, resize without logical-line reflow, SGR ANSI/256/RGB colour and cursor visibility/shape. |
+| Screen | UTF-8 graphemes (including wide, combining and ZWJ), 256-byte grapheme bound, wrapping, scrolling regions, main/alternate screens, resize without logical-line reflow, SGR ANSI/256/RGB colour, cursor visibility/shape and bounded synchronized updates. |
 | Input | Legacy xterm press events, application cursor/keypad modes, Shift-Tab, xterm modifier parameters for navigation/F1–F12, Ctrl-c/Ctrl-z job control and mode-aware bracketed paste. Ctrl-j is the portable Codex newline binding; Shift-Enter is not guaranteed by legacy terminals. |
 | Focus | Child-requested mode 1004 follows the focused writable pane, outer focus, and overlays; detaching/disconnecting blurs the previous writer. Older loaded hosts simply omit focus events. |
 | Queries | Cursor position, device/status/mode reports are answered by the host, including while detached. Unknown modes report unrecognized and are not retained. |

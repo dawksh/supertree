@@ -96,7 +96,7 @@ other tabs and names the missing one; add it later with Option-v.
 
 | Workspace key | Action |
 |---|---|
-| Option-w | Buffer picker, most recently used first (Enter returns to the previous buffer); arrows, Enter, Escape |
+| Option-w | Worktree picker. Recent buffers come first. Use arrows and Enter to switch or open a worktree |
 | Option-1…9 | Ordered tab slots |
 | Option-j/k / Option-Tab | Next/previous buffer / return to last buffer |
 | Option-B / Option-s | Toggle sidebar / focus sidebar; Escape returns to the pane |
@@ -113,8 +113,13 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-m | Merge another local tab into this tab |
 | Option-Shift-v | Borrow a terminal from another buffer |
 | Option-u / Enter on a source holder | Return a merged or borrowed terminal |
-| Option-/ / Option-Space | Effective keys / searchable action palette |
+| Option-/ / Option-Space | Current key bindings and actions / searchable action palette |
 | Option-q | Detach |
+
+Wheel and trackpad events go to the pane under the pointer when its program
+requests mouse input. Keyboard focus stays where it is. Use Option-c for
+retained terminal history. A host already running from an older build keeps its
+programs and needs the newer host binary for wheel forwarding.
 
 A buffer has one writable view; add `--read-only` for another viewer. Hidden
 panes keep running at their last size. Narrow windows temporarily show one pane
@@ -237,12 +242,14 @@ information and are never assumed safe to repeat from missing inventory alone.
 
 ## Navigation and appearance
 
-The sidebar groups saved buffers by repository in a stable order. Its arrows
-change the highlighted row; Enter switches, and Escape returns to the same
-program. The buffer picker searches cached labels, branches and paths; ordinary
-keys and pasted text filter it, while Escape/Ctrl-g cancel. Tab and pane focus
-are remembered per buffer for this client. Navigation works while the control
-daemon is offline and never runs Git or saves a layout.
+The sidebar groups worktrees by repository in a stable order. Its arrows change
+the highlighted row. Enter switches, and Escape returns to the same program.
+The worktree picker searches cached labels, branches and paths. Type or paste to
+filter, or use Escape or Ctrl-g to cancel. Available managed worktrees appear in
+both places before any terminals have started. Selecting one in a writable view
+starts the configured tabs on its first open. Switching between existing
+buffers works while the control daemon is offline and remembers tab and pane
+focus for this client.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation switches
 immediately. Optional pane motion briefly highlights a committed pane edge
@@ -262,16 +269,16 @@ background jobs. The durable retired identity and launch replay guards remain.
 Interrupted retirement metadata cleanup reconciles on the next native session;
 it never stops a program implicitly.
 
-The workbench puts the worktree breadcrumb and numbered tabs on one row when
-space permits. The sidebar groups worktrees by repository, and the footer shows
-the effective picker and help shortcuts when idle.
+The workbench puts the worktree breadcrumb and tabs on one row when space
+permits. The first nine tabs show their shortcut slots. The footer shows the
+effective picker and help shortcuts when idle.
 Terminal counts, branding, decorative text and repeated shortcut lists stay out
 of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
-sidebar lists each worktree on one row. Pane outlines distinguish the focused
-program. Split panes show program labels and cross-worktree loan origins.
-Process state appears when it needs attention. At compact sizes the chrome
-releases the side and bottom border cells for terminal content.
+sidebar lists each worktree on one row. A divider separates split panes, and a
+highlighted heading marks the focused program. Split panes also show
+cross-worktree loan origins. Process state appears when it needs attention.
+Compact panes use their full width for terminal content.
 Programs that exit on their own keep their final output. Option-x confirms a
 stop and removes the pane after its jobs exit; if graceful stop fails, the pane
 stays and force close is a separate confirmation in Option-o. A merged or

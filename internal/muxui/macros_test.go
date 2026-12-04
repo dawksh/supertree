@@ -136,7 +136,7 @@ func TestExitedPaneInputAndResizeKeepFinalScreenCopyable(t *testing.T) {
 	}
 	paneCtx, paneCancel := context.WithCancel(ctx)
 	p := &livePane{ctx: paneCtx, cancel: paneCancel, target: terminal.Target{TerminalID: "short", Generation: 1}, queue: make(chan paneInput, 8), done: make(chan struct{})}
-	go p.run(dir, "", false, make(chan struct{}, 1))
+	go p.run(dir, "", false, make(chan struct{}, 1), nil)
 	defer func() { paneCancel(); <-p.done }()
 	deadline := time.Now().Add(5 * time.Second)
 	for {

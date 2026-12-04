@@ -3,6 +3,7 @@ package muxui
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/rpc"
@@ -98,6 +99,8 @@ func (u *workspaceUI) terminalPicker() {
 			state := u.terminalInfo(id).State
 			if state == "" {
 				state = "not started"
+			} else if state == "running" {
+				state = ""
 			}
 			label := u.programLabel(id)
 			if label == "" {
@@ -119,13 +122,13 @@ func (u *workspaceUI) terminalPicker() {
 						}
 					}}
 					if node.Kind == "placeholder" {
-						item.meta = "away · " + state
+						item.meta = strings.TrimSuffix("away · "+state, " · ")
 					}
 					items = append(items, item)
 				}
 			}
 			if !placed {
-				item := menuItem{label: label, meta: "hidden · " + state, detail: id, mutates: true, run: func() {
+				item := menuItem{label: label, meta: strings.TrimSuffix("hidden · "+state, " · "), detail: id, mutates: true, run: func() {
 					a := u.args()
 					a.Change = u.placementChange()
 					a.Change.Operation = "place"

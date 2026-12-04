@@ -2,6 +2,7 @@ package muxui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -19,70 +20,93 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 		u.paintPickerDetails(screen, visible)
 		return
 	}
+	if p.choicesOnly {
+		hideCursor(screen)
+	}
 	// At genuinely tiny sizes, preserve the query and selected action rather
 	// than spending the remaining cells on a border.
 	if u.width < 28 || u.height < 8 {
 		u.paintCompactPicker(screen, visible)
 		return
 	}
-	width := min(72, u.width-4)
-	detail := ""
-	if len(visible) > 0 && p.selected < len(visible) {
-		detail = p.items[visible[p.selected]].disabled
+	width := min(68, u.width-4)
+	notice := p.notice
+	if notice == "" && p.selected < len(visible) {
+		notice = p.items[visible[p.selected]].disabled
 	}
-	rows := max(1, len(visible)) + 5
-	if detail != "" {
+	// Reserve the row for the selected action before adding context. Tab
+	// exposes every line in the inspection view at any terminal size.
+	summary := p.summary[:min(len(p.summary), max(0, u.height-10))]
+	rows := max(1, len(visible)) + 4 + len(summary)
+	if !p.choicesOnly {
+		rows++
+	}
+	if notice != "" {
 		rows++
 	}
 	height := min(rows, u.height-2)
-	showDetail := detail != "" && height >= 7
-	x, y := (u.width-width)/2, min(u.height/7, (u.height-height)/2)
+	x, y := (u.width-width)/2, (u.height-height)/2
 	r := buffer.Rect{X: x, Y: y, Width: width, Height: height}
 	fillChrome(screen, r, u.style("overlay"))
 	u.paintBox(screen, r)
 	inner := buffer.Rect{X: x + 2, Y: y + 1, Width: width - 4}
-	u.chrome(screen, inner.X, inner.Y, inner.Width, p.title, "overlay")
-	u.paintPickerQuery(screen, inner.X, y+2, inner.Width)
-	room := max(1, height-5)
-	if showDetail {
+	u.chromeRow(screen, inner, p.title, p.step, "overlay-title")
+	row := inner.Y + 1
+	for _, line := range summary {
+		u.chrome(screen, inner.X, row, inner.Width, line, "raised")
+		row++
+	}
+	if !p.choicesOnly {
+		u.paintPickerQuery(screen, inner.X, row, inner.Width)
+		row++
+	}
+	footer := y + height - 2
+	showNotice := notice != "" && footer-row >= 2
+	room := footer - row
+	if showNotice {
 		room--
 	}
-	start := max(0, p.selected-room+1)
+	start := max(0, min(p.selected-room+1, len(visible)-room))
 	for i := start; i < len(visible) && i-start < room; i++ {
 		item := p.items[visible[i]]
 		prefix, kind := pickerRowStyle(item, i == p.selected)
-		u.chromeRow(screen, buffer.Rect{X: x + 1, Y: y + 3 + i - start, Width: width - 2}, prefix+item.label, item.meta+" ", kind)
+		u.chromeRow(screen, buffer.Rect{X: inner.X, Y: row + i - start, Width: inner.Width}, prefix+item.label, item.meta, kind)
 	}
-	if len(visible) == 0 && p.free == nil {
-		u.chrome(screen, inner.X, y+3, inner.Width, "No matches", "raised")
+	if len(visible) == 0 && p.free == nil && !p.choicesOnly {
+		u.chrome(screen, inner.X, row, inner.Width, "No matches", "raised")
 	}
 	if start > 0 {
-		u.chrome(screen, x+width-3, y+3, 1, "↑", "overlay")
+		u.chrome(screen, x+width-2, row, 1, "↑", "overlay")
 	}
 	if start+room < len(visible) {
-		u.chrome(screen, x+width-3, y+2+room, 1, "↓", "overlay")
+		u.chrome(screen, x+width-2, row+room-1, 1, "↓", "overlay")
 	}
-	if showDetail {
-		u.chrome(screen, inner.X, y+height-3, inner.Width, detail, "raised")
+	hint := pickerHint(p, inner.Width)
+	if showNotice {
+		u.chrome(screen, inner.X, footer-1, inner.Width, notice, "raised")
+	} else if notice != "" {
+		hint = notice
 	}
-	hint := "↑/↓ select · Enter choose · Tab info · Esc back"
-	if p.free != nil {
-		hint = "Enter continue · Tab info · Esc back"
-	}
-	if inner.Width < 45 {
-		hint = "Enter · Tab info · Esc back"
-	}
-	if inner.Width < 28 {
-		hint = "Tab info · Esc"
-	}
-	if p.back == nil {
-		hint = strings.Replace(hint, "Esc back", "Esc cancel", 1)
-	} else if inner.Width >= 60 {
-		hint += " · C-g cancel"
-	}
-	u.chrome(screen, inner.X, y+height-2, inner.Width, hint, "raised")
-
+	u.chrome(screen, inner.X, footer, inner.Width, hint, "raised")
 }
+
+func pickerHint(p *picker, width int) string {
+	escape := "Esc cancel"
+	if p.back != nil {
+		escape = "Esc back"
+	}
+	if width < 28 {
+		return "Enter · Tab · Esc"
+	}
+	if p.free != nil && len(p.items) == 0 && len(p.summary) == 0 {
+		return "Enter continue · " + escape
+	}
+	if width < 48 {
+		return "Enter · Tab info · " + escape
+	}
+	return "↑/↓ select · Enter choose · Tab info · " + escape
+}
+
 func (u *workspaceUI) paintBox(screen uv.Screen, r buffer.Rect) {
 	u.chrome(screen, r.X, r.Y, r.Width, "╭"+strings.Repeat("─", max(0, r.Width-2))+"╮", "overlay-border")
 	u.chrome(screen, r.X, r.Y+r.Height-1, r.Width, "╰"+strings.Repeat("─", max(0, r.Width-2))+"╯", "overlay-border")
@@ -93,23 +117,44 @@ func (u *workspaceUI) paintBox(screen uv.Screen, r buffer.Rect) {
 }
 func (u *workspaceUI) paintCompactPicker(screen *uv.TerminalScreen, visible []int) {
 	p := u.menu
-	y := 0
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, u.style("overlay"))
+	y := 0
 	if u.height >= 3 {
-		u.chrome(screen, 0, y, u.width, p.title, "overlay")
+		u.chromeRow(screen, buffer.Rect{Width: u.width}, p.title, p.step, "overlay-title")
 		y++
 	}
-	u.paintPickerQuery(screen, 0, y, u.width)
-	if y+1 < u.height && len(visible) > 0 {
+	if !p.choicesOnly {
+		u.paintPickerQuery(screen, 0, y, u.width)
+		y++
+	}
+	if y < u.height && len(visible) > 0 {
 		item := p.items[visible[min(p.selected, len(visible)-1)]]
 		prefix, kind := pickerRowStyle(item, true)
-		u.chrome(screen, 0, y+1, u.width, prefix+item.label, kind)
+		u.chromeRow(screen, buffer.Rect{Y: y, Width: u.width}, prefix+item.label, item.meta, kind)
+		y++
+		notice := p.notice
+		if notice == "" {
+			notice = item.disabled
+		}
+		if notice != "" && y < u.height {
+			u.chrome(screen, 0, y, u.width, notice, "raised")
+			y++
+		}
+	} else if y < u.height {
+		text := p.notice
+		if text == "" && p.free == nil && !p.choicesOnly {
+			text = "No matches"
+		}
+		if text != "" {
+			u.chrome(screen, 0, y, u.width, text, "raised")
+			y++
+		}
 	}
-	if u.height >= 4 {
-		u.chrome(screen, 0, u.height-1, u.width, "Tab info · Esc back", "raised")
+	if y < u.height {
+		u.chrome(screen, 0, u.height-1, u.width, pickerHint(p, u.width), "raised")
 	}
-
 }
+
 func wrapChrome(text string, width int) []string {
 	if width < 1 {
 		return nil
@@ -146,41 +191,71 @@ func (u *workspaceUI) paintPickerDetails(screen *uv.TerminalScreen, visible []in
 	x, y := 0, 0
 	framed := width >= 28 && height >= 8
 	if framed {
-		width = min(90, width-4)
+		width = min(68, width-4)
 		height -= 2
 		x = (u.width - width) / 2
-		y = 1
 	}
-	r := buffer.Rect{X: x, Y: y, Width: width, Height: height}
-	fillChrome(screen, r, u.style("overlay"))
+	r := buffer.Rect{X: x, Width: width, Height: height}
 	if framed {
-		u.paintBox(screen, r)
 		r.X += 2
-		r.Y++
 		r.Width -= 4
-		r.Height -= 2
 	}
-	parts := []string{u.ownedText(p.title)}
+	parts := slices.Clone(p.summary)
 	if len(visible) > 0 {
 		item := p.items[visible[min(p.selected, len(visible)-1)]]
-		parts = append(parts, u.ownedText(item.label), u.ownedText(item.meta), u.ownedText(item.detail))
+		parts = append(parts, item.label)
+		for _, text := range []string{item.meta, item.detail} {
+			if text != "" {
+				parts = append(parts, text)
+			}
+		}
 		if item.disabled != "" {
-			parts = append(parts, u.ownedText(item.disabled))
+			parts = append(parts, item.disabled)
+		}
+	} else if p.notice != "" {
+		parts = append(parts, p.notice)
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "No details")
+	}
+	var lines []string
+	for _, part := range parts {
+		for _, line := range strings.Split(part, "\n") {
+			lines = append(lines, wrapChrome(u.ownedText(line), r.Width)...)
 		}
 	}
-	lines := wrapChrome(strings.Join(parts, "\n\n"), max(1, r.Width))
+	if framed {
+		height = min(height, max(8, len(lines)+4))
+		y = (u.height - height) / 2
+		box := buffer.Rect{X: x, Y: y, Width: width, Height: height}
+		fillChrome(screen, box, u.style("overlay"))
+		u.paintBox(screen, box)
+		r.Y, r.Height = y+1, height-2
+	} else {
+		fillChrome(screen, r, u.style("overlay"))
+	}
 	room := max(1, r.Height-2)
 	p.inspectScroll = min(max(0, len(lines)-room), p.inspectScroll)
+	contentY := r.Y
+	if r.Height >= 2 {
+		u.chrome(screen, r.X, r.Y, r.Width, p.title, "overlay-title")
+		contentY++
+	}
 	for i := p.inspectScroll; i < len(lines) && i-p.inspectScroll < room; i++ {
-		u.chrome(screen, r.X, r.Y+i-p.inspectScroll, r.Width, lines[i], "overlay")
+		u.chrome(screen, r.X, contentY+i-p.inspectScroll, r.Width, lines[i], "overlay")
 	}
-	if r.Height > 1 {
-		u.chrome(screen, r.X, r.Y+r.Height-1, r.Width, "Tab / Esc back · ↑/↓ scroll · C-g cancel", "raised")
+	if r.Height >= 3 {
+		hint := "Tab / Esc back"
+		scroll := ""
+		if len(lines) > room {
+			if r.Width >= 35 {
+				hint += " · ↑/↓ scroll"
+			}
+			scroll = fmt.Sprintf("%d–%d / %d", p.inspectScroll+1, min(len(lines), p.inspectScroll+room), len(lines))
+		}
+		u.chromeRow(screen, buffer.Rect{X: r.X, Y: r.Y + r.Height - 1, Width: r.Width}, hint, scroll, "raised")
 	}
-	if r.Height > 2 {
-		u.chromeRow(screen, buffer.Rect{X: r.X, Y: r.Y + r.Height - 2, Width: r.Width}, "Details", fmt.Sprintf("%d–%d / %d", p.inspectScroll+1, min(len(lines), p.inspectScroll+room), len(lines)), "raised")
-	}
-	_ = screen.HideCursor()
+	hideCursor(screen)
 }
 
 func pickerRowStyle(item menuItem, selected bool) (string, string) {
@@ -219,7 +294,5 @@ func (u *workspaceUI) paintPickerQuery(screen *uv.TerminalScreen, x, y, width in
 	} else {
 		u.chrome(screen, x, y, width, prompt+query, "overlay")
 	}
-	_ = screen.SetCursorPosition(x+max(0, min(width-1, 2+ansi.StringWidth(query))), y)
-	_ = screen.SetCursorStyle(uv.CursorBar, false)
-	_ = screen.ShowCursor()
+	showCursor(screen, x+max(0, min(width-1, 2+ansi.StringWidth(query))), y, uv.CursorBar, false)
 }

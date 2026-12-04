@@ -52,9 +52,10 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 			select {
 			case <-done:
 				reader.Close()
-				_, _ = output.WriteString(ansi.ResetModeFocusEvent)
+				_, _ = output.WriteString(ansi.ResetModeMouseNormal + ansi.ResetModeMouseExtSgr + ansi.ResetModeFocusEvent)
 				_ = o.screen.Reset()
 				_ = o.screen.Flush()
+				_, _ = output.WriteString(ansi.ShowCursor)
 				_ = term.Restore(int(input.Fd()), state)
 				return
 			case <-o.events:
@@ -65,13 +66,40 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 		err = o.screen.EnableBracketedPaste()
 	}
 	if err == nil {
-		_, err = output.WriteString(ansi.SetModeFocusEvent)
+		err = o.screen.SetSynchronizedUpdates(true)
+	}
+	if err == nil {
+		err = o.screen.HideCursor()
+	}
+	if err == nil {
+		// Reporting wheel events prevents the outer terminal from converting
+		// alternate-screen scrolling into Up/Down keystrokes.
+		_, err = output.WriteString(ansi.SetModeFocusEvent + ansi.SetModeMouseExtSgr + ansi.SetModeMouseNormal)
 	}
 	if err != nil {
 		cleanup()
 		return nil, nil, err
 	}
 	return o, cleanup, nil
+}
+
+// A style or visibility command can restart the terminal's cursor blink.
+// Emit it only when the cursor actually changes, independently of repainting cells.
+func showCursor(screen *uv.TerminalScreen, x, y int, shape uv.CursorShape, blink bool) {
+	visible := screen.CursorVisible()
+	_ = screen.SetCursorPosition(x, y)
+	if previousShape, previousBlink := screen.CursorStyle(); !visible || shape != previousShape || blink != previousBlink {
+		_ = screen.SetCursorStyle(shape, blink)
+	}
+	if !visible {
+		_ = screen.ShowCursor()
+	}
+}
+
+func hideCursor(screen *uv.TerminalScreen) {
+	if screen.CursorVisible() {
+		_ = screen.HideCursor()
+	}
 }
 
 // resize confines both outer cell buffers before allocation, even when the

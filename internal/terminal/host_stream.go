@@ -85,12 +85,12 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	lastPaint := time.Now()
 	lastSequence, lastGeometry := initial.Sequence, initial.Geometry
 	sendCurrent := func(force bool) bool {
-		frame, current, err := p.capture(r.Info)
+		frame, current, err := p.capture(r.Info, force)
 		if err != nil {
 			_ = send(responseError(err))
 			return false
 		}
-		if force || frame.Sequence != lastSequence {
+		if frame.Sequence != 0 && (force || frame.Sequence != lastSequence) {
 			if err = sendSnapshotEncoded(send, boundScreen(frame, req.Binding), current, req.ScreenRuns); err != nil {
 				return false
 			}
@@ -124,7 +124,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 					// A resize invalidates the old grid. Deliver its current frame
 					// after the acknowledgment rather than delaying first paint
 					// behind output throttling for the obsolete geometry.
-					if !sendCurrent(false) {
+					if !sendCurrent(true) {
 						return
 					}
 				}

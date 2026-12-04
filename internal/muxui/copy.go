@@ -336,7 +336,7 @@ func (u *workspaceUI) paintCopy(screen uv.Screen) {
 		hint = fmt.Sprintf("/%s · %d matches · Enter keep · Esc back", v.query, len(v.matches))
 	}
 	u.chrome(screen, 0, u.height-1, u.width, hint, "surface")
-	_ = u.outer.screen.HideCursor()
+	hideCursor(u.outer.screen)
 	if v.history == nil {
 		status := "Reading history… · Esc live"
 		if v.message != "" {

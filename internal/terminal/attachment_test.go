@@ -360,6 +360,39 @@ func TestAttachmentUsesChildKeyboardAndPasteModes(t *testing.T) {
 	})
 }
 
+func TestAttachmentWheelDoesNotSendKeysWithoutMouseTracking(t *testing.T) {
+	dir, _, launch, _ := attachFixture(t, `stty raw -echo; printf 'WHEEL_READY\r\n'; byte=$(dd bs=1 count=1 2>/dev/null | od -An -tx1); printf 'GOT:%s\r\n' "$byte"; exec sleep 30`)
+	a := attachWriter(t, dir, Target{launch.TerminalID, 1})
+	nextSnapshot(t, a, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "WHEEL_READY") })
+	assertCode(t, a.SendWheel(context.Background(), uv.MouseWheelEvent{Button: uv.MouseLeft}), "invalid_arguments")
+	if err := a.SendWheel(context.Background(), uv.MouseWheelEvent{Button: uv.MouseWheelUp, X: 2, Y: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SendInput(context.Background(), &uv.Key{Code: 'x'}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	nextSnapshot(t, a, func(f Snapshot) bool {
+		return strings.Contains(strings.Join(strings.Fields(screenText(f.Screen)), " "), "GOT: 78")
+	})
+}
+
+func TestAttachmentWheelLegacyCoordinatesUseSingleBytes(t *testing.T) {
+	dir, _, launch, _ := attachFixture(t, `stty raw -echo; printf '\033[?1000hWHEEL_READY\r\n'; bytes=$(dd bs=1 count=6 2>/dev/null | od -An -tx1); printf 'GOT:%s\r\n' "$bytes"; exec sleep 30`)
+	a := attachWriter(t, dir, Target{launch.TerminalID, 1})
+	nextSnapshot(t, a, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "WHEEL_READY") })
+	if _, err := a.Resize(context.Background(), 240, 24); err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []int{227, 150} {
+		if err := a.SendWheel(context.Background(), uv.MouseWheelEvent{Button: uv.MouseWheelUp, X: column, Y: 2}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nextSnapshot(t, a, func(f Snapshot) bool {
+		return strings.Contains(strings.Join(strings.Fields(screenText(f.Screen)), " "), "GOT: 1b 5b 4d 60 b7 23")
+	})
+}
+
 func TestUnattendedStopKeepsOtherWriterResponsive(t *testing.T) {
 	dir, status, worker, _ := attachFixture(t, `trap 'printf stopping > stopping.marker' HUP TERM; printf 'WORKER_READY\n'; while :; do sleep .1; done`)
 	workerTarget := Target{worker.TerminalID, 1}

@@ -24,6 +24,7 @@ func (e *Emulator) resetModes() {
 		ansi.ModeSaveCursor:          ansi.ModeReset, // ?1048
 		ansi.ModeAltScreenSaveCursor: ansi.ModeReset, // ?1049
 		ansi.ModeBracketedPaste:      ansi.ModeReset, // ?2004
+		ansi.ModeSynchronizedOutput:  ansi.ModeReset, // ?2026
 		ansi.ModeInBandResize:        ansi.ModeReset,
 		ansi.ModeUnicodeCore:         ansi.ModeReset,
 	}
@@ -33,3 +34,6 @@ func (e *Emulator) resetModes() {
 		e.setMode(mode, setting)
 	}
 }
+
+// SynchronizedOutput reports whether the child is composing an atomic update.
+func (e *Emulator) SynchronizedOutput() bool { return e.isModeSet(ansi.ModeSynchronizedOutput) }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // Older hosts use the same frozen hello schema. Unknown operations must be
@@ -103,7 +105,7 @@ func TestStartHostPreservesIncompatibleLoadedNamespace(t *testing.T) {
 	}
 }
 
-func TestOlderLoadedHostNeverReceivesOptionalFocusInput(t *testing.T) {
+func TestOlderLoadedHostNeverReceivesOptionalFocusOrWheelInput(t *testing.T) {
 	dir := privateTestDir(t)
 	canonical, _ := privateDir(dir, false)
 	endpoint, err := listen(canonical)
@@ -151,9 +153,12 @@ func TestOlderLoadedHostNeverReceivesOptionalFocusInput(t *testing.T) {
 	if err = a.SendFocus(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
+	if err = a.SendWheel(context.Background(), uv.MouseWheelEvent{Button: uv.MouseWheelUp}); err != nil {
+		t.Fatal(err)
+	}
 	a.Close()
 	if got := <-observed; got != "closed" {
-		t.Fatal("sent an unsupported focus field to old host", got)
+		t.Fatal("sent an unsupported input field to old host", got)
 	}
 }
 

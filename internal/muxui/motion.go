@@ -32,7 +32,6 @@ type paneMotion struct {
 	kind    paneMotionKind
 	target  buffer.Placement
 	edge    paneEdge
-	shift   int
 	started time.Time
 	step    int
 }
@@ -86,7 +85,7 @@ func (u *workspaceUI) beginPaneMotion(kind paneMotionKind, before buffer.Geometr
 		return
 	}
 	place := placementByID(u.geometry, u.focus)
-	if place.PaneID == "" || place.Placeholder || !framedPane(place.Rect) {
+	if place.PaneID == "" || place.Placeholder || !insetPane(place.Rect) {
 		return
 	}
 	previous := placementByID(before, oldFocus)
@@ -94,15 +93,8 @@ func (u *workspaceUI) beginPaneMotion(kind paneMotionKind, before buffer.Geometr
 	if previous.PaneID != "" {
 		motion.edge = nearestEdge(place.Rect, previous.Rect)
 	}
-	if kind == paneMotionMove {
-		if previous.PaneID != place.PaneID || previous.Rect.X == place.Rect.X && previous.Rect.Y == place.Rect.Y {
-			return
-		}
-		if previous.Rect.X < place.Rect.X {
-			motion.shift = -2
-		} else if previous.Rect.X > place.Rect.X {
-			motion.shift = 2
-		}
+	if kind == paneMotionMove && (previous.PaneID != place.PaneID || previous.Rect.X == place.Rect.X && previous.Rect.Y == place.Rect.Y) {
+		return
 	}
 	u.motion = motion
 }
@@ -127,15 +119,8 @@ func (m paneMotion) untilNextFrame(now time.Time) time.Duration {
 	return max(0, m.started.Add(time.Duration(m.step+1)*paneMotionFrame).Sub(now))
 }
 
-func (m paneMotion) headingOffset(place buffer.Placement) int {
-	if m.started.IsZero() || m.target != place {
-		return 0
-	}
-	return m.shift * max(0, 3-m.step) / 3
-}
-
-// Sweep a short accent up the destination seam without repainting any child
-// content. The fixed outline remains recognizable under every palette.
+// Sweep a short accent through the destination gutter without moving the
+// heading or painting over any child content.
 func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) {
 	m := u.motion
 	if m.started.IsZero() || m.target != place {
@@ -147,7 +132,7 @@ func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) 
 	if vertical {
 		span = r.Height
 	}
-	span -= 2 // Leave the corners intact.
+	span -= 2 // Leave space at both ends of the gutter.
 	if span <= 0 {
 		return
 	}
@@ -157,6 +142,7 @@ func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) 
 	progress := [paneMotionFrames]int{0, 5, 8, 9}
 	begin := max(0, span-length) * progress[m.step] / 9
 	accent := u.style("active").Fg
+	canvas := u.style("canvas")
 	glyph := u.ownedText("─")
 	if vertical {
 		glyph = u.ownedText("│")
@@ -173,10 +159,11 @@ func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) 
 			y = r.Y + r.Height - 1
 		}
 		c := screen.CellAt(x, y)
-		if c == nil || c.Content != glyph {
+		if c == nil || c.Content != " " || c.Style != canvas {
 			continue
 		}
 		stroke := *c
+		stroke.Content = glyph
 		stroke.Style.Fg = accent
 		stroke.Style.Attrs |= uv.AttrBold
 		screen.SetCell(x, y, &stroke)

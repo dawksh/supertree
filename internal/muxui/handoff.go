@@ -12,6 +12,7 @@ import (
 
 func (u *workspaceUI) openAgentHandoff() {
 	id := u.workspace
+	loading := &picker{title: "Agent handoff", choicesOnly: true, notice: "Loading…"}
 	select {
 	case u.requests <- func() workspaceReply {
 		ctx, cancel := context.WithTimeout(u.ctx, 5*time.Second)
@@ -22,8 +23,9 @@ func (u *workspaceUI) openAgentHandoff() {
 		if err == nil {
 			err = json.Unmarshal(raw, &handoff)
 		}
-		return workspaceReply{workspace: id, handoff: &handoff, err: err}
+		return workspaceReply{workspace: id, handoff: &handoff, handoffPicker: loading, err: err}
 	}:
+		u.menu = loading
 	default:
 		u.message = "Control request pending"
 	}

@@ -120,7 +120,7 @@ func TestCurrentFrameArrivesWhileFocusAcknowledgmentIsPending(t *testing.T) {
 	p := &livePane{ctx: paneCtx, cancel: paneCancel, target: terminal.Target{TerminalID: "term", Generation: 1}, queue: make(chan paneInput, 2), done: make(chan struct{})}
 	focused := true
 	p.queue <- paneInput{focused: &focused}
-	go p.run(dir, "", false, make(chan struct{}, 1))
+	go p.run(dir, "", false, make(chan struct{}, 1), nil)
 	defer func() { cancel(); paneCancel(); listener.Close(); <-p.done; <-peerDone }()
 	deadline := time.Now().Add(time.Second)
 	for {
