@@ -30,22 +30,23 @@ type journal struct {
 }
 
 type host struct {
-	mu            sync.Mutex // journal/launch serialization; never used by PTY readers.
-	dir           string
-	journal       journal
-	current       map[string]string // terminal ID -> most recent request ID
-	processes     map[string]*process
-	stopping      bool
-	draining      bool
-	workers       sync.WaitGroup
-	bindings      map[string]Binding
-	prepared      map[string]Placement
-	fences        map[string]chan struct{}
-	viewClaims    map[string]ViewClaim
-	viewHandles   map[string]net.Conn
-	viewChanges   map[string]bool
-	writerHandles map[string]*writerHandle
-	writers       map[string]string
+	mu              sync.Mutex // journal/launch serialization; never used by PTY readers.
+	dir             string
+	journal         journal
+	current         map[string]string // terminal ID -> most recent request ID
+	processes       map[string]*process
+	stopping        bool
+	draining        bool
+	unattendedStops map[string]bool // prevents a new writer or mutation of the stopping PTY
+	workers         sync.WaitGroup
+	bindings        map[string]Binding
+	prepared        map[string]Placement
+	fences          map[string]chan struct{}
+	viewClaims      map[string]ViewClaim
+	viewHandles     map[string]net.Conn
+	viewChanges     map[string]bool
+	writerHandles   map[string]*writerHandle
+	writers         map[string]string
 	// Private failure-injection seam; production commits the indexed ledger.
 	save     func(string, journal) error
 	ledger   *receiptLedger
@@ -212,7 +213,7 @@ func (h *host) status() Status {
 	result.Capabilities = append(result.Capabilities, "attach-size-v1")
 	result.Capabilities = append(result.Capabilities, "screen-runs-v1")
 	result.Capabilities = append(result.Capabilities, "stream-hello-v1")
-	result.Capabilities = append(result.Capabilities, "unattended-stop-v1")
+	result.Capabilities = append(result.Capabilities, "unattended-stop-v1", "unattended-stop-v2")
 	return result
 }
 
@@ -282,6 +283,9 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 	}
 	var retired *process
 	if previous, ok := h.current[l.TerminalID]; ok {
+		if h.unattendedStops[l.TerminalID] {
+			return Info{}, failure("stop_pending", "terminal is still stopping")
+		}
 		r := h.journal.Receipts[previous]
 		if !restart || r.Info.Generation == math.MaxInt64 || l.Generation != r.Info.Generation+1 {
 			return Info{}, failure("conflict", "terminal already exists; restart requires its next generation")
@@ -442,7 +446,9 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			return responseError(err), false
 		}
 		return Response{Info: &info}, false
-	case "inspect", "screen", "history", "stop", "stop.unattended":
+	case "stop.unattended":
+		return h.stopUnattended(req), false
+	case "inspect", "screen", "history", "stop":
 		r, p, err := h.target(req.Target)
 		if err != nil {
 			return responseError(err), false
@@ -467,20 +473,11 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			}
 			return Response{Screen: &screen}, false
 		}
-		if req.Op == "stop.unattended" {
-			id := r.Info.TerminalID
-			location := h.bindings[id].Location.WorkspaceID
-			if h.writerHandles[id] != nil {
-				return responseError(failure("writer_busy", "a human is attached to this terminal")), false
+		if req.Op == "stop" && p != nil {
+			if h.unattendedStops[r.Info.TerminalID] {
+				return responseError(failure("stop_pending", "terminal is still stopping")), false
 			}
-			for _, view := range h.viewClaims {
-				if view.WorkspaceID == location || view.WorkspaceID == r.Info.WorkspaceID {
-					return responseError(failure("writer_busy", "a human owns the terminal's workspace view")), false
-				}
-			}
-		}
-		if (req.Op == "stop" || req.Op == "stop.unattended") && p != nil {
-			if err = p.stop(req.Op == "stop" && req.Force); err != nil {
+			if err = p.stop(req.Force); err != nil {
 				return responseError(err), false
 			}
 			r.Info = p.info(r.Info)
@@ -511,6 +508,48 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 	}
 }
 
+// stopUnattended starts and returns with h.mu held. Reserve this generation
+// before waiting on signals or PTY output so other writers remain responsive.
+func (h *host) stopUnattended(req Request) Response {
+	r, p, err := h.target(req.Target)
+	if err != nil {
+		return responseError(err)
+	}
+	id := r.Info.TerminalID
+	if h.unattendedStops[id] {
+		return responseError(failure("stop_pending", "terminal is still stopping"))
+	}
+	if h.writers[id] != "" || h.writerHandles[id] != nil || h.placementPending(id) {
+		return responseError(failure("writer_busy", "a human owns this terminal or is moving it"))
+	}
+	location := h.bindings[id].Location.WorkspaceID
+	for _, view := range h.viewClaims {
+		if view.WorkspaceID == location || view.WorkspaceID == r.Info.WorkspaceID {
+			return responseError(failure("writer_busy", "a human owns the terminal's workspace view"))
+		}
+	}
+	if p == nil {
+		info := h.info(r)
+		return Response{Info: &info}
+	}
+	if h.unattendedStops == nil {
+		h.unattendedStops = make(map[string]bool)
+	}
+	h.unattendedStops[id] = true
+	h.mu.Unlock()
+	err = p.stop(false)
+	h.mu.Lock()
+	delete(h.unattendedStops, id)
+	if err != nil {
+		return responseError(err)
+	}
+	r.Info = p.info(r.Info)
+	if err := h.persist(r); err != nil {
+		return responseError(err)
+	}
+	return Response{Info: &r.Info}
+}
+
 // retire releases a stopped terminal's screen and inventory slot. Its bounded
 // receipts remain replay guards: a delayed old request must never launch again.
 func (h *host) retire(t *Target) error {
@@ -528,6 +567,9 @@ func (h *host) retire(t *Target) error {
 		return err
 	}
 	id := r.Info.TerminalID
+	if h.unattendedStops[id] {
+		return failure("stop_pending", "terminal is still stopping")
+	}
 	if p != nil {
 		members, err := p.members()
 		if err != nil {

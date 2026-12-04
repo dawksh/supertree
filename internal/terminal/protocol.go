@@ -333,7 +333,7 @@ func operationCapability(op string) string {
 	case "history":
 		return "history-snapshot-v1"
 	case "stop.unattended":
-		return "unattended-stop-v1"
+		return "unattended-stop-v2"
 	case "ensure", "restart":
 		return "launch-receipts-v1"
 	case "screen":

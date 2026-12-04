@@ -42,17 +42,18 @@ type PaneArgs struct {
 	Force  bool             `json:"force,omitempty"`
 }
 type placementOperation struct {
-	Error       *command.Error     `json:"error,omitempty"`
-	Kind        string             `json:"kind"`
-	Fingerprint string             `json:"fingerprint"`
-	Epoch       string             `json:"epoch"`
-	Phase       string             `json:"phase"`
-	Edits       []BufferEdit       `json:"edits"`
-	Placement   terminal.Placement `json:"placement"`
-	Launch      *terminal.Launch   `json:"launch,omitempty"`
-	Recipe      string             `json:"recipe,omitempty"`
-	Stop        *terminal.Target   `json:"stop,omitempty"`
-	Force       bool               `json:"force,omitempty"`
+	Error        *command.Error     `json:"error,omitempty"`
+	Kind         string             `json:"kind"`
+	Fingerprint  string             `json:"fingerprint"`
+	Epoch        string             `json:"epoch"`
+	Phase        string             `json:"phase"`
+	Edits        []BufferEdit       `json:"edits"`
+	Placement    terminal.Placement `json:"placement"`
+	Launch       *terminal.Launch   `json:"launch,omitempty"`
+	Recipe       string             `json:"recipe,omitempty"`
+	AgentGrantID string             `json:"agent_grant_id,omitempty"`
+	Stop         *terminal.Target   `json:"stop,omitempty"`
+	Force        bool               `json:"force,omitempty"`
 }
 type NativeProgram struct {
 	TerminalID string `json:"terminal_id"`
@@ -219,7 +220,9 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 	slices.Sort(ids)
 	for _, id := range ids {
 		if ops[id].Phase != "complete" {
-			if _, err = c.applyPlacement(ctx, id, ops[id], revs[id], response.Status.Epoch); err != nil {
+			// A launch refusal or uncertain agent receipt is scoped to its
+			// request. Existing human buffers must remain usable.
+			if _, err = c.applyPlacement(ctx, id, ops[id], revs[id], response.Status.Epoch); err != nil && ops[id].Kind != agentPlacement {
 				return NativeSession{}, err
 			}
 		}
@@ -545,6 +548,15 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 	}
 	var rollback []store.DocumentUpdate
 	var rollbackBindings []terminal.Binding
+	var rollbackWorkspace string
+	rollbackLaunch := func() error {
+		var err error
+		rollback, rollbackBindings, err = c.unstartedSplitRollback(ctx, op)
+		if err == nil {
+			rollbackWorkspace = op.Launch.Definition.WorkspaceID
+		}
+		return err
+	}
 	finish := func(cause error) (Buffers, error) {
 		var coded *command.Error
 		if cause != nil {
@@ -557,6 +569,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 		op.Launch = nil
 		op.Stop = nil
 		op.Recipe = ""
+		op.AgentGrantID = ""
 		op.Edits = nil
 		op.Placement = terminal.Placement{OperationID: id}
 		if len(rollback) == 0 {
@@ -571,7 +584,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 			if _, err := c.store.PutDocuments(ctx, updates); err != nil {
 				return Buffers{}, err
 			}
-			c.bufferChanged(ctx, []string{rollback[0].ID})
+			c.bufferChanged(ctx, []string{rollbackWorkspace})
 			// If this reply is lost, native.session repeats the authoritative
 			// binding reconciliation from the already committed document set.
 			if _, err := c.hostCall(ctx, epoch, "placement", &terminal.Placement{OperationID: "initial", After: rollbackBindings}); err != nil {
@@ -588,8 +601,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 			if _, exists, err := c.store.Document(ctx, terminalIntentKind, id); err != nil {
 				return Buffers{}, err
 			} else if !exists {
-				rollback, rollbackBindings, err = c.unstartedSplitRollback(ctx, op)
-				if err != nil {
+				if err := rollbackLaunch(); err != nil {
 					return Buffers{}, err
 				}
 			}
@@ -604,6 +616,39 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 			}
 		}
 		return c.inspectBuffers(ctx, "")
+	}
+	if op.Kind == agentPlacement && op.Launch != nil {
+		grant, rev, err := agentDocument[agentGrant](ctx, c.store, agentGrantKind, op.AgentGrantID)
+		if err != nil {
+			return Buffers{}, err
+		}
+		if rev == 0 || grant.Revoked {
+			// Session reconciliation runs without a caller grant. An old
+			// pending receipt with no stored owner also cannot dispatch from
+			// this path. Preserve any confirmed or uncertain existing work.
+			reply, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "hello"})
+			if err != nil {
+				return Buffers{}, err
+			}
+			if reply.Status.Epoch != epoch {
+				return Buffers{}, &command.Error{Code: "stale_epoch", Message: "terminal host changed during reconciliation"}
+			}
+			for _, info := range reply.Status.Terminals {
+				if info.RequestID == id && info.TerminalID == op.Launch.TerminalID && info.Generation == op.Launch.Generation {
+					return finish(nil)
+				}
+			}
+			if op.Phase == "committed" {
+				if _, dispatched, err := c.store.Document(ctx, terminalIntentKind, id); err != nil {
+					return Buffers{}, err
+				} else if !dispatched {
+					if err := rollbackLaunch(); err != nil {
+						return Buffers{}, err
+					}
+				}
+			}
+			return finish(&command.Error{Code: "capability_denied", Message: "pending launch lacks an active grant; no program was started by reconciliation"})
+		}
 	}
 	if op.Phase == "intent" {
 		if len(op.Placement.Before) > 0 {
@@ -694,9 +739,7 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 					if _, dispatched, check := c.store.Document(ctx, terminalIntentKind, id); check != nil {
 						return Buffers{}, check
 					} else if !dispatched {
-						var rollbackErr error
-						rollback, rollbackBindings, rollbackErr = c.unstartedSplitRollback(ctx, op)
-						if rollbackErr != nil {
+						if rollbackErr := rollbackLaunch(); rollbackErr != nil {
 							return Buffers{}, rollbackErr
 						}
 						return finish(err)
@@ -705,21 +748,20 @@ func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperat
 				return Buffers{}, err
 			}
 		}
-		if _, err := c.ensureTerminal(ctx, id, *op.Launch, "ensure"); err != nil {
+		if _, err := c.ensureTerminal(ctx, id, *op.Launch, "ensure", epoch); err != nil {
 			var coded *command.Error
-			if errors.As(err, &coded) && (coded.Code == "resource_limit" || coded.Code == "workspace_unavailable" || coded.Code == "invalid_arguments") {
+			if errors.As(err, &coded) && (coded.Code == "resource_limit" || coded.Code == "workspace_unavailable" || coded.Code == "invalid_arguments" || (op.Kind == agentPlacement && coded.Code == "host_draining")) {
 				_, dispatched, readErr := c.store.Document(ctx, terminalIntentKind, id)
 				if readErr != nil {
 					return Buffers{}, readErr
 				}
 				// Validation without an intent precedes every host dispatch. A
-				// resource_limit reply also proves admission was refused: the host
+				// resource_limit or host_draining also proves admission was refused: the host
 				// reconciles an existing request before checking its quota. Other
 				// dispatched/uncertain requests keep their definition and reservation.
-				if !dispatched || coded.Code == "resource_limit" {
-					rollback, rollbackBindings, readErr = c.unstartedSplitRollback(ctx, op)
-					if readErr != nil {
-						return Buffers{}, readErr
+				if !dispatched || coded.Code == "resource_limit" || coded.Code == "host_draining" {
+					if rollbackErr := rollbackLaunch(); rollbackErr != nil {
+						return Buffers{}, rollbackErr
 					}
 					return finish(err)
 				}
@@ -744,6 +786,7 @@ func (c *Core) unstartedSplitRollback(ctx context.Context, op placementOperation
 	id, owner := op.Launch.TerminalID, op.Launch.Definition.WorkspaceID
 	updates := []store.DocumentUpdate{}
 	documents := []buffer.Document{}
+	var removeBuffer string
 	for i := range saved {
 		doc := saved[i].Buffer
 		if doc.WorkspaceID == owner {
@@ -761,24 +804,50 @@ func (c *Core) unstartedSplitRollback(ctx context.Context, op placementOperation
 					return nil, nil, &command.Error{Code: "conflict", Message: "failed split has a loan; preserve its pending operation"}
 				}
 			}
-			for _, tab := range doc.Tabs {
-				for _, node := range tab.Nodes {
-					if node.TerminalID == id {
-						doc, err = buffer.Edit(doc, buffer.Change{Operation: "hide", TabID: tab.ID, PaneID: node.ID})
-						if err != nil {
-							return nil, nil, err
+			if op.Kind == agentPlacement {
+				tabID := "tab_" + op.Placement.OperationID[len("placement_"):]
+				doc.Tabs = slices.DeleteFunc(slices.Clone(doc.Tabs), func(t buffer.Tab) bool { return t.ID == tabID })
+			} else {
+				for _, tab := range doc.Tabs {
+					for _, node := range tab.Nodes {
+						if node.TerminalID == id {
+							doc, err = buffer.Edit(doc, buffer.Change{Operation: "hide", TabID: tab.ID, PaneID: node.ID})
+							if err != nil {
+								return nil, nil, err
+							}
 						}
 					}
 				}
 			}
 			doc.Terminals = slices.DeleteFunc(slices.Clone(doc.Terminals), func(t buffer.Terminal) bool { return t.ID == id })
 			saved[i].Buffer = doc
-			updates = append(updates, store.DocumentUpdate{Kind: nativeBufferKind, ID: owner, Value: doc, ExpectedRevision: saved[i].Revision})
+			update := store.DocumentUpdate{Kind: nativeBufferKind, ID: owner, Value: doc, ExpectedRevision: saved[i].Revision}
+			if op.Kind == agentPlacement && expected == 1 {
+				// The rejected launch created this buffer. Restore the actual
+				// unopened state so the human's configured tabs can still start.
+				update.Value, update.Delete = nil, true
+				removeBuffer = owner
+			}
+			updates = append(updates, update)
 		}
 		documents = append(documents, doc)
 	}
 	if len(updates) != 1 {
 		return nil, nil, &command.Error{Code: "conflict", Message: "failed split owner is unavailable"}
+	}
+	if op.Kind == agentPlacement {
+		for _, key := range [][2]string{{terminalRecipeKind, id}, {managedBufferKind, removeBuffer}} {
+			if key[1] == "" {
+				continue
+			}
+			doc, exists, err := c.store.Document(ctx, key[0], key[1])
+			if err != nil {
+				return nil, nil, err
+			}
+			if exists {
+				updates = append(updates, store.DocumentUpdate{Kind: key[0], ID: key[1], ExpectedRevision: doc.Revision, Delete: true})
+			}
+		}
 	}
 	if err := buffer.ValidateSet(documents); err != nil {
 		return nil, nil, err

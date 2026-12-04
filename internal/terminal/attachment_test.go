@@ -359,3 +359,46 @@ func TestAttachmentUsesChildKeyboardAndPasteModes(t *testing.T) {
 		return strings.Contains(text, "1b 4f 41 1b 5b 32 30 30 7e 70 1b 5b 32 30 31 7e") && strings.Contains(text, "0a 0d")
 	})
 }
+
+func TestUnattendedStopKeepsOtherWriterResponsive(t *testing.T) {
+	dir, status, worker, _ := attachFixture(t, `trap 'printf stopping > stopping.marker' HUP TERM; printf 'WORKER_READY\n'; while :; do sleep .1; done`)
+	workerTarget := Target{worker.TerminalID, 1}
+	observer, err := DialAttachment(context.Background(), dir, workerTarget, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer observer.Close()
+	nextSnapshot(t, observer, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "WORKER_READY") })
+	human := testLaunch(dir, "human", `stty -echo; printf 'WRITER_READY\n'; while IFS= read -r line; do printf 'GOT:%s\n' "$line"; done`)
+	mustCall(t, dir, Request{Op: "ensure", Epoch: status.Epoch, Launch: &human})
+	writer := attachWriter(t, dir, Target{human.TerminalID, 1})
+	nextSnapshot(t, writer, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "WRITER_READY") })
+
+	stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelStop()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Call(stopCtx, dir, Request{Op: "stop.unattended", Epoch: status.Epoch, Target: &workerTarget})
+		done <- err
+	}()
+	await(t, func() bool {
+		_, err := os.Stat(filepath.Join(worker.Definition.Directory, "stopping.marker"))
+		return err == nil
+	})
+	input, cancelInput := context.WithTimeout(context.Background(), 350*time.Millisecond)
+	defer cancelInput()
+	_, err = DialAttachment(input, dir, workerTarget, false)
+	assertCode(t, err, "stop_pending")
+	if err := writer.SendInput(input, nil, "responsive\r", true); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case f := <-writer.Snapshots():
+		if !strings.Contains(screenText(f.Screen), "GOT:responsive") {
+			nextSnapshot(t, writer, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "GOT:responsive") })
+		}
+	case <-input.Done():
+		t.Fatal("unrelated human writer stalled during cancellation")
+	}
+	assertCode(t, <-done, "stop_pending")
+}

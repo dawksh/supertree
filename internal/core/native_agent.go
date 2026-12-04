@@ -178,7 +178,7 @@ func (c *Core) createAgentGrant(ctx context.Context, args AgentGrantArgs) (Agent
 	if args.Recipes == nil {
 		args.Recipes = []string{}
 	}
-	if err := c.agentJournalSpace(ctx, agentGrantKind); err != nil {
+	if err := c.checkAgentGrantCapacity(ctx); err != nil {
 		return AgentGrant{}, err
 	}
 	var secret [32]byte
@@ -194,23 +194,46 @@ func (c *Core) createAgentGrant(ctx context.Context, args AgentGrantArgs) (Agent
 	return AgentGrant{ID: id, Token: token}, nil
 }
 
+// Stop counting revoked grants from older clients toward the live-grant
+// limit. Other receipts retain their owner ID independently of this record.
+func (c *Core) checkAgentGrantCapacity(ctx context.Context) error {
+	count, err := c.store.CountDocuments(ctx, agentGrantKind)
+	if err != nil || count < agentJournalLimit {
+		return err
+	}
+	docs, err := c.store.Documents(ctx, agentGrantKind)
+	if err != nil {
+		return err
+	}
+	var revoked []store.DocumentUpdate
+	for _, doc := range docs {
+		var grant agentGrant
+		if err := json.Unmarshal(doc.Data, &grant); err != nil {
+			return err
+		}
+		if grant.Revoked {
+			revoked = append(revoked, store.DocumentUpdate{Kind: agentGrantKind, ID: doc.ID, ExpectedRevision: doc.Revision})
+		}
+	}
+	if len(revoked) == 0 {
+		return agentError("resource_limit", "native active grant limit reached; revoke an unused grant")
+	}
+	return c.store.DeleteDocuments(ctx, revoked)
+}
+
 func (c *Core) revokeAgentGrant(ctx context.Context, args struct {
 	ID string `json:"id"`
 }) (struct{}, error) {
 	c.refresh.Lock()
 	defer c.refresh.Unlock()
-	grant, rev, err := agentDocument[agentGrant](ctx, c.store, agentGrantKind, args.ID)
-	if err != nil {
+	if !validAgentRef(args.ID, 64) {
+		return struct{}{}, agentError("invalid_arguments", "native grant ID is required")
+	}
+	doc, exists, err := c.store.Document(ctx, agentGrantKind, args.ID)
+	if err != nil || !exists {
 		return struct{}{}, err
 	}
-	if rev == 0 {
-		return struct{}{}, agentError("not_found", "native agent grant was not found")
-	}
-	if !grant.Revoked {
-		grant.Revoked = true
-		_, err = c.store.PutDocument(ctx, agentGrantKind, args.ID, grant, rev)
-	}
-	return struct{}{}, err
+	return struct{}{}, c.store.DeleteDocuments(ctx, []store.DocumentUpdate{{Kind: agentGrantKind, ID: args.ID, ExpectedRevision: doc.Revision}})
 }
 
 type agentChild struct {
@@ -243,7 +266,7 @@ func (c *Core) agentScope(ctx context.Context, id string) (agentGrant, workspace
 	if id == home.ID {
 		return grant, home, nil
 	}
-	child, rev, err := agentDocument[agentChild](ctx, c.store, agentTreeKind+"-child", id)
+	child, rev, err := agentDocument[agentChild](ctx, c.store, agentChildKind, id)
 	if err != nil {
 		return grant, workspace.Workspace{}, err
 	}

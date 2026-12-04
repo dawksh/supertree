@@ -45,6 +45,14 @@ func (u *workspaceUI) showAgentHandoff(result core.AgentHandoff, err error) {
 		{label: "Task", detail: h.Intent},
 		{label: "Continue", detail: h.Continue},
 	}
+	switch h.Mode {
+	case "provider_subagent":
+		items = append(items, menuItem{label: "Run mode", detail: "Provider subagent"})
+	case "independent_terminal":
+		items = append(items, menuItem{label: "Run mode", detail: "Independent terminal"}, menuItem{label: "Launch request", detail: h.LaunchRequestID})
+	case "direct":
+		items = append(items, menuItem{label: "Run mode", detail: "Direct work"})
+	}
 	for _, group := range []struct {
 		label string
 		lines []string

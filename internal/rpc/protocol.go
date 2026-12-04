@@ -41,6 +41,29 @@ type Meta struct {
 	AgentGrant   string `json:"agent_grant,omitempty"`
 }
 
+const nativeAgentMethod = "agent.scoped"
+
+type nativeAgentRequest struct {
+	Token  string          `json:"token"`
+	Method string          `json:"method"`
+	Args   json.RawMessage `json:"args"`
+}
+
+// CallNativeAgent uses a distinct wire method so a daemon that predates
+// grants cannot interpret a scoped request as an owner command.
+func CallNativeAgent(ctx context.Context, socket, token, method string, args json.RawMessage) (json.RawMessage, error) {
+	raw, err := json.Marshal(nativeAgentRequest{Token: token, Method: method, Args: args})
+	if err != nil {
+		return nil, &command.Error{Code: "invalid_arguments", Message: "expected one JSON argument object"}
+	}
+	result, err := Call(ctx, socket, nativeAgentMethod, raw, Meta{})
+	var coded *command.Error
+	if errors.As(err, &coded) && coded.Code == "unknown_command" {
+		return nil, &command.Error{Code: "protocol_mismatch", Message: "restart the native control daemon to use scoped agent commands"}
+	}
+	return result, err
+}
+
 type Request struct {
 	JSONRPC string          `json:"jsonrpc"`
 	ID      json.RawMessage `json:"id,omitempty"`

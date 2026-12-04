@@ -258,7 +258,7 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 	for i, tab := range intent.Tabs {
 		id := intentID(args.WorkspaceID, intent.request(tab.Name))
 		launch := terminal.Launch{RequestID: id, TerminalID: "term_" + strings.TrimPrefix(id, "launch_"), Generation: 1, Definition: tab.Definition}
-		if _, err := c.ensureTerminal(ctx, id, launch, "ensure"); err != nil {
+		if _, err := c.ensureTerminal(ctx, id, launch, "ensure", ""); err != nil {
 			failed = append(failed, tab.Name+": "+err.Error())
 			if firstErr == nil {
 				firstErr = err

@@ -26,7 +26,7 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 	action, rest := args[0], args[1:]
 	if action == "agent" {
 		if len(rest) == 0 {
-			return fmt.Errorf("usage: st native agent <grant|revoke|tools|call|harness|skill> [options]")
+			return fmt.Errorf("usage: st native agent <grant|revoke|transfer-handoff|tools|call|harness|skill> [options]")
 		}
 		action, rest = rest[0], rest[1:]
 		if action == "skill" {
@@ -36,7 +36,7 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 			_, err := io.WriteString(out, harness.NativeSkill)
 			return err
 		}
-		if !slices.Contains([]string{"grant", "revoke", "tools", "call", "harness"}, action) {
+		if !slices.Contains([]string{"grant", "revoke", "transfer-handoff", "tools", "call", "harness"}, action) {
 			return fmt.Errorf("unknown native agent action %q", action)
 		}
 	}
@@ -49,6 +49,7 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 	root := f.String("native-state", nativeStateRoot(options.StateDir), "native control namespace")
 	credential := f.String("grant-file", "", "private file holding the native grant credential")
 	var id, allow, recipes, config, method *string
+	var transfer core.AgentHandoffTransfer
 	switch action {
 	case "grant":
 		id = f.String("workspace", "", "initiating checkout ID (defaults to current checkout)")
@@ -58,6 +59,10 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 		f.StringVar(&options.WorktreeRoot, "worktree-root", options.WorktreeRoot, "Git worktree search root")
 	case "revoke":
 		id = f.String("id", "", "grant ID returned when granted")
+	case "transfer-handoff":
+		f.StringVar(&transfer.WorkspaceID, "workspace", "", "checkout with a saved handoff")
+		f.StringVar(&transfer.GrantID, "to", "", "new handoff grant scoped directly to that checkout")
+		f.Int64Var(&transfer.ExpectedRevision, "expected-revision", 0, "current handoff revision")
 	case "call":
 		method = f.String("method", "", "scoped agent command; JSON arguments on stdin")
 	}
@@ -96,6 +101,13 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 		raw, _ := json.Marshal(map[string]string{"id": *id})
 		_, err := rpc.Call(ctx, socket, "agent.revoke", raw, rpc.Meta{Actor: "cli"})
 		return err
+	case "transfer-handoff":
+		raw, _ := json.Marshal(transfer)
+		result, err := rpc.Call(ctx, socket, "agent.handoff.transfer", raw, rpc.Meta{Actor: "cli"})
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(result)
 	}
 	file, err := filepath.Abs(*credential)
 	if err != nil {
@@ -109,7 +121,7 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 		return err
 	}
 	call := func(ctx context.Context, name string, args json.RawMessage) (json.RawMessage, error) {
-		return rpc.Call(ctx, socket, name, args, rpc.Meta{AgentGrant: token})
+		return rpc.CallNativeAgent(ctx, socket, token, name, args)
 	}
 	if action == "call" {
 		if *method == "" {

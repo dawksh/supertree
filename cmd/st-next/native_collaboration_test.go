@@ -68,9 +68,13 @@ cwd = "."
 	}
 	run("git", base, "init", "-q", "-b", "main", repo)
 	run("git", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base", "--allow-empty")
+	run("git", repo, "branch", "setup-base")
+	run("git", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "new base", "--allow-empty")
 	head := strings.TrimSpace(string(run("git", repo, "rev-parse", "HEAD")))
 	run("git", repo, "branch", "preexisting")
-	write(filepath.Join(repo, ".supertree"), `ST_POST_CREATE='
+	write(filepath.Join(repo, ".supertree"), `ST_PRE_CREATE='
+  if [ "$ST_TREE_BRANCH" = feature ]; then git branch -f setup-base main; fi'
+ST_POST_CREATE='
   printf "called\n" >> setup-count
   case "$ST_TREE_BRANCH" in
     broken-setup) exit 9;;
@@ -145,7 +149,7 @@ cwd = "."
 	if inspected.Workspace.ID != grant.WorkspaceID || inspected.Trust != "needs_review" {
 		t.Fatalf("scope or trust mismatch: %#v", inspected)
 	}
-	create := core.AgentCreateArgs{RequestID: "new-feature", Repository: repo, Branch: "feature", Base: "main"}
+	create := core.AgentCreateArgs{RequestID: "new-feature", Repository: repo, Branch: "feature", Base: "setup-base"}
 	tool("agent_create", create, nil, "trust_required")
 	run(entry, repo, "trust")
 	duplicate := create
@@ -155,7 +159,7 @@ cwd = "."
 	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "HUMAN_SHELL_READY") })
 	var tree core.AgentTree
 	tool("agent_create", create, &tree, "")
-	if tree.Setup != "creating" || tree.Path == "" || tree.BaseCommit != head {
+	if tree.Setup != "creating" || tree.Path == "" || tree.BaseCommit != "" {
 		t.Fatalf("initial receipt: %#v", tree)
 	}
 	nativeAwait(t, func() bool { _, err := os.Stat(filepath.Join(tree.Path, "setup-count")); return err == nil })
@@ -175,13 +179,21 @@ cwd = "."
 		tool("agent_create_status", core.AgentCreateStatusArgs{RequestID: create.RequestID}, &tree, "")
 		return tree.Setup != "creating"
 	})
-	if tree.Setup != "ready" || tree.WorkspaceID == "" || tree.BaseCommit != head {
+	if tree.Setup != "ready" || tree.WorkspaceID == "" || tree.BaseCommit != head || tree.Availability != "available" {
 		t.Fatalf("ready receipt: %#v", tree)
 	}
 	tool("agent_create", create, &tree, "")
 	count, err := os.ReadFile(filepath.Join(tree.Path, "setup-count"))
 	if string(count) != "called\n" || err != nil {
 		t.Fatalf("setup replay: %q %v", count, err)
+	}
+	originalWorkspace := tree.WorkspaceID
+	moved := filepath.Join(trees, "moved-feature")
+	run("git", repo, "worktree", "move", tree.Path, moved)
+	run("git", moved, "branch", "-m", "renamed-feature")
+	tool("agent_create", create, &tree, "")
+	if tree.Setup != "ready" || tree.WorkspaceID != originalWorkspace || tree.Path != moved || tree.Branch != "renamed-feature" {
+		t.Fatalf("replayed worktree identity after move: %#v", tree)
 	}
 	changed := create
 	changed.Base = "HEAD"
@@ -196,6 +208,34 @@ cwd = "."
 	if failed.Setup != "setup_failed" || failed.WorkspaceID == "" {
 		t.Fatalf("missing kept checkout: %#v", failed)
 	}
+	hook := filepath.Join(repo, ".git", "hooks", "post-checkout")
+	write(hook, "#!/bin/sh\nexit 23\n")
+	if err := os.Chmod(hook, 0700); err != nil {
+		t.Fatal(err)
+	}
+	checkoutFailure := core.AgentCreateArgs{RequestID: "hook", Repository: repo, Branch: "broken-checkout", Base: "main"}
+	var kept core.AgentTree
+	tool("agent_create", checkoutFailure, &kept, "")
+	nativeAwait(t, func() bool {
+		tool("agent_create_status", core.AgentCreateStatusArgs{RequestID: checkoutFailure.RequestID}, &kept, "")
+		return kept.Setup != "creating"
+	})
+	if kept.Setup != "setup_failed" || kept.WorkspaceID == "" || kept.BaseCommit != head {
+		t.Fatalf("failed Git checkout hook lost its receipt: %#v", kept)
+	}
+	if gitList := run("git", repo, "worktree", "list", "--porcelain"); strings.Contains(string(gitList), "locked st-native-create") {
+		t.Fatalf("temporary Git lock was not released: %s", gitList)
+	}
+	run(binary, repo, "terminal", "host", "drain", "--state", dir)
+	refused := core.AgentLaunchArgs{WorkspaceID: kept.WorkspaceID, RequestID: "drained", Recipe: "worker", ExpectedRevision: 0}
+	tool("agent_launch", refused, nil, "host_draining")
+	admin("native.session", struct{}{})
+	tool("agent_inspect", core.InspectArgs{WorkspaceID: kept.WorkspaceID}, &inspected, "")
+	if inspected.BufferRevision != 0 {
+		t.Fatalf("refused first launch left a saved buffer: %#v", inspected)
+	}
+	run(binary, repo, "terminal", "host", "resume", "--state", dir)
+	tool("agent_launch", refused, nil, "host_draining")
 	if system := strings.Count(mainUI.text(), "DELEGATED_WORK_READY"); system != 0 {
 		t.Fatal("background work took focus")
 	}
@@ -275,6 +315,10 @@ cwd = "."
 	nativeAwait(t, func() bool { return strings.Contains(workerUI.text(), "Actions / keys") })
 	_ = workerUI.write([]byte("Read agent handoff\r"))
 	nativeAwait(t, func() bool { return strings.Contains(workerUI.text(), "The delegated work is ready") })
+	_ = workerUI.write([]byte("\t"))
+	nativeAwait(t, func() bool { return strings.Contains(workerUI.text(), "Launch request") })
+	_ = workerUI.write([]byte("Launch request\t"))
+	nativeAwait(t, func() bool { return strings.Contains(workerUI.text(), launch.RequestID) })
 	_ = workerUI.write([]byte("\x1bq"))
 	nativeAwait(t, func() bool { _, done := workerUI.clientCode(); return done })
 	run(binary, repo, "native", "daemon", "stop")
@@ -300,4 +344,20 @@ cwd = "."
 		t.Fatal("revoked session still lists tools")
 	}
 	tool("agent_status", target, nil, "capability_denied")
+	nextCredential := filepath.Join(base, "handoff-continuation")
+	var nextGrant struct{ ID string }
+	if err := json.Unmarshal(run(binary, tree.Path, "native", "agent", "grant", "--grant-file", nextCredential, "--allow", "inspect,handoff"), &nextGrant); err != nil {
+		t.Fatal(err)
+	}
+	session = connect(nextCredential)
+	handoff.ExpectedRevision = 1
+	tool("agent_handoff_submit", handoff, nil, "conflict")
+	if err := json.Unmarshal(run(binary, repo, "native", "agent", "transfer-handoff", "--workspace", tree.WorkspaceID, "--to", nextGrant.ID, "--expected-revision", "1"), &saved); err != nil || saved.Revision != 2 {
+		t.Fatalf("handoff transfer: %#v %v", saved, err)
+	}
+	handoff.ExpectedRevision = 2
+	tool("agent_handoff_submit", handoff, &saved, "")
+	if saved.Revision != 3 || saved.Handoff.LaunchRequestID != launch.RequestID {
+		t.Fatalf("transferred handoff discarded its historical launch: %#v", saved)
+	}
 }

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"reflect"
+	"slices"
 
 	"github.com/dawksh/supertree/internal/command"
 )
@@ -25,6 +26,11 @@ type AgentHandoffArgs struct {
 	ExpectedRevision int64            `json:"expected_revision"`
 	Handoff          AgentHandoffBody `json:"handoff"`
 }
+type AgentHandoffTransfer struct {
+	WorkspaceID      string `json:"workspace_id"`
+	GrantID          string `json:"grant_id"`
+	ExpectedRevision int64  `json:"expected_revision"`
+}
 type AgentHandoff struct {
 	WorkspaceID string            `json:"workspace_id"`
 	Path        string            `json:"path"`
@@ -33,9 +39,10 @@ type AgentHandoff struct {
 	Handoff     *AgentHandoffBody `json:"handoff,omitempty"`
 }
 type agentHandoffRecord struct {
-	Identity string
-	GrantID  string
-	Body     AgentHandoffBody
+	Identity      string
+	GrantID       string
+	LaunchGrantID string
+	Body          AgentHandoffBody
 }
 
 func (c *Core) registerAgentWorkflows(r *command.Registry) error {
@@ -63,7 +70,10 @@ func (c *Core) registerAgentWorkflows(r *command.Registry) error {
 	if err := command.Register(r, command.Definition{Name: "agent.handoff.inspect", Version: 1, Description: "Read the latest structured handoff for this workspace.", Effects: []string{"read"}, Repeatable: true}, c.inspectAgentHandoff); err != nil {
 		return err
 	}
-	return command.Register(r, command.Definition{Name: "agent.handoff.submit", Version: 1, Description: "Save a revision-checked handoff for a delegated checkout.", Effects: []string{"handoff.save"}, SensitiveArguments: []string{"handoff"}, Repeatable: true}, c.submitAgentHandoff)
+	if err := command.Register(r, command.Definition{Name: "agent.handoff.submit", Version: 1, Description: "Save a revision-checked handoff for a delegated checkout.", Effects: []string{"handoff.save"}, SensitiveArguments: []string{"handoff"}, Repeatable: true}, c.submitAgentHandoff); err != nil {
+		return err
+	}
+	return command.Register(r, command.Definition{Name: "agent.handoff.transfer", Version: 1, Description: "Transfer a saved handoff to a new grant scoped directly to its checkout.", Effects: []string{"handoff.save"}, Repeatable: true}, c.transferAgentHandoff)
 }
 
 func (c *Core) inspectAgentHandoff(ctx context.Context, args InspectArgs) (AgentHandoff, error) {
@@ -101,8 +111,15 @@ func (c *Core) submitAgentHandoff(ctx context.Context, args AgentHandoffArgs) (A
 	if err != nil {
 		return AgentHandoff{}, err
 	}
-	if args.WorkspaceID == "" || w.ID == grant.WorkspaceID {
+	current, revision, err := agentDocument[agentHandoffRecord](ctx, c.store, agentHandoffKind, w.ID)
+	if err != nil {
+		return AgentHandoff{}, err
+	}
+	if args.WorkspaceID == "" || (w.ID == grant.WorkspaceID && revision == 0) {
 		return AgentHandoff{}, agentError("capability_denied", "handoffs can be submitted to an explicitly delegated checkout")
+	}
+	if revision > 0 && (current.Identity != w.IdentityKey || current.GrantID != grant.ID) {
+		return AgentHandoff{}, agentError("conflict", "handoff is owned by another checkout or grant")
 	}
 	body := args.Handoff
 	if args.ExpectedRevision < 0 || !validAgentRef(body.Intent, 1024) || !validAgentRef(body.Summary, 2048) || !validAgentRef(body.Continue, 1024) {
@@ -122,6 +139,7 @@ func (c *Core) submitAgentHandoff(ctx context.Context, args AgentHandoffArgs) (A
 		(body.ContinuationID != "" && (body.Provider == "" || !validAgentRef(body.ContinuationID, 256))) {
 		return AgentHandoff{}, agentError("invalid_arguments", "continuation IDs require a provider and must be bounded")
 	}
+	launchGrantID := ""
 	switch body.Mode {
 	case "direct":
 	case "provider_subagent":
@@ -132,7 +150,13 @@ func (c *Core) submitAgentHandoff(ctx context.Context, args AgentHandoffArgs) (A
 		if !validAgentRef(body.LaunchRequestID, 128) {
 			return AgentHandoff{}, agentError("invalid_arguments", "an independent terminal handoff must identify its launch request")
 		}
-		_, rev, err := agentDocument[agentLaunchRecord](ctx, c.store, agentLaunchKind, agentLaunchID(grant.ID, w.ID, body.LaunchRequestID))
+		launchGrantID = grant.ID
+		if revision > 0 && current.Body.LaunchRequestID == body.LaunchRequestID && current.LaunchGrantID != "" {
+			// An explicitly transferred handoff can keep its historical
+			// launch reference without transferring control of the terminal.
+			launchGrantID = current.LaunchGrantID
+		}
+		_, rev, err := agentDocument[agentLaunchRecord](ctx, c.store, agentLaunchKind, agentLaunchID(launchGrantID, w.ID, body.LaunchRequestID))
 		if err != nil {
 			return AgentHandoff{}, err
 		}
@@ -145,13 +169,6 @@ func (c *Core) submitAgentHandoff(ctx context.Context, args AgentHandoffArgs) (A
 	if body.Mode != "independent_terminal" && body.LaunchRequestID != "" {
 		return AgentHandoff{}, agentError("invalid_arguments", "launch references require independent_terminal mode")
 	}
-	current, revision, err := agentDocument[agentHandoffRecord](ctx, c.store, agentHandoffKind, w.ID)
-	if err != nil {
-		return AgentHandoff{}, err
-	}
-	if revision > 0 && (current.Identity != w.IdentityKey || current.GrantID != grant.ID) {
-		return AgentHandoff{}, agentError("conflict", "handoff is owned by another checkout or grant")
-	}
 	result := AgentHandoff{WorkspaceID: w.ID, Path: w.Path, Branch: w.Branch, Handoff: &body, Revision: revision}
 	if revision == args.ExpectedRevision+1 && reflect.DeepEqual(current.Body, body) {
 		return result, nil
@@ -159,7 +176,50 @@ func (c *Core) submitAgentHandoff(ctx context.Context, args AgentHandoffArgs) (A
 	if revision != args.ExpectedRevision {
 		return AgentHandoff{}, agentError("conflict", "handoff revision changed; inspect before retrying")
 	}
-	record := agentHandoffRecord{Identity: w.IdentityKey, GrantID: grant.ID, Body: body}
+	record := agentHandoffRecord{Identity: w.IdentityKey, GrantID: grant.ID, LaunchGrantID: launchGrantID, Body: body}
+	result.Revision, err = c.store.PutDocument(ctx, agentHandoffKind, w.ID, record, revision)
+	return result, err
+}
+
+func (c *Core) transferAgentHandoff(ctx context.Context, args AgentHandoffTransfer) (AgentHandoff, error) {
+	c.refresh.Lock()
+	defer c.refresh.Unlock()
+	if args.WorkspaceID == "" || !validAgentRef(args.GrantID, 64) || args.ExpectedRevision < 1 {
+		return AgentHandoff{}, agentError("invalid_arguments", "transfer requires a checkout, grant ID and current handoff revision")
+	}
+	if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
+		return AgentHandoff{}, err
+	}
+	w, err := c.workspace(args.WorkspaceID)
+	if err != nil {
+		return AgentHandoff{}, err
+	}
+	grant, rev, err := agentDocument[agentGrant](ctx, c.store, agentGrantKind, args.GrantID)
+	if err != nil {
+		return AgentHandoff{}, err
+	}
+	if rev == 0 || grant.Revoked || w.State != "available" || grant.WorkspaceID != w.ID ||
+		grant.Identity != w.IdentityKey || grant.Repository != w.RepositoryKey || !slices.Contains(grant.Capabilities, "handoff") {
+		return AgentHandoff{}, agentError("capability_denied", "transfer requires an active handoff grant scoped directly to this checkout")
+	}
+	record, revision, err := agentDocument[agentHandoffRecord](ctx, c.store, agentHandoffKind, w.ID)
+	if err != nil {
+		return AgentHandoff{}, err
+	}
+	if revision == 0 || record.Identity != w.IdentityKey {
+		return AgentHandoff{}, agentError("not_found", "this checkout has no saved handoff")
+	}
+	result := AgentHandoff{WorkspaceID: w.ID, Path: w.Path, Branch: w.Branch, Revision: revision, Handoff: &record.Body}
+	if record.GrantID == grant.ID && (revision == args.ExpectedRevision || revision-1 == args.ExpectedRevision) {
+		return result, nil
+	}
+	if revision != args.ExpectedRevision {
+		return AgentHandoff{}, agentError("conflict", "handoff revision changed; inspect before transferring")
+	}
+	if record.Body.LaunchRequestID != "" && record.LaunchGrantID == "" {
+		record.LaunchGrantID = record.GrantID
+	}
+	record.GrantID = grant.ID
 	result.Revision, err = c.store.PutDocument(ctx, agentHandoffKind, w.ID, record, revision)
 	return result, err
 }
