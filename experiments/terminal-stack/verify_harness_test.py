@@ -2,6 +2,7 @@
 import importlib.util
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 import time
 import signal
@@ -255,6 +256,34 @@ class NativeWorkspaceDraftTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check.submit_fixture_draft("codex", "Remember the token abc", "Remember the token")
         check.send.assert_called_once_with("Remember the token abc", paste=True)
+
+    def test_deferred_folder_access_submits_only_a_restored_draft(self):
+        draft = "Remember the token abc"
+        reply = lambda text: "ST6-SOURCE" in text
+        for restored in ("› " + draft, "ST6-SOURCE"):
+            check = self.fixture(["Trust this folder?", restored, "ST6-SOURCE"])
+            check.wait_fixture_reply("codex", reply, draft, "source memory")
+            check.trust_fixture.assert_called_once_with("Trust this folder?")
+            if restored.startswith("›"):
+                check.send.assert_called_once_with(b"\r")
+            else:
+                check.send.assert_not_called()
+
+    def test_composer_guard_accepts_a_framed_prompt_but_not_previous_output(self):
+        check = self.native.NativeDesktopCheck.__new__(self.native.NativeDesktopCheck)
+        check.args = SimpleNamespace(workspace_client=True)
+        check.gui_command = Mock(return_value="Codex [1]\n   ││› Run the read-only command sleep 30. │\n   ││output › ignored\n")
+        self.assertTrue(check.has_composer(check.text()))
+        self.assertIn("\n› Run the read-only command sleep 30.", check.text())
+        check.gui_command.return_value = "Codex [1]\n   ││output › ignored\n"
+        self.assertFalse(check.has_composer(check.text()))
+
+    def test_native_session_without_a_writer_is_empty_during_reattach(self):
+        check = self.fixture([])
+        check.binary, check.control, check.workspace = "st-next", "/fixture/control", "/fixture/workspace"
+        check.remote, check.env = False, {}
+        with patch.object(self.native.subprocess, "check_output", return_value='{"writers":null}'):
+            self.assertEqual(check.native_request("native.session", {})["writers"], [])
 
 
 class NativeRemoteIsolationTest(unittest.TestCase):
