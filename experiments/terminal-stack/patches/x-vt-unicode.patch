@@ -214,9 +214,24 @@
 +	return ""
 --- a/mode.go
 +++ b/mode.go
-@@ -26,0 +27,2 @@
+@@ -26,0 +27,3 @@
++		ansi.ModeSynchronizedOutput:  ansi.ModeReset, // ?2026
 +		ansi.ModeInBandResize:        ansi.ModeReset,
 +		ansi.ModeUnicodeCore:         ansi.ModeReset,
+@@ -33,0 +37,3 @@
++
++// SynchronizedOutput reports whether the child is composing an atomic update.
++func (e *Emulator) SynchronizedOutput() bool { return e.isModeSet(ansi.ModeSynchronizedOutput) }
+--- a/mouse.go
++++ b/mouse.go
+@@ -111 +111,6 @@
+-		_, _ = io.WriteString(e.pw, ansi.MouseX10(b, mouse.X, mouse.Y))
++		// Legacy coordinates are bytes offset by 33. A larger cell would
++		// wrap around to an unrelated column or row.
++		if mouse.X < 0 || mouse.Y < 0 || mouse.X > 222 || mouse.Y > 222 {
++			return
++		}
++		_, _ = e.pw.Write([]byte{'\x1b', '[', 'M', b + 32, byte(mouse.X + 33), byte(mouse.Y + 33)})
 --- a/emulator.go
 +++ b/emulator.go
 @@ -85,0 +86,2 @@
