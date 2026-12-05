@@ -319,6 +319,15 @@ func searchScore(query, text string) (int, bool) {
 }
 func (u *workspaceUI) pickerKey(k uv.Key) {
 	p := u.menu
+	if !p.inspect && p.shortcut != "" && u.keys != nil && u.keys.keys[keyName(k)] == p.shortcut {
+		for _, item := range p.items {
+			if item.action == p.shortcut && item.disabled == "" {
+				u.menu = nil
+				u.dispatch(p.shortcut)
+				return
+			}
+		}
+	}
 	if p.inspect {
 		switch k.Code {
 		case uv.KeyEscape, uv.KeyTab:

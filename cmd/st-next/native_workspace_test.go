@@ -250,8 +250,8 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	})
 	time.Sleep(100 * time.Millisecond)
 	send("\x1bo")
-	await("restore choice", func() bool { return strings.Contains(outer.text(), "Restore hidden") })
-	send(strings.Repeat("\x1b[B", 7) + "\r")
+	await("restore choice", func() bool { return strings.Contains(outer.text(), "Restore Shell") })
+	send("restore shell\r")
 	await("shell restored", func() bool {
 		return strings.Contains(outer.text(), "NOISE_SCREEN") && strings.Contains(outer.text(), "3 Shell")
 	})
@@ -263,7 +263,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	send("\x1bv")
 	await("fresh shell choice", func() bool { return strings.Contains(outer.text(), "Start Shell") })
-	send("\x1b[B\x1b[B\r")
+	send("start shell\r")
 	await("fresh shell", func() bool {
 		var d core.NativeSession
 		_ = json.Unmarshal(invoke("native.session", struct{}{}), &d)

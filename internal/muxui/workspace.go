@@ -307,6 +307,9 @@ type picker struct {
 	step        string
 	summary     []string
 	notice      string
+	empty       string
+	shortcut    actionID
+	preview     bool
 	choicesOnly bool
 	// back runs on Escape (wizard steps return with answers kept); Ctrl-G
 	// always cancels. free accepts typed text that matches no item.
@@ -388,6 +391,7 @@ type workspaceUI struct {
 	copy                           *copyView
 	outerBlurred                   bool
 	message                        string
+	placementNotice                string
 	requests                       chan func() workspaceReply
 	replies                        chan workspaceReply
 	pending                        bool
@@ -592,7 +596,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			paint = nil
 			lastPaint = time.Now()
 			readyAtStart := u.framesReady()
-			u.motion.advance(lastPaint, readyAtStart)
+			u.motion.advance(lastPaint, u.motionFrameReady())
 			if err = u.paint(); err != nil {
 				return err
 			}
@@ -649,6 +653,7 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				u.pending = false
 				u.longTask, u.detachAnyway = "", false
 				u.motion = paneMotion{}
+				u.placementNotice = ""
 			}
 			if r.err != nil {
 				u.message = r.err.Error()
@@ -661,6 +666,17 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				localChange := r.mutation && r.workspace == u.workspace && r.tab == u.tab
 				if r.mutation {
 					u.message = "Saved"
+					if localChange && r.motion != 0 {
+						u.message = ""
+						switch r.motion {
+						case paneMotionMove:
+							u.placementNotice = "Pane moved"
+						case paneMotionJoin:
+							u.placementNotice = "Pane added"
+						case paneMotionReturn:
+							u.placementNotice = "Program returned"
+						}
+					}
 					if localChange && r.focus != "" {
 						u.focus = r.focus
 					}
@@ -713,8 +729,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 		case e := <-o.events:
 			switch e := e.(type) {
 			case uv.KeyPressEvent:
-				motionCleared := u.motion.kind != 0
+				motionCleared := u.motion.kind != 0 || u.placementNotice != ""
 				u.motion = paneMotion{}
+				u.placementNotice = ""
 				beforeWorkspace, beforeTab, beforeFocus := u.workspace, u.tab, u.focus
 				beforeSidebar, beforeZoom := u.sidebarWidth(), u.zoom
 				changed := u.key(e.Key())
@@ -729,8 +746,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 					dirty()
 				}
 			case uv.PasteEvent:
-				if u.motion.kind != 0 {
+				if u.motion.kind != 0 || u.placementNotice != "" {
 					u.motion = paneMotion{}
+					u.placementNotice = ""
 					dirty()
 				}
 				if u.copy != nil {
@@ -969,7 +987,7 @@ func (u *workspaceUI) reconcile() {
 	if !slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.ID == focus && n.Kind != "split" }) {
 		focus = ""
 	}
-	geometry, err := buffer.Arrange(tab, u.contentArea(), focus, u.zoom, buffer.Size{Width: 24, Height: 6})
+	geometry, err := buffer.Arrange(tab, u.contentArea(), focus, u.zoom, buffer.Size{Width: 30, Height: 6})
 	if err != nil {
 		u.message = err.Error()
 		return
@@ -1450,7 +1468,7 @@ func (u *workspaceUI) bufferPicker() {
 		add.disabled = "Writable view required to create a worktree"
 	}
 	items = append(items, add)
-	u.menu = &picker{title: "Switch worktree", items: items}
+	u.menu = &picker{title: "Switch worktree", items: items, shortcut: add.action}
 }
 
 func (u *workspaceUI) returnPane() {
@@ -1487,9 +1505,15 @@ func (u *workspaceUI) placementChange() buffer.Change {
 }
 func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 	items := []menuItem{}
+	selected := 0
 	if !crossOnly && !mergeOnly {
+		focused := placementByID(u.geometry, u.focus)
+		preferred := u.recipeFor(focused.TerminalID)
 		for _, name := range u.config.Names() {
 			name := name
+			if name == preferred {
+				selected = len(items)
+			}
 			program := u.config.Programs[name]
 			items = append(items, menuItem{label: "Start " + u.configuredProgramLabel(name), detail: program.FreshArgv[0], search: name, run: func() {
 				w, ok := u.workspaces[u.workspace]
@@ -1515,7 +1539,7 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 		if crossOnly && wid == u.workspace || mergeOnly && wid != u.workspace {
 			continue
 		}
-		for _, tab := range saved.Buffer.Tabs {
+		for i, tab := range saved.Buffer.Tabs {
 			for _, node := range tab.Nodes {
 				if node.Kind != "pane" || node.LoanID != "" || wid == u.workspace && tab.ID == u.tab {
 					continue
@@ -1536,12 +1560,12 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 				if wid == u.workspace {
 					verb = "Merge "
 				}
-				owner := ""
+				owner := fmt.Sprintf("Tab %d", i+1)
+				if wid != u.workspace {
+					owner = u.workspaceLabel(wid)
+				}
 				search := wid + " " + node.TerminalID + " " + tab.Name + " " + u.programLabel(node.TerminalID)
 				if w, ok := u.workspaces[wid]; ok {
-					if wid != u.workspace {
-						owner = w.Label
-					}
 					search += " " + w.Path + " " + w.RepositoryPath + " " + w.Branch
 				}
 				name := u.programLabel(node.TerminalID)
@@ -1551,9 +1575,11 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 				if state == "running" {
 					state = ""
 				}
-				meta := strings.Trim(strings.Join([]string{state, availability}, " · "), " ·")
-				if meta == "" {
-					meta = owner
+				meta := owner
+				for _, status := range []string{state, availability} {
+					if status != "" {
+						meta += " · " + status
+					}
 				}
 				label := name
 				if !crossOnly && !mergeOnly {
@@ -1574,14 +1600,14 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 			}
 		}
 	}
-	title := "Split pane"
+	title, empty := "Split pane", "No available programs"
 	if crossOnly {
-		title = "Borrow a program"
+		title, empty = "Borrow a program", "No programs available in other worktrees"
 	}
 	if mergeOnly {
-		title = "Merge a tab"
+		title, empty = "Merge a tab", "No programs available in other tabs"
 	}
-	u.menu = &picker{title: title, items: items}
+	u.menu = &picker{title: title, items: items, selected: selected, empty: empty, preview: true}
 }
 func (u *workspaceUI) paneMenu() {
 	items := []menuItem{{label: "Hide focused pane (keeps program running)", action: "pane.hide"}, {label: "Return borrowed / merged pane", action: "pane.return"}, {label: "Merge an existing local tab here", action: "pane.merge"}, {label: "Move pane left", action: "pane.move-left"}, {label: "Move pane right", action: "pane.move-right"}, {label: "Close focused pane and stop program...", action: "pane.stop"}, {label: "Close focused pane and force stop program...", action: "pane.force-stop"}}
@@ -1608,7 +1634,11 @@ func (u *workspaceUI) paneMenu() {
 			}
 			if !placed {
 				tid := t.ID
-				items = append(items, menuItem{label: "Restore hidden | " + tid, mutates: true, run: func() {
+				label := u.programLabel(tid)
+				if label == "" {
+					label = "program"
+				}
+				items = append(items, menuItem{label: "Restore " + label, detail: tid, search: "restore hidden", mutates: true, run: func() {
 					a := u.args()
 					a.Change = u.placementChange()
 					a.Change.Operation = "place"
@@ -1813,13 +1843,24 @@ func (u *workspaceUI) paint() error {
 		footer = "Zoomed"
 	}
 	if u.geometry.Narrow {
-		footer = "Narrow · one pane visible"
+		before, after := "pane.left", "pane.right"
+		tab := u.currentTab()
+		for _, node := range tab.Nodes {
+			if node.ID == tab.Root && node.Axis == "rows" {
+				before, after = "pane.up", "pane.down"
+				break
+			}
+		}
+		footer = "One pane visible · " + u.keyHint(actionID(before)) + " / " + u.keyHint(actionID(after)) + " focus"
 	}
 	if u.sidebarFocused {
 		footer = "↑/↓ select · Enter open · Esc back"
 	}
 	if u.prefixPending {
 		footer = "Prefix active; repeat to pass through; Escape cancels"
+	}
+	if u.placementNotice != "" && footer == "" {
+		footer = u.placementNotice
 	}
 	if u.message != "" {
 		footer = u.message

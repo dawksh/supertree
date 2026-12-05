@@ -119,53 +119,89 @@ func (m paneMotion) untilNextFrame(now time.Time) time.Duration {
 	return max(0, m.started.Add(time.Duration(m.step+1)*paneMotionFrame).Sub(now))
 }
 
-// Sweep a short accent through the destination gutter without moving the
-// heading or painting over any child content.
+// A settled target can acknowledge the gesture even while another pane waits
+// for its first screen. A failed or stopped target has no motion cue.
+func (u *workspaceUI) motionFrameReady() bool {
+	if u.motion.kind == 0 {
+		return false
+	}
+	p := u.panes[u.motion.target.PaneID]
+	if p == nil {
+		return false
+	}
+	frame, geometry, err, ready := p.readFor(u.motion.target)
+	if err != nil || frame != nil && frame.Info.State == "exited" {
+		u.motion = paneMotion{}
+		return false
+	}
+	return ready && frame != nil && frame.Screen.Geometry >= geometry
+}
+
+func (u *workspaceUI) motionSeam(rect buffer.Rect, preferred paneEdge) (paneEdge, bool) {
+	area := u.contentArea()
+	available := [4]bool{rect.X > area.X, rect.X+rect.Width < area.X+area.Width,
+		rect.Y > area.Y, rect.Y+rect.Height < area.Y+area.Height}
+	if available[preferred] {
+		return preferred, true
+	}
+	for edge, exists := range available {
+		if exists {
+			return paneEdge(edge), true
+		}
+	}
+	return preferred, false
+}
+
+// Pulse the actual shared divider in place. A solo return has no divider, so
+// the same short cue lives in the reserved heading row.
 func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) {
 	m := u.motion
 	if m.started.IsZero() || m.target != place {
 		return
 	}
 	r := place.Rect
-	vertical := m.edge == edgeLeft || m.edge == edgeRight
-	span := r.Width
+	edge, shared := u.motionSeam(r, m.edge)
+	vertical := shared && (edge == edgeLeft || edge == edgeRight)
+	span, glyph := r.Width, u.ownedText("─")
 	if vertical {
-		span = r.Height
+		span, glyph = r.Height, u.ownedText("│")
 	}
-	span -= 2 // Leave space at both ends of the gutter.
-	if span <= 0 {
-		return
+	accent := chromeColor(u.theme.Workspace.Focus)
+	if accent == nil {
+		accent = u.style("active").Fg
 	}
-
-	length := max(2, span/4)
-	// Ease out across the destination edge in four bounded updates.
-	progress := [paneMotionFrames]int{0, 5, 8, 9}
-	begin := max(0, span-length) * progress[m.step] / 9
-	accent := u.style("active").Fg
-	canvas := u.style("canvas")
-	glyph := u.ownedText("─")
-	if vertical {
-		glyph = u.ownedText("│")
+	if !shared {
+		span = min(span, 16)
 	}
-	for i := begin; i < min(span, begin+length); i++ {
-		x, y := r.X+i+1, r.Y
+	spread := [paneMotionFrames]int{3, 4, 2, 1}
+	length := min(span, max(2, span*spread[m.step]/5))
+	begin := (span - length) / 2
+	for i := begin; i < begin+length; i++ {
+		x, y := r.X+i, r.Y
 		if vertical {
-			x, y = r.X, r.Y+i+1
+			x, y = r.X-1, r.Y+i
 		}
-		switch m.edge {
-		case edgeRight:
-			x = r.X + r.Width - 1
-		case edgeBottom:
-			y = r.Y + r.Height - 1
+		if shared {
+			switch edge {
+			case edgeRight:
+				x = r.X + r.Width
+			case edgeTop:
+				y = r.Y - 1
+			case edgeBottom:
+				y = r.Y + r.Height
+			}
 		}
 		c := screen.CellAt(x, y)
-		if c == nil || c.Content != " " || c.Style != canvas {
+		if c == nil || shared && c.Content != glyph {
 			continue
 		}
 		stroke := *c
-		stroke.Content = glyph
 		stroke.Style.Fg = accent
+		stroke.Style.Attrs &^= uv.AttrFaint
 		stroke.Style.Attrs |= uv.AttrBold
+		if !shared {
+			stroke.Style.Underline = uv.UnderlineSingle
+		}
 		screen.SetCell(x, y, &stroke)
 	}
 }

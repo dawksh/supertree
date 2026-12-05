@@ -441,13 +441,19 @@ func (u *workspaceUI) createBranch() {
 	p := &picker{title: "Name the branch", step: "2/5", summary: []string{u.create.repoLabel}, query: u.create.branch, back: u.createRoot}
 	p.free = func(text string) {
 		text = strings.TrimSpace(text)
+		u.create.branch = text
 		if text == "" || strings.ContainsAny(text, " \t") || strings.HasPrefix(text, "-") {
-			u.create.branch = text
-			u.createBranch()
-			u.menu.notice = "Enter a branch name without spaces or a leading dash"
+			p.notice = "Enter a branch name without spaces or a leading dash"
+			u.menu = p
 			return
 		}
-		u.create.branch = text
+		for _, w := range u.workspaces {
+			if w.RepositoryPath == u.create.repo && w.Branch == text && w.State == "available" {
+				p.notice = "Branch already has a worktree · choose another name"
+				u.menu = p
+				return
+			}
+		}
 		u.createBase()
 	}
 	u.menu = p
@@ -522,8 +528,8 @@ func (u *workspaceUI) createReview() {
 		tabs = append(tabs, u.configuredProgramLabel(name))
 	}
 	u.menu = &picker{title: "Review new worktree", step: "5/5", back: u.createTabs, choicesOnly: true, summary: []string{
-		"Repository  " + u.create.repo,
 		"Branch      " + u.create.branch,
+		"Repository  " + u.create.repo,
 		"Base        " + base,
 		"Tabs        " + strings.Join(tabs, ", "),
 	}, items: []menuItem{
@@ -560,9 +566,9 @@ func (u *workspaceUI) runCreate() {
 		if err != nil {
 			// The worktree exists; offer to open it again, never to re-create it.
 			u.message = ""
-			u.menu = &picker{title: "Created " + path + " but could not open it: " + err.Error(), items: []menuItem{
-				{label: "Try opening it again", run: func() { u.background("Opening…", open, opened) }},
-				{label: "Leave it closed (run st native there later)", run: func() {}},
+			u.menu = &picker{title: "Could not open worktree", choicesOnly: true, summary: []string{path, err.Error()}, items: []menuItem{
+				{label: "Retry open", run: func() { u.background("Opening…", open, opened) }},
+				{label: "Leave closed", run: func() {}},
 			}}
 			return
 		}
@@ -579,7 +585,7 @@ func (u *workspaceUI) runCreate() {
 	}
 	u.shellTask("Creating "+answers.branch+" and running setup…", func() (core.NativeSession, error) {
 		var err error
-		path, err = CreateWorktree(context.WithoutCancel(ctx), answers.repo, answers.branch, answers.base, answers.repo, log.file)
+		path, err = CreateNewWorktree(context.WithoutCancel(ctx), answers.repo, answers.branch, answers.base, answers.repo, log.file)
 		if err != nil {
 			return core.NativeSession{}, err
 		}
