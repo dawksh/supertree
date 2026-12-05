@@ -50,9 +50,11 @@ If a setup step fails, the worktree is kept and its path is reported; run
 
 Inside the workspace, Option-r (or `+` in the sidebar, or "New worktree..." in
 the buffer picker) walks through repository → branch name → base → starting
-tabs → review. Arrows, typing and Enter work at every step; Escape goes back
-with earlier answers kept; Ctrl-G cancels. At the base step, Enter uses what
-you typed unless you arrow to a listed branch. Nothing touches Git until
+tabs → review. Use the arrows and Enter to choose, and type to filter or enter
+a branch. Escape goes back. Ctrl-G closes the wizard and keeps the draft.
+Choose Cancel at review to discard it. At the base step, Enter uses what you
+typed unless you arrow to a listed branch.
+Choose an unused branch name for a new worktree. Nothing touches Git until
 Create, which runs the same `_create` as `st native new` and opens the new
 buffer. If setup fails, choose to open the kept worktree anyway or leave it
 closed; if opening fails after creation, you can retry opening without
@@ -252,8 +254,8 @@ buffers works while the control daemon is offline and remembers tab and pane
 focus for this client.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation switches
-immediately. Optional pane motion briefly highlights a committed pane edge
-after its screen is ready. Typing, another action or resizing clears the cue.
+immediately. Optional pane motion briefly highlights the shared divider or pane
+heading after its screen is ready. Typing, another action or resizing clears the cue.
 Plain and `NO_COLOR` modes use immediate feedback. By default the host retains at most
 24 terminal IDs, including stopped programs, and 4,096 historical launch receipts.
 A stopped host can be configured for up to 128 retained terminals; admission also
@@ -269,16 +271,19 @@ background jobs. The durable retired identity and launch replay guards remain.
 Interrupted retirement metadata cleanup reconciles on the next native session;
 it never stops a program implicitly.
 
-The workbench puts the worktree breadcrumb and tabs on one row when space
-permits. The first nine tabs show their shortcut slots. The footer shows the
-effective picker and help shortcuts when idle.
+Roomy workspaces put the worktree breadcrumb above the tabs. Compact
+workspaces share one row when the labels fit. The first nine tabs show their
+shortcut slots. A tab with a program open elsewhere shows an arrow. The footer
+shows the effective picker and help shortcuts when idle.
 Terminal counts, branding, decorative text and repeated shortcut lists stay out
 of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
 sidebar lists each worktree on one row. A divider separates split panes, and a
-highlighted heading marks the focused program. Split panes also show
-cross-worktree loan origins. Process state appears when it needs attention.
-Compact panes use their full width for terminal content.
+highlighted heading marks the focused program. Borrowed and merged panes show
+their source beside the configured return key when focused. Process state
+appears when it needs attention. Compact panes use their full width for
+terminal content. When only one pane fits, the footer shows how to focus its
+neighbor in the saved split.
 Programs that exit on their own keep their final output. Option-x confirms a
 stop and removes the pane after its jobs exit; if graceful stop fails, the pane
 stays and force close is a separate confirmation in Option-o. A merged or
@@ -290,7 +295,8 @@ On short terminals the header collapses; below 72 columns the sidebar stays
 out of the content until you focus it with Option-s. Empty tabs offer the keys
 to start or restore a program.
 
-Pickers share a compact framed layout with the query, choices and one hint line.
+Pickers share a compact framed layout with a fixed query position. Split,
+merge and borrow pickers show the selected program’s source when space permits.
 Routine availability labels and choice counts are omitted; multiple repositories
 remain distinguishable and unavailable choices keep their reason. Tab opens the
 complete selected label/path/action details;
