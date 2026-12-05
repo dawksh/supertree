@@ -24,6 +24,11 @@ import (
 
 func visualFixture(t testing.TB, width, height int, name string) (*workspaceUI, *uv.TerminalScreen) {
 	t.Helper()
+	return visualFixtureLayout(t, width, height, name, false)
+}
+
+func visualFixtureLayout(t testing.TB, width, height int, name string, solo bool) (*workspaceUI, *uv.TerminalScreen) {
+	t.Helper()
 	u := navigationFixture()
 	u.width, u.height = width, height
 	u.sidebarVisible = true
@@ -43,26 +48,29 @@ func visualFixture(t testing.TB, width, height int, name string) (*workspaceUI, 
 	for i := range u.data.Buffers.Buffers {
 		doc := &u.data.Buffers.Buffers[i].Buffer
 		doc.Tabs = append(doc.Tabs[:1], buffer.Tab{ID: "editor", Name: "Nvim"}, doc.Tabs[1])
-		for _, suffix := range []string{"agent", "editor", "shell"} {
-			id := doc.WorkspaceID + suffix
+		for _, recipe := range []struct{ name, program string }{{"agent", "codex"}, {"editor", "nvim"}, {"shell", "zsh"}} {
+			id := doc.WorkspaceID + recipe.name
 			doc.Terminals = append(doc.Terminals, buffer.Terminal{ID: id})
 			u.data.Host.Terminals = append(u.data.Host.Terminals, terminal.Info{TerminalID: id, WorkspaceID: doc.WorkspaceID, State: "running", Generation: 1})
+			u.data.Programs = append(u.data.Programs, core.NativeProgram{TerminalID: id, Label: recipe.program})
 		}
 	}
+	if solo {
+		u.focus, u.zoom = "left", true
+	}
 	u.reconcile()
+	u.zoom = false
 	text := []string{"", "  You: Make switching feel instant.", "", "  Codex · terminal fixture", "", "  The programs stay put.", "  Switching trees changes your view.", "", "  + func (b *Buffer) Hide(id ID) {", "  +     b.Layout.Remove(id)", "  +     // The terminal keeps running.", "  + }", "", "  Ready for the next thought."}
 	code := []string{"", "    1  // An unsaved thought", "    2  package workspace", "    3", "    4  type Buffer struct {", "    5      ID        BufferID", "    6      Worktree  WorktreeID", "    7      Tabs      []Tab", "    8      Terminals []Terminal", "    9  }", "   10", "   11  func (b *Buffer) Hide(id ID) {", "   12      b.Layout.Remove(id)", "   13  }", "", "  NORMAL   layout.go   [+]"}
-	for i, place := range u.geometry.Panes {
+	for _, place := range u.geometry.Panes {
 		r := paneContentRect(place.Rect)
 		frame := terminal.Screen{TerminalID: place.TerminalID, Columns: r.Width, Height: r.Height, Geometry: 1, Cells: make([]terminal.Cell, r.Width*r.Height)}
 		for n := range frame.Cells {
 			frame.Cells[n] = terminal.Cell{Text: " ", Width: 1}
 		}
 		lines := text
-		label := "codex"
-		if i > 0 {
+		if place.PaneID == "right" {
 			lines = code
-			label = "nvim"
 		}
 		for y, line := range lines {
 			if y >= r.Height {
@@ -87,7 +95,6 @@ func visualFixture(t testing.TB, width, height int, name string) (*workspaceUI, 
 				x++
 			}
 		}
-		u.data.Programs = append(u.data.Programs, core.NativeProgram{TerminalID: place.TerminalID, Label: label})
 		u.panes[place.PaneID] = &livePane{placement: place, snapshot: &terminal.Snapshot{Screen: frame, Info: u.terminalInfo(place.TerminalID)}}
 	}
 	var output bytes.Buffer
@@ -163,6 +170,28 @@ func TestWorkspaceBarMeasuresRenderedLabelsBeforeSharingARow(t *testing.T) {
 	}
 }
 
+func TestWorkspaceKeepsThreePanesAtFullWidthAndCollapsesTwoAtNarrowWidth(t *testing.T) {
+	u := navigationFixture()
+	u.width, u.height, u.sidebarVisible = 120, 36, true
+	tab := u.currentTab()
+	three := tab
+	three.Root = "wide"
+	three.Nodes = append(slices.Clone(tab.Nodes),
+		buffer.Node{ID: "shell-pane", Kind: "pane", TerminalID: "ashell"},
+		buffer.Node{ID: "wide", Kind: "split", Axis: "columns", Ratio: 66, Children: []string{tab.Root, "shell-pane"}},
+	)
+	u.draft = &three
+	u.reconcile()
+	if u.geometry.Narrow || len(u.geometry.Panes) != 3 {
+		t.Fatalf("120 columns with a sidebar should show all three panes: %+v", u.geometry)
+	}
+	u.width, u.draft = 60, &tab
+	u.reconcile()
+	if !u.geometry.Narrow || len(u.geometry.Panes) != 1 || u.geometry.Panes[0].PaneID != u.focus {
+		t.Fatalf("60 columns should keep the focused pane visible: %+v", u.geometry)
+	}
+}
+
 func TestCollapsedSplitShowsTheActualProgram(t *testing.T) {
 	for _, zoom := range []bool{false, true} {
 		u, screen := visualFixture(t, 120, 32, "dark")
@@ -173,6 +202,55 @@ func TestCollapsedSplitShowsTheActualProgram(t *testing.T) {
 		if !strings.Contains(screenLine(screen, place.Rect.Y), "Nvim") {
 			t.Fatalf("zoom=%t: collapsed split lost its Nvim title", zoom)
 		}
+	}
+}
+
+func TestRoomyHeaderAndBorrowedPaneExposeDistinctContext(t *testing.T) {
+	u, screen := visualFixture(t, 140, 40, "dark")
+	place := placementByID(u.geometry, u.focus)
+	for i := range u.data.Buffers.Buffers {
+		if u.data.Buffers.Buffers[i].Buffer.WorkspaceID == "b" {
+			u.data.Buffers.Buffers[i].Buffer.Loans = []buffer.Loan{{TerminalID: place.TerminalID, Source: buffer.Location{WorkspaceID: "b"}}}
+		}
+	}
+	u.paintChrome(screen)
+	u.paintPaneHeading(screen, place)
+	if u.headerRows() != 2 || !strings.Contains(screenLine(screen, 0), "feat/native-mux") || strings.Contains(screenLine(screen, 0), "1 Codex") || !strings.Contains(screenLine(screen, 1), "1 Codex") {
+		t.Fatal("roomy workspace did not give worktree and tabs distinct rows")
+	}
+	if row := screenLine(screen, place.Rect.Y); !strings.Contains(row, "supertree/fix/keyboard") || !strings.Contains(row, "M-u return") {
+		t.Fatal("focused loan lost its provenance or return action", row)
+	}
+	tab := u.currentTab()
+	tab.Nodes[0].Kind = "placeholder"
+	if got := u.tabCell(tab, 0); got.suffix != " ↗" {
+		t.Fatal("source tab did not show that a program is away")
+	}
+}
+
+func TestPickerKeepsQueryPositionWhenResultsChange(t *testing.T) {
+	u, screen := visualFixture(t, 120, 30, "dark")
+	u.menu = &picker{title: "Actions", items: []menuItem{{label: "alpha"}, {label: "beta"}, {label: "gamma"}, {label: "delta"}}}
+	u.paintPicker(screen)
+	_, initialY := screen.CursorPosition()
+	u.pickerQuery("gamma")
+	u.paintPicker(screen)
+	_, filteredY := screen.CursorPosition()
+	u.pickerQuery("xx")
+	u.paintPicker(screen)
+	_, noResultsY := screen.CursorPosition()
+	if initialY != filteredY || initialY != noResultsY {
+		t.Fatalf("query moved while filtering: %d, %d, %d", initialY, filteredY, noResultsY)
+	}
+}
+
+func TestCompactReviewKeepsBranchBeforeCreate(t *testing.T) {
+	u, screen := visualFixture(t, 44, 5, "dark")
+	u.create = &createAnswers{repo: "/projects/supertree", branch: "feat/keyboard"}
+	u.createReview()
+	u.paintPicker(screen)
+	if !strings.Contains(screenLine(screen, 1), "feat/keyboard") || !strings.Contains(screenLine(screen, 2), "Create and open") {
+		t.Fatal("compact review hid the branch or create action")
 	}
 }
 
@@ -281,7 +359,7 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 		u := navigationFixture()
 		theme := uitheme.Named(name)
 		u.theme = &theme
-		for _, kind := range []string{"text", "surface", "rail", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected"} {
+		for _, kind := range []string{"text", "surface", "rail", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected", "pane-heading", "pane-heading-active", "worktree-current", "picker-header", "picker-placeholder"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 4.5 {
 				t.Errorf("%s %s: contrast %.2f < 4.5", name, kind, ratio)
@@ -305,7 +383,7 @@ func TestWorkspaceKeepsRepositoryNeutralAndFocusDistinct(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := u.theme.Workspace
-		if !sameColor(screen.CellAt(1, 1).Style.Fg, chromeColor(p.Muted)) {
+		if !strings.Contains(screenLine(screen, 2), "supertree") || !sameColor(screen.CellAt(1, 2).Style.Fg, chromeColor(p.Muted)) {
 			t.Errorf("%s: repository heading used a competing accent", name)
 		}
 		bar := screenLine(screen, u.tabRow())
@@ -597,7 +675,7 @@ func TestNativeVisualStates(t *testing.T) {
 			if tc.name == "ascii" {
 				t.Setenv("ST_ASCII", "1")
 			}
-			u, s := visualFixture(t, tc.width, tc.height, tc.theme)
+			u, s := visualFixtureLayout(t, tc.width, tc.height, tc.theme, tc.name == "solo")
 			u.sidebarFocused = tc.sidebar
 			if tc.menu {
 				u.bufferPicker()
@@ -606,10 +684,6 @@ func TestNativeVisualStates(t *testing.T) {
 			case "empty":
 				u.panes = map[string]*livePane{}
 				u.geometry.Panes = nil
-			case "solo":
-				u.geometry.Panes = u.geometry.Panes[:1]
-				u.geometry.Panes[0].Rect = u.contentArea()
-				u.focus = u.geometry.Panes[0].PaneID
 			case "read-only":
 				u.readOnly = true
 			case "error":

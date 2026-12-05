@@ -39,9 +39,10 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	rect := final.Rect
-	startCell := screen.CellAt(rect.X, rect.Y+1)
-	if startCell.Style.Attrs&uv.AttrBold == 0 {
-		t.Fatal("first frame did not emphasize the start of the destination edge")
+	seamX, centerY := rect.X-1, rect.Y+rect.Height/2
+	startCell := screen.CellAt(seamX, centerY)
+	if startCell.Content != "│" || startCell.Style.Attrs&uv.AttrBold == 0 || screen.CellAt(rect.X, centerY).Content == "│" {
+		t.Fatal("motion must highlight the shared divider without drawing another line")
 	}
 	child := paneContentRect(rect)
 	text, style := screen.CellAt(child.X, child.Y+1).Content, screen.CellAt(child.X, child.Y+1).Style
@@ -50,9 +51,9 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 	if err := u.paint(); err != nil {
 		t.Fatal(err)
 	}
-	if screen.CellAt(rect.X, rect.Y+1).Style.Attrs&uv.AttrBold != 0 ||
-		screen.CellAt(rect.X, rect.Y+rect.Height-2).Style.Attrs&uv.AttrBold == 0 {
-		t.Fatal("edge cue did not travel")
+	if screen.CellAt(seamX, centerY).Style.Attrs&uv.AttrBold == 0 ||
+		screen.CellAt(seamX, rect.Y+rect.Height/4).Style.Attrs&uv.AttrBold != 0 {
+		t.Fatal("divider accent did not settle toward the same center")
 	}
 	cell := screen.CellAt(child.X, child.Y+1)
 	if cell.Content != text || cell.Style != style {
@@ -61,6 +62,35 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 	u.motion.advance(start.Add(paneMotionFrames*paneMotionFrame), true)
 	if u.motion != (paneMotion{}) {
 		t.Fatal("motion did not become idle after four updates")
+	}
+}
+
+func TestMotionWaitsForItsTargetAndKeepsSoloCueInsideHeading(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	u, screen := visualFixture(t, 120, 32, "dark")
+	place := placementByID(u.geometry, u.focus)
+	p := u.panes[place.PaneID]
+	before := u.geometry
+	place.Rect = u.contentArea()
+	u.geometry.Panes = []buffer.Placement{place}
+	u.config.Theme.Motion = "subtle"
+	u.beginPaneMotion(paneMotionReturn, before, u.focus)
+	if u.motionFrameReady() {
+		t.Fatal("motion accepted an old pane rectangle")
+	}
+	p.placement = place
+	if !u.motionFrameReady() {
+		t.Fatal("ready target should be sufficient for motion")
+	}
+	u.motion.advance(time.Now(), true)
+	u.paintPaneMotion(screen, place)
+	if screen.CellAt(place.Rect.X+8, place.Rect.Y).Style.Underline == 0 ||
+		screen.CellAt(place.Rect.X+place.Rect.Width-1, place.Rect.Y+2).Content == "│" {
+		t.Fatal("solo return must use the heading and leave outer edges clear")
+	}
+	p.snapshot.Info.State = "exited"
+	if u.motionFrameReady() || u.motion.kind != 0 {
+		t.Fatal("stopped target should cancel its cue")
 	}
 }
 

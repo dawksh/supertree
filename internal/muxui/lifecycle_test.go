@@ -313,8 +313,28 @@ func TestFailureAfterCreationOffersOpeningNotRecreating(t *testing.T) {
 		t.Fatal("answers kept after the worktree was created; a retry would create again")
 	}
 	runQueued(t, u) // opening fails
-	if u.menu == nil || !strings.Contains(u.menu.title, "Created "+filepath.Join(base, "tree")+" but could not open it") || !strings.Contains(u.menu.items[0].label, "opening it again") {
+	if u.menu == nil || u.menu.title != "Could not open worktree" || !u.menu.choicesOnly || u.menu.summary[0] != filepath.Join(base, "tree") || u.menu.items[0].label != "Retry open" {
 		t.Fatalf("after-create failure: %+v %q", u.menu, u.message)
+	}
+}
+
+func TestWorktreePickerShortcutAndDuplicateWizardBranch(t *testing.T) {
+	u := lifecycleFixture(t)
+	keys, err := buildKeymap(nativeconfig.Config{Bindings: map[string]string{"buffer.new": "alt+y"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.keys = keys
+	u.bufferPicker()
+	press(u, 'y', uv.ModAlt)
+	if u.menu == nil || u.menu.step != "1/5" {
+		t.Fatal("configured new-worktree shortcut did not open the wizard from the picker")
+	}
+	press(u, uv.KeyEnter, 0)
+	u.pickerQuery("main")
+	press(u, uv.KeyEnter, 0)
+	if u.menu.step != "2/5" || u.menu.query != "main" || !strings.Contains(u.menu.notice, "already has a worktree") {
+		t.Fatal("duplicate branch passed the name prompt or lost the user's input")
 	}
 }
 

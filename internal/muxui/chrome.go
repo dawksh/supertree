@@ -34,7 +34,7 @@ func (u *workspaceUI) style(kind string) uv.Style {
 	p := t.Workspace
 	fg, bg := p.Text, p.Canvas
 	switch kind {
-	case "brand":
+	case "brand", "location", "picker-header":
 		bg = p.Surface
 	case "surface", "tab":
 		fg, bg = p.Muted, p.Surface
@@ -44,13 +44,15 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		fg, bg = p.Muted, p.Raised
 	case "overlay", "overlay-title":
 		bg = p.Raised
-	case "active", "tab-active":
+	case "active", "tab-active", "pane-heading-active", "worktree-current":
 		fg, bg = p.Accent, p.Selection
 		if p.TerminalDefaults {
 			fg = fmt.Sprint(t.Accent.GetForeground())
 		}
 	case "selection":
 		bg = p.Selection
+	case "pane-heading":
+		fg, bg = p.Muted, p.Raised
 	case "repo":
 		fg, bg = p.Muted, p.Rail
 	case "divider":
@@ -67,7 +69,7 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		fg, bg = fmt.Sprint(t.Warning.GetForeground()), p.Surface
 	case "success":
 		fg, bg = fmt.Sprint(t.Success.GetForeground()), p.Surface
-	case "muted":
+	case "muted", "picker-placeholder":
 		fg = p.Muted
 	}
 	s := uv.Style{}
@@ -75,7 +77,7 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		s.Fg, s.Bg = chromeColor(fg), chromeColor(bg)
 	}
 	switch kind {
-	case "brand", "overlay-title":
+	case "brand", "overlay-title", "picker-header", "pane-heading-active", "worktree-current":
 		s.Attrs = uv.AttrBold
 	case "active", "tab-active", "selection", "danger-selected":
 		s.Attrs = uv.AttrBold
@@ -85,6 +87,9 @@ func (u *workspaceUI) style(kind string) uv.Style {
 	}
 	if kind == "tab-active" {
 		s.Underline = uv.UnderlineSingle
+	}
+	if kind == "divider" && p.TerminalDefaults && !t.Plain {
+		s.Attrs = uv.AttrFaint
 	}
 	return s
 }
@@ -204,6 +209,9 @@ func (u *workspaceUI) headerRows() int {
 	if u.height < 6 {
 		return min(1, u.height)
 	}
+	if u.height >= 28 && u.width-u.workspaceLeft() >= 96 {
+		return 2
+	}
 	if u.compactBar() {
 		return 1
 	}
@@ -278,7 +286,7 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 		u.paintTabs(screen, buffer.Rect{X: x + start, Width: width - start}, 0)
 	} else {
 		if rows > 1 {
-			u.chrome(screen, x, 0, width, u.breadcrumb(), "surface")
+			u.chromeRow(screen, buffer.Rect{X: x, Width: width}, u.breadcrumb(), "", "location")
 		}
 		u.paintTabs(screen, buffer.Rect{X: x, Width: width}, max(0, rows-1))
 	}
@@ -286,8 +294,8 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 }
 
 type tabCell struct {
-	label, slot string
-	width       int
+	label, slot, suffix string
+	width               int
 }
 
 func (u *workspaceUI) tabCell(tab buffer.Tab, index int) tabCell {
@@ -295,7 +303,11 @@ func (u *workspaceUI) tabCell(tab buffer.Tab, index int) tabCell {
 	if index < 9 {
 		slot = strconv.Itoa(index+1) + " "
 	}
-	return tabCell{label, slot, min(22, 2+len(slot)+ansi.StringWidth(label))}
+	suffix := ""
+	if slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.Kind == "placeholder" }) {
+		suffix = u.ownedText(" ↗")
+	}
+	return tabCell{label, slot, suffix, min(22, 2+len(slot)+ansi.StringWidth(label+suffix))}
 }
 
 func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
@@ -343,7 +355,11 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		if width >= len(label.slot)+4 {
 			prefix += label.slot
 		}
-		text := prefix + ansi.Truncate(label.label, max(0, width-len(prefix)-1), u.ellipsis())
+		suffix := label.suffix
+		if width-len(prefix) < 6 {
+			suffix = ""
+		}
+		text := prefix + ansi.Truncate(label.label, max(0, width-len(prefix)-1-ansi.StringWidth(suffix)), u.ellipsis()) + suffix
 		u.chrome(screen, x, y, width, text, kind)
 		x += width
 		if x >= end && i+1 < len(labels) && i != active {
@@ -371,7 +387,7 @@ func (u *workspaceUI) sidebarRows() []sidebarRow {
 		}
 		prefix, kind := "    ", "rail"
 		if e.ID == u.workspace {
-			prefix, kind = "  ● ", "active"
+			prefix, kind = "  ● ", "worktree-current"
 		}
 		if u.sidebarFocused && e.ID == u.sidebarSelection {
 			prefix, kind = "  ▸ ", "selection"
@@ -401,6 +417,9 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	}
 	u.chrome(screen, 0, 0, width, " "+title, "rail")
 	startY := 1
+	if u.height >= 28 {
+		startY++
+	}
 	rows := u.sidebarRows()
 	room := max(0, u.height-1-startY)
 	selected := u.workspace
@@ -489,8 +508,22 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (label, state, origin 
 	}
 	for _, b := range u.data.Buffers.Buffers {
 		for _, loan := range b.Buffer.Loans {
-			if loan.TerminalID == place.TerminalID && !place.Placeholder && loan.Source.WorkspaceID != u.workspace {
-				origin = u.workspaceLabel(loan.Source.WorkspaceID)
+			if loan.TerminalID == place.TerminalID && !place.Placeholder {
+				if loan.Source.WorkspaceID == u.workspace {
+					if saved := u.saved(); saved != nil {
+						for i, tab := range saved.Buffer.Tabs {
+							if tab.ID == loan.Source.TabID {
+								origin = fmt.Sprintf("tab %d", i+1)
+								break
+							}
+						}
+					}
+					if origin == "" {
+						origin = "same worktree"
+					}
+				} else {
+					origin = u.workspaceLabel(loan.Source.WorkspaceID)
+				}
 			}
 		}
 	}
@@ -520,24 +553,32 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (label, state, origin 
 	return marker + name, state, origin
 }
 
-func (u *workspaceUI) paneDetail(width int, label, state, origin string) string {
-	if state == "" && origin == "" {
+func (u *workspaceUI) paneDetail(width int, label, state, origin, action string) string {
+	if state == "" && origin == "" && action == "" {
 		return ""
 	}
 	room := max(0, width-min(16, ansi.StringWidth(u.ownedText(label)))-3)
 	state = u.ownedText(state)
-	if origin == "" || ansi.StringWidth(state) >= room {
-		return ansi.Truncate(state, room, u.ellipsis())
-	}
-	if state == "" {
-		return ansi.Truncate(u.ownedText(origin), room, u.ellipsis())
-	}
 	separator := u.ownedText(" · ")
-	remaining := room - ansi.StringWidth(state) - ansi.StringWidth(separator)
-	if remaining < 2 {
-		return state
+	sepWidth := ansi.StringWidth(separator)
+	stateWidth, actionWidth := ansi.StringWidth(state), ansi.StringWidth(action)
+	if actionWidth > 0 && actionWidth+stateWidth+sepWidth <= room {
+		room -= actionWidth + sepWidth
+	} else {
+		action = ""
 	}
-	return state + separator + ansi.Truncate(u.ownedText(origin), remaining, u.ellipsis())
+	parts := make([]string, 0, 3)
+	if state != "" {
+		parts = append(parts, ansi.Truncate(state, room, u.ellipsis()))
+		room -= stateWidth + sepWidth
+	}
+	if origin != "" && room >= 5 {
+		parts = append(parts, ansi.Truncate(u.ownedText("↳ "+origin), room, u.ellipsis()))
+	}
+	if action != "" {
+		parts = append(parts, action)
+	}
+	return strings.Join(parts, separator)
 }
 
 // Arrange leaves one cell between adjacent panes. Draw only that shared seam,
@@ -569,23 +610,21 @@ func (u *workspaceUI) paintPaneHeading(screen uv.Screen, place buffer.Placement)
 	if len(u.geometry.Panes) == 1 && state == "" && origin == "" && !u.zoom && !u.geometry.Narrow {
 		return
 	}
-	kind := "muted"
+	kind, action := "pane-heading", ""
 	if place.PaneID == u.focus && !u.sidebarFocused {
-		kind = "active"
+		kind = "pane-heading-active"
+		if origin != "" && !u.readOnly {
+			if key := u.keyHint("pane.return"); key != "palette" {
+				action = key + " return"
+			}
+		}
 	}
 	pad := 0
 	if insetPane(r) {
 		pad = 1
 	}
-	width := r.Width - 2*pad
-	right := u.paneDetail(width, left, state, origin)
-	rightWidth := ansi.StringWidth(right)
-	if rightWidth > 0 {
-		u.chrome(screen, r.X+r.Width-pad-rightWidth, r.Y, rightWidth, right, "muted")
-		width -= rightWidth + 1
-	}
-	left = ansi.Truncate(u.ownedText(left), max(0, width-2), u.ellipsis())
-	u.chrome(screen, r.X+pad, r.Y, min(width, ansi.StringWidth(left)+2), " "+left+" ", kind)
+	u.chromeRow(screen, buffer.Rect{X: r.X, Y: r.Y, Width: r.Width}, strings.Repeat(" ", pad+1)+left,
+		u.paneDetail(r.Width-pad-1, left, state, origin, action), kind)
 }
 func (u *workspaceUI) paintEmptyPane(screen uv.Screen, rect buffer.Rect, title, detail string) {
 	u.paintPaneNotice(screen, rect, title, detail, "muted")
@@ -637,7 +676,7 @@ func (u *workspaceUI) ownedText(text string) string {
 	}
 	text = strings.NewReplacer("\n", " ", "\t", " ").Replace(uitheme.Clean(text))
 	if u.theme.ASCII {
-		return strings.NewReplacer("·", "|", "↑", "^", "↓", "v", "…", "~", "–", "-", "›", ">", "‹", "<", "▸", ">", "✳", "*", "│", "|", "─", "-", "╭", "+", "╮", "+", "╰", "+", "╯", "+", "┬", "+", "┼", "+", "×", "x", "←", "<", "⑂", "-", "▱", "+", "○", "o", "●", "*").Replace(text)
+		return strings.NewReplacer("·", "|", "↑", "^", "↓", "v", "…", "~", "–", "-", "›", ">", "‹", "<", "▸", ">", "✳", "*", "│", "|", "─", "-", "╭", "+", "╮", "+", "╰", "+", "╯", "+", "┬", "+", "┼", "+", "×", "x", "←", "<", "↗", ">", "↳", ">", "⑂", "-", "▱", "+", "○", "o", "●", "*").Replace(text)
 	}
 	return text
 }

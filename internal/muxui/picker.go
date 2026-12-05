@@ -31,26 +31,39 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	}
 	width := min(68, u.width-4)
 	notice := p.notice
-	if notice == "" && p.selected < len(visible) {
-		notice = p.items[visible[p.selected]].disabled
+	if p.selected < len(visible) {
+		item := p.items[visible[p.selected]]
+		if notice == "" {
+			notice = item.disabled
+		}
+		if notice == "" && p.preview && item.meta != "" && u.height >= 12 {
+			notice = item.detail
+		}
 	}
 	// Reserve the row for the selected action before adding context. Tab
 	// exposes every line in the inspection view at any terminal size.
-	summary := p.summary[:min(len(p.summary), max(0, u.height-10))]
-	rows := max(1, len(visible)) + 4 + len(summary)
+	summaryRows := u.height - 7
+	baseRows := 4
 	if !p.choicesOnly {
-		rows++
+		baseRows++
+		summaryRows--
 	}
+	summary := p.summary[:min(len(p.summary), max(0, summaryRows))]
+	baseRows += len(summary)
+	// Anchor the prompt to the unfiltered list. Typing changes result rows
+	// without shifting the input or forcing extra blank rows into the dialog.
+	x := (u.width - width) / 2
+	y := (u.height - min(baseRows+max(1, len(p.items)), u.height-2)) / 2
+	rows := baseRows + max(1, len(visible))
 	if notice != "" {
 		rows++
 	}
-	height := min(rows, u.height-2)
-	x, y := (u.width-width)/2, (u.height-height)/2
+	height := min(rows, u.height-y-1)
 	r := buffer.Rect{X: x, Y: y, Width: width, Height: height}
 	fillChrome(screen, r, u.style("overlay"))
 	u.paintBox(screen, r)
 	inner := buffer.Rect{X: x + 2, Y: y + 1, Width: width - 4}
-	u.chromeRow(screen, inner, p.title, p.step, "overlay-title")
+	u.chromeRow(screen, inner, p.title, p.step, "picker-header")
 	row := inner.Y + 1
 	for _, line := range summary {
 		u.chrome(screen, inner.X, row, inner.Width, line, "raised")
@@ -73,7 +86,7 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 		u.chromeRow(screen, buffer.Rect{X: inner.X, Y: row + i - start, Width: inner.Width}, prefix+item.label, item.meta, kind)
 	}
 	if len(visible) == 0 && p.free == nil && !p.choicesOnly {
-		u.chrome(screen, inner.X, row, inner.Width, "No matches", "raised")
+		u.chrome(screen, inner.X, row, inner.Width, pickerEmptyText(p), "raised")
 	}
 	if start > 0 {
 		u.chrome(screen, x+width-2, row, 1, "↑", "overlay")
@@ -88,6 +101,13 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 		hint = notice
 	}
 	u.chrome(screen, inner.X, footer, inner.Width, hint, "raised")
+}
+
+func pickerEmptyText(p *picker) string {
+	if p.query == "" && p.empty != "" {
+		return p.empty
+	}
+	return "No matches"
 }
 
 func pickerHint(p *picker, width int) string {
@@ -120,7 +140,11 @@ func (u *workspaceUI) paintCompactPicker(screen *uv.TerminalScreen, visible []in
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, u.style("overlay"))
 	y := 0
 	if u.height >= 3 {
-		u.chromeRow(screen, buffer.Rect{Width: u.width}, p.title, p.step, "overlay-title")
+		u.chromeRow(screen, buffer.Rect{Width: u.width}, p.title, p.step, "picker-header")
+		y++
+	}
+	if p.choicesOnly && len(p.summary) > 0 && u.height-y >= 2 {
+		u.chromeRow(screen, buffer.Rect{Y: y, Width: u.width}, p.summary[0], "", "raised")
 		y++
 	}
 	if !p.choicesOnly {
@@ -143,7 +167,7 @@ func (u *workspaceUI) paintCompactPicker(screen *uv.TerminalScreen, visible []in
 	} else if y < u.height {
 		text := p.notice
 		if text == "" && p.free == nil && !p.choicesOnly {
-			text = "No matches"
+			text = pickerEmptyText(p)
 		}
 		if text != "" {
 			u.chrome(screen, 0, y, u.width, text, "raised")
@@ -290,9 +314,9 @@ func (u *workspaceUI) paintPickerQuery(screen *uv.TerminalScreen, x, y, width in
 		if u.menu.free != nil {
 			placeholder = "type an answer…"
 		}
-		u.chrome(screen, x, y, width, prompt+placeholder, "raised")
+		u.chrome(screen, x, y, width, prompt+placeholder, "picker-placeholder")
 	} else {
-		u.chrome(screen, x, y, width, prompt+query, "overlay")
+		u.chrome(screen, x, y, width, prompt+query, "text")
 	}
 	showCursor(screen, x+max(0, min(width-1, 2+ansi.StringWidth(query))), y, uv.CursorBar, false)
 }
