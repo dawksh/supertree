@@ -17,11 +17,12 @@ import (
 )
 
 const (
-	agentGrantKind    = "native-agent-grant-v1"
-	agentTreeKind     = "native-agent-tree-v1"
-	agentLaunchKind   = "native-agent-launch-v1"
-	agentHandoffKind  = "native-agent-handoff-v1"
-	agentJournalLimit = 1024
+	agentGrantKind      = "native-agent-grant-v1"
+	agentTreeKind       = "native-agent-tree-v1"
+	agentLaunchKind     = "native-agent-launch-v1"
+	agentHandoffKind    = "native-agent-handoff-v1"
+	agentJournalLimit   = 1024
+	agentScratchpadRead = "scratchpad-read"
 )
 
 // Grants are capabilities for tool clients on the owner-only control socket.
@@ -64,6 +65,8 @@ var agentCapabilities = map[string]string{
 	"agent.output":          "output",
 	"agent.handoff.submit":  "handoff",
 	"agent.handoff.inspect": "inspect",
+	"agent.scratchpad.list": agentScratchpadRead,
+	"agent.scratchpad.read": agentScratchpadRead,
 }
 
 func agentError(code, message string) error {
@@ -119,7 +122,10 @@ func (c *Core) registerNativeAgents(r *command.Registry) error {
 	}); err != nil {
 		return err
 	}
-	return c.registerAgentWorkflows(r)
+	if err := c.registerAgentWorkflows(r); err != nil {
+		return err
+	}
+	return c.registerAgentScratchpads(r)
 }
 
 // AuthorizeNativeAgent derives scope and attribution from the grant, never
@@ -153,11 +159,12 @@ func (c *Core) createAgentGrant(ctx context.Context, args AgentGrantArgs) (Agent
 	if w.State != "available" || w.IdentityKey == "" || w.Kind == "bare" {
 		return AgentGrant{}, agentError("workspace_unavailable", "grant requires an available checkout")
 	}
-	if len(args.Capabilities) == 0 || len(args.Capabilities) > 6 || len(args.Recipes) > 16 {
+	allowed := []string{"inspect", "create", "launch", "cancel", "output", "handoff", agentScratchpadRead}
+	if len(args.Capabilities) == 0 || len(args.Capabilities) > len(allowed) || len(args.Recipes) > 16 {
 		return AgentGrant{}, agentError("invalid_arguments", "select one or more capabilities and at most 16 recipes")
 	}
 	for i, capability := range args.Capabilities {
-		if !slices.Contains([]string{"inspect", "create", "launch", "cancel", "output", "handoff"}, capability) || slices.Contains(args.Capabilities[:i], capability) {
+		if !slices.Contains(allowed, capability) || slices.Contains(args.Capabilities[:i], capability) {
 			return AgentGrant{}, agentError("invalid_arguments", "unknown or duplicate native agent capability")
 		}
 	}

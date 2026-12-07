@@ -42,6 +42,20 @@ Run `st native agent revoke --id <id>` to revoke the grant and dismiss the
 credential file when finished. Running programs and saved handoffs remain
 available to the human. Ordinary workspace launches leave the tools disabled.
 
+## Share scratchpad context
+
+Include `scratchpad-read` in `--allow` to give the harness read-only access to
+saved notes in the initiating checkout and the worktrees created by that grant.
+The default grant keeps notes private. The harness can use
+`agent_scratchpad_list` to get IDs, titles and revisions, and
+`agent_scratchpad_read` to fetch a saved revision by ID. Unsaved drafts stay in
+the human's Scratchpads picker.
+
+Ask the harness to read a note by title in the relevant worktree. To give it an
+exact reference, select the note in the [Scratchpads picker](native.md#scratchpads)
+and press Tab to see its ID. Revoke the grant when you want the harness to stop
+reading notes.
+
 ## Install the skill
 
 To make the workflow discoverable in Codex, save the shipped skill explicitly.
