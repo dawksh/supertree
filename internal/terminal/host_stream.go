@@ -16,7 +16,8 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		return
 	}
 	r, p, err := h.target(req.Target)
-	if err == nil && req.InitialSize != nil && (req.ReadOnly || !sizeOK(req.InitialSize.Columns, req.InitialSize.Rows)) {
+	columns := req.streamColumnLimit()
+	if err == nil && req.InitialSize != nil && (req.ReadOnly || !sizeOK(req.InitialSize.Columns, req.InitialSize.Rows) || req.InitialSize.Columns > columns) {
 		err = failure("invalid_arguments", "initial geometry requires a writer and supported terminal dimensions")
 	}
 	if err == nil && p == nil {
@@ -39,7 +40,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		_ = writeFrame(conn, responseError(err))
 		return
 	}
-	initial, info, notices, unsubscribe, err := p.subscribeSized(r.Info, req.InitialSize)
+	initial, info, notices, unsubscribe, err := p.subscribeSized(r.Info, req.InitialSize, columns)
 	if err != nil {
 		if lease != "" {
 			delete(h.writers, r.Info.TerminalID)
@@ -85,7 +86,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	lastPaint := time.Now()
 	lastSequence, lastGeometry := initial.Sequence, initial.Geometry
 	sendCurrent := func(force bool) bool {
-		frame, current, err := p.capture(r.Info, force)
+		frame, current, err := p.capture(r.Info, force, columns)
 		if err != nil {
 			_ = send(responseError(err))
 			return false
@@ -223,6 +224,7 @@ func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Reque
 	defer close(done)
 	defer close(control)
 	var last uint64
+	columns := attached.streamColumnLimit()
 	for {
 		_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		var req Request
@@ -256,7 +258,7 @@ func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Reque
 					err = failure("invalid_arguments", "input and resize are separate operations")
 				}
 			} else {
-				if req.Resize == nil || !sizeOK(req.Resize.Columns, req.Resize.Rows) {
+				if req.Resize == nil || !sizeOK(req.Resize.Columns, req.Resize.Rows) || req.Resize.Columns > columns {
 					err = failure("invalid_arguments", "invalid terminal resize")
 				}
 				if req.Resize != nil {

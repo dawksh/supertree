@@ -363,8 +363,17 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		t.Fatal("workspace detach failed to restore termios")
 	}
 	outer.close()
-	outer = startNativeClientPTY(t, binary, args, 92, 28)
+	outer = startNativeClientPTY(t, binary, args, 320, 44)
 	await("reopen agent", func() bool { return strings.Contains(outer.text(), "workspace>") })
+	// The sidebar and pane padding leave 290 program columns at this width.
+	// Emit a marker at the child's right edge without echoing it in the command.
+	send("\x1b[200~printf '\\033[3;290H\\100\\033[5;1H'\x1b[201~\r")
+	await("program fills wide workspace", func() bool {
+		outer.mu.Lock()
+		defer outer.mu.Unlock()
+		cell := outer.vt.CellAt(318, 5)
+		return cell != nil && cell.Content == "@"
+	})
 	send("\x1b2")
 	await("reopen unsaved", func() bool {
 		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "_CORE_OFFLINE")

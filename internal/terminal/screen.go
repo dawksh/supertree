@@ -64,20 +64,20 @@ func (p *process) screen(info Info, row, rows int) (Screen, error) {
 	if rows > 16 {
 		return Screen{}, failure("invalid_arguments", "screen inspection accepts at most 16 rows")
 	}
-	return p.screenLocked(info, row, rows)
+	return p.screenLocked(info, row, rows, MaxColumns)
 }
-func (p *process) screenLocked(info Info, row, rows int) (Screen, error) {
+func (p *process) screenLocked(info Info, row, rows, columns int) (Screen, error) {
 	if row < 0 || row >= p.vt.Height() || rows < 1 || rows > MaxRows {
 		return Screen{}, failure("invalid_arguments", "screen inspection accepts 1..16 rows at a valid offset")
 	}
 	rows = min(rows, p.vt.Height()-row)
-	f := Screen{HostEpoch: info.HostEpoch, TerminalID: info.TerminalID, Generation: info.Generation, Sequence: p.sequence, Geometry: p.geometry, Columns: p.vt.Width(), Height: p.vt.Height(), Row: row, Rows: rows, CursorX: p.vt.CursorPosition().X, CursorY: p.vt.CursorPosition().Y, CursorHidden: p.vt.CursorHidden(), AltScreen: p.vt.IsAltScreen(), OutputBytes: p.bytes.Load(), GraphemeOverflows: p.vt.GraphemeOverflowCount(), InputError: p.inputError}
+	f := Screen{HostEpoch: info.HostEpoch, TerminalID: info.TerminalID, Generation: info.Generation, Sequence: p.sequence, Geometry: p.geometry, Columns: min(p.vt.Width(), columns), Height: p.vt.Height(), Row: row, Rows: rows, CursorX: p.vt.CursorPosition().X, CursorY: p.vt.CursorPosition().Y, CursorHidden: p.vt.CursorHidden(), AltScreen: p.vt.IsAltScreen(), OutputBytes: p.bytes.Load(), GraphemeOverflows: p.vt.GraphemeOverflowCount(), InputError: p.inputError}
 	shape, blink := p.vt.CursorStyle()
 	f.CursorShape, f.CursorBlink = int(shape), blink
 	f.Cells = make([]Cell, f.Columns*rows)
 	for y := row; y < row+rows; y++ {
 		for x := 0; x < f.Columns; x++ {
-			if c := p.vt.CellAt(x, y); c != nil {
+			if c := p.vt.CellAt(x, y); c != nil && c.Width <= f.Columns-x {
 				text := strings.Map(func(r rune) rune {
 					if unicode.IsControl(r) {
 						return -1

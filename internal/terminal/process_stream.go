@@ -21,10 +21,10 @@ func (p *process) notifyLocked() {
 	}
 }
 func (p *process) subscribe(info Info) (Screen, Info, chan struct{}, func(), error) {
-	return p.subscribeSized(info, nil)
+	return p.subscribeSized(info, nil, MaxColumns)
 }
 
-func (p *process) subscribeSized(info Info, size *Size) (Screen, Info, chan struct{}, func(), error) {
+func (p *process) subscribeSized(info Info, size *Size, columns int) (Screen, Info, chan struct{}, func(), error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disposed {
@@ -40,7 +40,7 @@ func (p *process) subscribeSized(info Info, size *Size) (Screen, Info, chan stru
 	}
 	ch := make(chan struct{}, 1)
 	p.subscribers[ch] = true
-	f, err := p.screenLocked(info, 0, p.vt.Height())
+	f, err := p.screenLocked(info, 0, p.vt.Height(), columns)
 	if err != nil {
 		delete(p.subscribers, ch)
 		return Screen{}, Info{}, nil, nil, err
@@ -50,7 +50,7 @@ func (p *process) subscribeSized(info Info, size *Size) (Screen, Info, chan stru
 
 // An ordinary stream paint returns a zero frame during a synchronized update.
 // Explicit refreshes and geometry acknowledgments always get the current grid.
-func (p *process) capture(info Info, force bool) (Screen, Info, error) {
+func (p *process) capture(info Info, force bool, columns int) (Screen, Info, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disposed {
@@ -59,7 +59,7 @@ func (p *process) capture(info Info, force bool) (Screen, Info, error) {
 	if !force && time.Now().Before(p.outputHold) {
 		return Screen{}, Info{}, nil
 	}
-	f, err := p.screenLocked(info, 0, p.vt.Height())
+	f, err := p.screenLocked(info, 0, p.vt.Height(), columns)
 	return f, p.infoLocked(info), err
 }
 
@@ -177,6 +177,7 @@ func (p *process) resizeLocked(columns, rows int) (uint64, error) {
 	if err != nil || result != nil {
 		return p.geometry, failure("resize_failed", "PTY resize was not applied")
 	}
+	p.limitScrollback(columns)
 	p.vt.Resize(columns, rows)
 	p.geometry++
 	p.sequence++

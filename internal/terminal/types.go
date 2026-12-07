@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -17,18 +18,20 @@ import (
 )
 
 const (
-	ProtocolVersion = 1
-	MaxTerminals    = 24
-	MaxReceipts     = 4096
-	MaxMessage      = 8 << 20
-	MaxRequest      = 512 << 10 // includes JSON escaping of a 64 KiB paste.
-	MaxDefinition   = 32 << 10
-	MaxColumns      = 240
-	MaxRows         = 100
-	ScrollbackLines = 256
+	ProtocolVersion  = 1
+	MaxTerminals     = 24
+	MaxReceipts      = 4096
+	MaxMessage       = 8 << 20
+	MaxRequest       = 512 << 10 // includes JSON escaping of a 64 KiB paste.
+	MaxDefinition    = 32 << 10
+	legacyMaxColumns = 240
+	MaxColumns       = 480
+	MaxRows          = 100
+	ScrollbackLines  = 256
 	// Admission reserves 64 MiB per retained emulator, including both screens,
 	// bounded graphemes/history and the measured 4 MiB parser. This is not RSS.
-	ReservationBytes = 64 << 20
+	ReservationBytes     = 64 << 20
+	wideScreenCapability = "wide-screen-v1"
 )
 
 type Definition struct {
@@ -42,7 +45,9 @@ type Definition struct {
 }
 
 func (d Definition) Validate() error {
-	if !identifier(d.WorkspaceID) || !filepath.IsAbs(d.Executable) || !filepath.IsAbs(d.Directory) || !sizeOK(d.Columns, d.Rows) {
+	// Launch dimensions are persisted in receipts. Grow via attachment so
+	// definitions remain readable by existing hosts and rollback clients.
+	if !identifier(d.WorkspaceID) || !filepath.IsAbs(d.Executable) || !filepath.IsAbs(d.Directory) || !sizeOK(d.Columns, d.Rows) || d.Columns > legacyMaxColumns {
 		return failure("invalid_arguments", "launch requires workspace ID, absolute executable/cwd and a supported terminal size")
 	}
 	b, err := json.Marshal(d)
@@ -101,6 +106,14 @@ type Status struct {
 	ReservedBytes int64    `json:"reserved_bytes"`
 }
 
+// ScreenColumnLimit keeps new clients within a loaded older host's geometry.
+func (s Status) ScreenColumnLimit() int {
+	if s.Version == ProtocolVersion && slices.Contains(s.Capabilities, wideScreenCapability) {
+		return MaxColumns
+	}
+	return legacyMaxColumns
+}
+
 // Request is private local transport, not an agent terminal-input primitive.
 // Connections negotiate hello; advertised streams can instead carry an already
 // observed exact host epoch. All mutations still require that epoch.
@@ -124,6 +137,7 @@ type ViewClaim struct {
 }
 type Request struct {
 	ScreenRuns  bool       `json:"screen_runs,omitempty"`
+	WideScreen  bool       `json:"wide_screen,omitempty"`
 	InitialSize *Size      `json:"initial_size,omitempty"`
 	View        string     `json:"view,omitempty"`
 	Binding     int64      `json:"binding,omitempty"`
@@ -141,6 +155,13 @@ type Request struct {
 	ReadOnly    bool       `json:"read_only,omitempty"`
 	Input       *Input     `json:"input,omitempty"`
 	Resize      *Resize    `json:"resize,omitempty"`
+}
+
+func (r Request) streamColumnLimit() int {
+	if r.WideScreen {
+		return MaxColumns
+	}
+	return legacyMaxColumns
 }
 
 // Size is an optional, capability-negotiated initial writer geometry.

@@ -39,6 +39,7 @@ type process struct {
 	focused                         bool
 	subscribers                     map[chan struct{}]bool
 	disposed                        bool
+	historyWidth                    int
 	writeBudget                     atomic.Int64
 	reapWake                        chan struct{}
 }
@@ -93,7 +94,7 @@ func startProcess(d Definition) (*process, error) {
 		return nil, failure("spawn_failed", "terminal descriptor does not support deadlines")
 	}
 	p := &process{reapWake: make(chan struct{}, 1), vt: vt.NewEmulator(d.Columns, d.Rows), cmd: cmd, pty: f, outputDone: make(chan struct{}), repliesDone: make(chan struct{}), exited: make(chan struct{}), sequence: 1, geometry: 1, subscribers: map[chan struct{}]bool{}}
-	p.vt.SetScrollbackSize(ScrollbackLines)
+	p.limitScrollback(d.Columns)
 	// Do not retain arbitrary link/title/cwd strings in cells/history. Their
 	// parser buffer is bounded upstream; none is a supported outer side effect.
 	for _, cmd := range []int{0, 1, 2, 7, 8, 52} {
@@ -103,6 +104,16 @@ func startProcess(d Definition) (*process, error) {
 	go p.readOutput()
 	go p.reapSession()
 	return p, nil
+}
+
+// Wide PTYs retain the same history cell budget as standard PTYs. Rows saved
+// before a resize keep their original width, so shrinking the current screen
+// cannot immediately increase the line budget.
+func (p *process) limitScrollback(columns int) {
+	if columns > p.historyWidth {
+		p.historyWidth = columns
+		p.vt.SetScrollbackSize(min(ScrollbackLines, legacyMaxColumns*ScrollbackLines/columns))
+	}
 }
 
 func (p *process) recordExit(status syscall.WaitStatus) {

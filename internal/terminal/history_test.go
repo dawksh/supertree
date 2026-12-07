@@ -25,11 +25,11 @@ func TestSynchronizedOutputPublishesCompleteFramesAndTimesOut(t *testing.T) {
 	updates := make(chan struct{}, 1)
 	p.subscribers = map[chan struct{}]bool{updates: true}
 	p.updateOutput([]byte("\x1b[?2026hFIRST"))
-	if frame, _, err := p.capture(Info{}, false); err != nil || frame.Sequence != 0 || len(updates) != 0 {
+	if frame, _, err := p.capture(Info{}, false, MaxColumns); err != nil || frame.Sequence != 0 || len(updates) != 0 {
 		t.Fatalf("published an unfinished synchronized update: seq=%d err=%v", frame.Sequence, err)
 	}
 	p.updateOutput([]byte(" SECOND\x1b[?2026l"))
-	if frame, _, err := p.capture(Info{}, false); err != nil || !strings.Contains(screenText(frame), "FIRST SECOND") || len(updates) != 1 {
+	if frame, _, err := p.capture(Info{}, false, MaxColumns); err != nil || !strings.Contains(screenText(frame), "FIRST SECOND") || len(updates) != 1 {
 		t.Fatalf("complete synchronized update was not published: seq=%d err=%v", frame.Sequence, err)
 	}
 	<-updates
@@ -39,7 +39,7 @@ func TestSynchronizedOutputPublishesCompleteFramesAndTimesOut(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("an unclosed synchronized update blocked the stream")
 	}
-	if frame, _, err := p.capture(Info{}, false); err != nil || !strings.Contains(screenText(frame), "STILL LIVE") {
+	if frame, _, err := p.capture(Info{}, false, MaxColumns); err != nil || !strings.Contains(screenText(frame), "STILL LIVE") {
 		t.Fatal("timeout did not release the latest screen", err)
 	}
 }
@@ -130,16 +130,36 @@ func TestHistoryBoundsWorstCaseGraphemesAndEscaping(t *testing.T) {
 	}
 }
 
-func TestAlternateOutputRetainsOnlyItsLiveGridAcrossResetAndResize(t *testing.T) {
-	p := historyProcess(t, MaxColumns, 3)
+func TestWidePaneHistoryKeepsABoundedCellBudget(t *testing.T) {
+	p := historyProcess(t, legacyMaxColumns, 4)
+	p.limitScrollback(legacyMaxColumns)
+	if limit := p.vt.Scrollback().MaxLines(); limit != ScrollbackLines {
+		t.Fatalf("standard history limit = %d", limit)
+	}
+	p.limitScrollback(MaxColumns)
+	p.vt.Resize(MaxColumns, 4)
 	line := strings.Repeat("x", MaxColumns-1) + "\r\n"
+	_, _ = p.vt.WriteString(strings.Repeat(line, ScrollbackLines+20))
+	if got := p.vt.RetainedScrollbackLen(); got != 128 {
+		t.Fatalf("wide pane retained %d lines, want 128", got)
+	}
+	p.limitScrollback(legacyMaxColumns)
+	p.vt.Resize(legacyMaxColumns, 4)
+	if got := len(p.vt.Scrollback().Line(0)); got <= legacyMaxColumns || p.vt.Scrollback().MaxLines() != 128 {
+		t.Fatalf("resize lost or forgot about retained wide lines, width %d", got)
+	}
+}
+
+func TestAlternateOutputRetainsOnlyItsLiveGridAcrossResetAndResize(t *testing.T) {
+	p := historyProcess(t, legacyMaxColumns, 3)
+	line := strings.Repeat("x", legacyMaxColumns-1) + "\r\n"
 	_, _ = p.vt.WriteString(strings.Repeat(line, ScrollbackLines+20))
 	if got := p.vt.RetainedScrollbackLen(); got != ScrollbackLines {
 		t.Fatalf("primary retained rows = %d", got)
 	}
 	for _, enter := range []string{"\x1b[?1049h", "\x1bc\x1b[?1049h"} {
 		_, _ = p.vt.WriteString(enter)
-		p.vt.Resize(MaxColumns, 4)
+		p.vt.Resize(legacyMaxColumns, 4)
 		_, _ = p.vt.WriteString(strings.Repeat(line, 11000))
 		if got := p.vt.RetainedScrollbackLen(); got != p.vt.ScrollbackLen() || got > ScrollbackLines {
 			t.Fatalf("alternate output retained hidden history: total=%d primary=%d", got, p.vt.ScrollbackLen())

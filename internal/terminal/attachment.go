@@ -24,6 +24,7 @@ type Attachment struct {
 	focusEvents            bool
 	wheelEvents            bool
 	screenRuns             bool
+	columnLimit            int
 	conn                   net.Conn
 	namespace, epoch       string
 	ctx                    context.Context
@@ -87,8 +88,10 @@ func dialManagedAttachment(ctx context.Context, dir string, target Target, readO
 	}
 	request := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "attach", Target: &target, ReadOnly: readOnly, View: view, Binding: binding}
 	request.ScreenRuns = RequireCapabilities(*status, "screen-runs-v1") == nil
+	columns := status.ScreenColumnLimit()
+	request.WideScreen = columns == MaxColumns
 	if size != nil && RequireCapabilities(*status, "attach-size-v1") == nil {
-		request.InitialSize = size
+		request.InitialSize = &Size{Columns: min(size.Columns, columns), Rows: size.Rows}
 	}
 	if err = writeFrame(conn, request); err != nil {
 		return nil, err
@@ -115,6 +118,7 @@ func dialManagedAttachment(ctx context.Context, dir string, target Target, readO
 	s.focusEvents = RequireCapabilities(*status, "focus-events-v1") == nil
 	s.wheelEvents = RequireCapabilities(*status, "wheel-events-v1") == nil
 	s.screenRuns = request.ScreenRuns
+	s.columnLimit = columns
 	_ = conn.SetDeadline(time.Time{})
 	go s.read()
 	go s.heartbeat()
@@ -220,7 +224,7 @@ func (a *Attachment) Resize(ctx context.Context, columns, rows int) (uint64, err
 	if !sizeOK(columns, rows) {
 		return 0, failure("invalid_arguments", "terminal dimensions are out of bounds")
 	}
-	ack, err := a.mutate(ctx, Request{Op: "resize", Resize: &Resize{Lease: a.Attached.Lease, Columns: columns, Rows: rows}})
+	ack, err := a.mutate(ctx, Request{Op: "resize", Resize: &Resize{Lease: a.Attached.Lease, Columns: min(columns, a.columnLimit), Rows: rows}})
 	return ack.Geometry, err
 }
 func (a *Attachment) Resnapshot() error { return a.write(Request{Op: "resnapshot"}) }
@@ -277,7 +281,7 @@ func (a *Attachment) read() {
 	var last uint64
 	recoveries := 0
 	identity := func(f *Screen) bool {
-		return f != nil && f.Binding == a.Attached.Binding && f.HostEpoch == a.epoch && f.TerminalID == a.Attached.Info.TerminalID && f.Generation == a.Attached.Info.Generation && sizeOK(f.Columns, f.Height) && f.Sequence > 0 && f.Geometry > 0
+		return f != nil && f.Binding == a.Attached.Binding && f.HostEpoch == a.epoch && f.TerminalID == a.Attached.Info.TerminalID && f.Generation == a.Attached.Info.Generation && sizeOK(f.Columns, f.Height) && f.Columns <= a.columnLimit && f.Sequence > 0 && f.Geometry > 0
 	}
 	resnapshot := func() bool {
 		pending = nil
