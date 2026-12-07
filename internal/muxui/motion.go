@@ -152,9 +152,9 @@ func (u *workspaceUI) motionSeam(rect buffer.Rect, preferred paneEdge) (paneEdge
 	return preferred, false
 }
 
-// Pulse the actual shared divider in place. A solo return has no divider, so
-// the same short cue lives in the reserved heading row.
-func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) {
+// Pulse the frame edge or shared divider in place. A solo return uses the
+// reserved heading row.
+func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement, framed bool) {
 	m := u.motion
 	if m.started.IsZero() || m.target != place {
 		return
@@ -167,6 +167,9 @@ func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) 
 		span, glyph = r.Height, u.ownedText("│")
 	}
 	accent := chromeColor(u.theme.Workspace.Focus)
+	if framed {
+		accent = u.style("pane-title-active").Fg
+	}
 	if accent == nil {
 		accent = u.style("active").Fg
 	}
@@ -176,31 +179,37 @@ func (u *workspaceUI) paintPaneMotion(screen uv.Screen, place buffer.Placement) 
 	spread := [paneMotionFrames]int{3, 4, 2, 1}
 	length := min(span, max(2, span*spread[m.step]/5))
 	begin := (span - length) / 2
+	inset := 0
+	if framed {
+		inset = 1
+	}
 	for i := begin; i < begin+length; i++ {
 		x, y := r.X+i, r.Y
 		if vertical {
-			x, y = r.X-1, r.Y+i
+			x, y = r.X-1+inset, r.Y+i
 		}
 		if shared {
 			switch edge {
 			case edgeRight:
-				x = r.X + r.Width
+				x = r.X + r.Width - inset
 			case edgeTop:
-				y = r.Y - 1
+				y = r.Y - 1 + inset
 			case edgeBottom:
-				y = r.Y + r.Height
+				y = r.Y + r.Height - inset
 			}
 		}
 		c := screen.CellAt(x, y)
-		if c == nil || shared && c.Content != glyph {
+		if c == nil || (shared || framed) && c.Content != glyph {
 			continue
 		}
 		stroke := *c
 		stroke.Style.Fg = accent
-		stroke.Style.Attrs &^= uv.AttrFaint
-		stroke.Style.Attrs |= uv.AttrBold
-		if !shared {
-			stroke.Style.Underline = uv.UnderlineSingle
+		if !framed {
+			stroke.Style.Attrs &^= uv.AttrFaint
+			stroke.Style.Attrs |= uv.AttrBold
+			if !shared {
+				stroke.Style.Underline = uv.UnderlineSingle
+			}
 		}
 		screen.SetCell(x, y, &stroke)
 	}

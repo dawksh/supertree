@@ -234,13 +234,13 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("return restored the surviving pane's input", func() bool { return strings.Contains(outer.text(), "AFTER_RETURN") })
 	send("\x1b2")
 	await("returned unsaved", func() bool {
-		return strings.Contains(outer.text(), "2 Nvim") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "_SAME_EDITOR")
+		return strings.Contains(outer.text(), "Nvim 2") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "_SAME_EDITOR")
 	})
 	// Hide and restore the noisy shell using only the action picker. No stop
 	// request is involved and the terminal remains in the host inventory.
 	send("\x1b3")
 	await("noisy shell", func() bool {
-		return strings.Contains(outer.text(), "3 Shell") && strings.Contains(outer.text(), "NOISE_SCREEN")
+		return strings.Contains(outer.text(), "Shell 3") && strings.Contains(outer.text(), "NOISE_SCREEN")
 	})
 	send("\x1bo\r")
 	await("shell hidden", func() bool {
@@ -253,7 +253,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("restore choice", func() bool { return strings.Contains(outer.text(), "Restore Shell") })
 	send("restore shell\r")
 	await("shell restored", func() bool {
-		return strings.Contains(outer.text(), "NOISE_SCREEN") && strings.Contains(outer.text(), "3 Shell")
+		return strings.Contains(outer.text(), "NOISE_SCREEN") && strings.Contains(outer.text(), "Shell 3")
 	})
 	// Escape cancels a fresh split without starting anything. Choose the shell
 	// recipe next; this creates a new PID while keeping three ordered tabs.
@@ -271,7 +271,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	})
 	send("\x1b2")
 	await("editor after fresh split", func() bool {
-		return strings.Contains(outer.text(), "2 Nvim") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED")
+		return strings.Contains(outer.text(), "Nvim 2") && strings.Contains(outer.text(), "WORKSPACE_UNSAVED")
 	})
 	// Add a second real worktree, then navigate from cached data after the
 	// control daemon is offline. Worktree switching still uses only host claims.
@@ -318,7 +318,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("second edit", func() bool { return strings.Contains(outer.text(), "SECOND_UNSAVED 界") })
 	send("\x1b\t")
 	await("MRU returns first editor", func() bool {
-		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "2 Nvim")
+		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "Nvim 2")
 	})
 	send("\x1b\t")
 	await("MRU restores second editor", func() bool { return strings.Contains(outer.text(), "SECOND_UNSAVED 界") })
@@ -371,7 +371,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("program fills wide workspace", func() bool {
 		outer.mu.Lock()
 		defer outer.mu.Unlock()
-		cell := outer.vt.CellAt(318, 5)
+		cell := outer.vt.CellAt(318, 4)
 		return cell != nil && cell.Content == "@"
 	})
 	send("\x1b2")
@@ -412,7 +412,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("Ctrl-a still belongs to shell", func() bool { return strings.Contains(outer.text(), "#printf") })
 	send("\x18n")
 	await("explicit prefix next tab", func() bool {
-		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "2 Nvim")
+		return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") && strings.Contains(outer.text(), "Nvim 2")
 	})
 	if strings.Contains(outer.text(), "Prefix active") {
 		t.Fatal("completed prefix left a stale prefix indicator")

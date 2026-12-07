@@ -247,24 +247,34 @@ func (u *workspaceUI) moveSidebar(delta int) {
 	i = max(0, min(len(rows)-1, i+delta))
 	u.sidebarSelection = rows[i].ID
 }
-func (u *workspaceUI) sidebarWidth() int {
+
+const minPaneColumns = 30
+
+func (u *workspaceUI) inlineSidebarWidth() int {
 	if !u.sidebarVisible {
 		return 0
 	}
-	if u.width < 72 {
-		if u.sidebarFocused {
-			return min(32, u.width)
-		}
+	width := 27
+	if u.config.Sidebar.Width > 0 {
+		width = min(u.config.Sidebar.Width, u.width/2)
+	}
+	// Opening the rail automatically should never collapse a two-pane split.
+	if u.width < width+2*minPaneColumns+2 || u.height < 8 {
 		return 0
 	}
-	if u.config.Sidebar.Width > 0 {
-		return min(u.config.Sidebar.Width, u.width/2)
+	return width
+}
+
+func (u *workspaceUI) sidebarWidth() int {
+	width := u.inlineSidebarWidth()
+	if width == 0 && u.sidebarVisible && u.sidebarFocused {
+		return min(32, u.width)
 	}
-	return 27
+	return width
 }
 func (u *workspaceUI) workspaceLeft() int {
-	if u.width >= 72 && u.sidebarVisible {
-		return u.sidebarWidth() + 1
+	if width := u.inlineSidebarWidth(); width > 0 {
+		return width + 1
 	}
 	return 0
 }

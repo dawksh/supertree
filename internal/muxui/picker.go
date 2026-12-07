@@ -50,10 +50,10 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	}
 	summary := p.summary[:min(len(p.summary), max(0, summaryRows))]
 	baseRows += len(summary)
-	// Anchor the prompt to the unfiltered list. Typing changes result rows
-	// without shifting the input or forcing extra blank rows into the dialog.
+	// Keep the picker high in the workspace and anchor its prompt to the
+	// unfiltered list so typing does not move the input.
 	x := (u.width - width) / 2
-	y := (u.height - min(baseRows+max(1, len(p.items)), u.height-2)) / 2
+	y := min(max(1, u.height/8), (u.height-min(baseRows+max(1, len(p.items)), u.height-2))/2)
 	rows := baseRows + max(1, len(visible))
 	if notice != "" {
 		rows++
@@ -61,12 +61,12 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	height := min(rows, u.height-y-1)
 	r := buffer.Rect{X: x, Y: y, Width: width, Height: height}
 	fillChrome(screen, r, u.style("overlay"))
-	u.paintBox(screen, r)
+	u.paintBox(screen, r, "overlay-border")
 	inner := buffer.Rect{X: x + 2, Y: y + 1, Width: width - 4}
 	u.chromeRow(screen, inner, p.title, p.step, "picker-header")
 	row := inner.Y + 1
 	for _, line := range summary {
-		u.chrome(screen, inner.X, row, inner.Width, line, "raised")
+		u.chromeRow(screen, buffer.Rect{X: inner.X, Y: row, Width: inner.Width}, line, "", "raised")
 		row++
 	}
 	if !p.choicesOnly {
@@ -127,12 +127,15 @@ func pickerHint(p *picker, width int) string {
 	return "↑/↓ select · Enter choose · Tab info · " + escape
 }
 
-func (u *workspaceUI) paintBox(screen uv.Screen, r buffer.Rect) {
-	u.chrome(screen, r.X, r.Y, r.Width, "╭"+strings.Repeat("─", max(0, r.Width-2))+"╮", "overlay-border")
-	u.chrome(screen, r.X, r.Y+r.Height-1, r.Width, "╰"+strings.Repeat("─", max(0, r.Width-2))+"╯", "overlay-border")
+func (u *workspaceUI) paintBox(screen uv.Screen, r buffer.Rect, kind string) {
+	style := u.style(kind)
+	line := strings.Repeat(u.ownedText("─"), max(0, r.Width-2))
+	putStyledText(screen, r.X, r.Y, r.Width, u.ownedText("╭")+line+u.ownedText("╮"), style)
+	putStyledText(screen, r.X, r.Y+r.Height-1, r.Width, u.ownedText("╰")+line+u.ownedText("╯"), style)
+	stroke := uv.Cell{Content: u.ownedText("│"), Width: 1, Style: style}
 	for y := r.Y + 1; y < r.Y+r.Height-1; y++ {
-		u.chrome(screen, r.X, y, 1, "│", "overlay-border")
-		u.chrome(screen, r.X+r.Width-1, y, 1, "│", "overlay-border")
+		screen.SetCell(r.X, y, &stroke)
+		screen.SetCell(r.X+r.Width-1, y, &stroke)
 	}
 }
 func (u *workspaceUI) paintCompactPicker(screen *uv.TerminalScreen, visible []int) {
@@ -253,7 +256,7 @@ func (u *workspaceUI) paintPickerDetails(screen *uv.TerminalScreen, visible []in
 		y = (u.height - height) / 2
 		box := buffer.Rect{X: x, Y: y, Width: width, Height: height}
 		fillChrome(screen, box, u.style("overlay"))
-		u.paintBox(screen, box)
+		u.paintBox(screen, box, "overlay-border")
 		r.Y, r.Height = y+1, height-2
 	} else {
 		fillChrome(screen, r, u.style("overlay"))

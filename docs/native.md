@@ -254,8 +254,9 @@ buffers works while the control daemon is offline and remembers tab and pane
 focus for this client.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation switches
-immediately. Optional pane motion briefly highlights the shared divider or pane
-heading after its screen is ready. Typing, another action or resizing clears the cue.
+immediately. Optional pane motion briefly highlights a pane outline, shared
+divider or heading after its screen is ready. Typing, another action or resizing
+clears the cue.
 Plain and `NO_COLOR` modes use immediate feedback. By default the host retains at most
 24 terminal IDs, including stopped programs, and 4,096 historical launch receipts.
 A stopped host can be configured for up to 128 retained terminals; admission also
@@ -271,15 +272,17 @@ background jobs. The durable retired identity and launch replay guards remain.
 Interrupted retirement metadata cleanup reconciles on the next native session;
 it never stops a program implicitly.
 
-Roomy workspaces put the worktree breadcrumb above the tabs. Compact
-workspaces share one row when the labels fit. The first nine tabs show their
-shortcut slots. A tab with a program open elsewhere shows an arrow. The footer
-shows the effective picker and help shortcuts when idle.
+The worktree breadcrumb and right-aligned tabs share a row when they fit. Long
+labels and large tab sets give the tabs a row of their own. The first nine tabs
+show their shortcut slots after their labels. A tab with a program open
+elsewhere shows an arrow. The footer shows the effective picker and help
+shortcuts when idle.
 Terminal counts, branding, decorative text and repeated shortcut lists stay out
 of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
-sidebar lists each worktree on one row. A divider separates split panes, and a
-highlighted heading marks the focused program. Borrowed and merged panes show
+sidebar lists each worktree on one row. With the dark or light theme, roomy panes
+use outlines and the focused pane has a violet edge. Compact and terminal-palette
+layouts use a shared divider and a focus marker. Borrowed and merged panes show
 their source beside the configured return key when focused. Process state
 appears when it needs attention. Compact panes use their full width for
 terminal content. When only one pane fits, the footer shows how to focus its
@@ -291,11 +294,12 @@ borrowed pane returns stopped to its source, preserving terminal ownership.
 Closing the last pane selects another populated tab; the empty tab remains
 available for Option-v. Closed terminals remain available through Restore hidden
 terminal and Restart, and retain their host slot and launch history.
-On short terminals the header collapses; below 72 columns the sidebar stays
-out of the content until you focus it with Option-s. Empty tabs offer the keys
-to start or restore a program.
+On short terminals the header collapses. The sidebar stays out of the content
+when there is insufficient room for it beside two panes. Focus it with Option-s
+to open it over the workspace. Empty tabs offer the keys to start or restore a
+program.
 
-Pickers share a compact framed layout with a fixed query position. Split,
+Pickers open near the top of the workspace with a fixed query position. Split,
 merge and borrow pickers show the selected program’s source when space permits.
 Routine availability labels and choice counts are omitted; multiple repositories
 remain distinguishable and unavailable choices keep their reason. Tab opens the

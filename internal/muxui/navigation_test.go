@@ -386,6 +386,18 @@ func TestLetterFBindingsAreValid(t *testing.T) {
 	}
 }
 
+func TestSidebarLeavesRoomForTwoPanesAsTerminalWidens(t *testing.T) {
+	u := navigationFixture()
+	u.height, u.sidebarVisible = 24, true
+	for _, width := range []int{61, 71, 72, 88, 89, 120} {
+		u.width = width
+		u.reconcile()
+		if len(u.geometry.Panes) != 2 || u.geometry.Narrow || (u.workspaceLeft() > 0) != (width >= 89) {
+			t.Fatalf("at %d columns, sidebar offset %d, geometry %+v", width, u.workspaceLeft(), u.geometry)
+		}
+	}
+}
+
 func TestFocusedNarrowSidebarOverlaysChildCells(t *testing.T) {
 	u := navigationFixture()
 	u.width, u.height = 60, 12

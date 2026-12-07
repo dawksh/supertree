@@ -1011,7 +1011,7 @@ func (u *workspaceUI) reconcile() {
 	if !slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.ID == focus && n.Kind != "split" }) {
 		focus = ""
 	}
-	geometry, err := buffer.Arrange(tab, u.contentArea(), focus, u.zoom, buffer.Size{Width: 30, Height: 6})
+	geometry, err := buffer.Arrange(tab, u.contentArea(), focus, u.zoom, buffer.Size{Width: minPaneColumns, Height: 6})
 	if err != nil {
 		u.message = err.Error()
 		return
@@ -1804,11 +1804,14 @@ func (u *workspaceUI) paint() error {
 	defaults := u.style("canvas")
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, defaults)
 	u.paintChrome(screen)
-	u.paintPaneDividers(screen)
+	framed := u.framePanes()
+	if !framed {
+		u.paintPaneDividers(screen)
+	}
 	cursorDrawn := false
 	for _, place := range u.geometry.Panes {
-		u.paintPaneHeading(screen, place)
-		u.paintPaneMotion(screen, place)
+		u.paintPaneHeading(screen, place, framed)
+		u.paintPaneMotion(screen, place, framed)
 		rect := paneContentRect(place.Rect)
 		p := u.panes[place.PaneID]
 		label, detail := "Terminal unavailable", ""
@@ -1876,10 +1879,14 @@ func (u *workspaceUI) paint() error {
 				break
 			}
 		}
-		footer = "One pane visible · " + u.keyHint(actionID(before)) + " / " + u.keyHint(actionID(after)) + " focus"
+		focusHint := u.keyHint(actionID(before)) + " / " + u.keyHint(actionID(after)) + " focus"
+		footer = u.footerInstructions("One pane visible · "+focusHint, focusHint)
 	}
 	if u.sidebarFocused {
-		footer = "↑/↓ select · Enter open · Esc back"
+		footer = u.footerInstructions("↑/↓ select · Enter open · Esc back", "↑/↓ · Enter · Esc")
+		if u.width < 18 {
+			footer = "Esc back"
+		}
 	}
 	if u.prefixPending {
 		footer = "Prefix active; repeat to pass through; Escape cancels"
@@ -1920,7 +1927,7 @@ func (u *workspaceUI) paint() error {
 		hideCursor(screen)
 	}
 	// At narrow widths the focused sidebar overlays the child content.
-	if u.width < 72 && u.sidebarFocused {
+	if u.sidebarFocused && u.workspaceLeft() == 0 {
 		u.paintSidebar(screen)
 	}
 	u.paintPicker(screen)
