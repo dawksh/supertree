@@ -325,8 +325,7 @@ type picker struct {
 }
 type workspaceReply struct {
 	copy           *copyReply
-	handoff        *core.AgentHandoff
-	handoffPicker  *picker
+	picker         *picker
 	data           core.NativeSession
 	err            error
 	mutation       bool
@@ -388,6 +387,7 @@ type workspaceUI struct {
 	geometry                       buffer.Geometry
 	motion                         paneMotion
 	menu                           *picker
+	scratchpadEdit                 *scratchpadEdit
 	copy                           *copyView
 	outerBlurred                   bool
 	message                        string
@@ -448,8 +448,12 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	life, cancel := context.WithCancel(o.ctx)
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+	life, cancel := context.WithCancel(ctx)
 	defer cancel()
 	u := &workspaceUI{ctx: life, outer: o, socket: socket, hostDir: hostDir, config: config, configPath: configPath, data: data, workspaces: map[string]workspace.Workspace{}, workspace: id, tab: tab, readOnly: readOnly, panes: map[string]*livePane{}, notify: make(chan struct{}, 1), retryResize: make(chan struct{}, 1), requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2), viewReplies: make(chan viewReply, 8)}
 	for _, w := range data.Workspaces {
@@ -539,6 +543,26 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	dirty()
 	for {
 		u.advanceWorkflow()
+		if edit := u.scratchpadEdit; edit != nil {
+			u.scratchpadEdit = nil
+			u.outerBlurred = true
+			u.syncFocus()
+			cleanup()
+			cleanup = nil
+			u.message = edit.run(life, socket, input, output)
+			if life.Err() != nil {
+				return nil
+			}
+			o, cleanup, err = openOuter(life, input, output)
+			if err != nil {
+				return err
+			}
+			u.outer, u.outerBlurred = o, false
+			if err = u.resize(); err != nil {
+				return err
+			}
+			schedulePaint(0)
+		}
 		var viewDone <-chan struct{}
 		if u.view != nil {
 			viewDone = u.view.Done()
@@ -624,10 +648,10 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 			u.reconcile()
 			dirty()
 		case r := <-u.replies:
-			if r.handoff != nil {
-				if r.workspace == u.workspace && r.handoffPicker == u.menu {
+			if r.picker != nil {
+				if r.workspace == u.workspace && r.picker == u.menu {
 					u.menu = nil
-					u.showAgentHandoff(*r.handoff, r.err)
+					r.then(r.err)
 					dirty()
 				}
 				continue

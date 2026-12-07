@@ -47,6 +47,7 @@ func actionCatalog() []clientAction {
 		{ID: "macro.cancel", Title: "Cancel queued workflow steps (keeps issued work)"},
 		{ID: "macro.result", Title: "Inspect last workflow result / recovery details"},
 		{ID: "handoff.inspect", Title: "Read agent handoff"},
+		{ID: "scratchpad.pick", Title: "Scratchpads", Interactive: true},
 		{ID: "buffer.pick", Title: "Switch worktree", Keys: []string{"alt+w"}},
 		{ID: "buffer.next", Title: "Next buffer", Keys: []string{"alt+j"}},
 		{ID: "buffer.previous", Title: "Previous buffer", Keys: []string{"alt+k"}},
@@ -280,6 +281,8 @@ func (u *workspaceUI) dispatch(id actionID) {
 		u.terminalPicker()
 	case "handoff.inspect":
 		u.openAgentHandoff()
+	case "scratchpad.pick":
+		u.openScratchpads()
 	case "terminal.retire":
 		if u.recording != nil {
 			u.stopRecording()

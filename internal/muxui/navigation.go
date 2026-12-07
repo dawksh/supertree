@@ -1,10 +1,12 @@
 package muxui
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -482,6 +484,29 @@ func (u *workspaceUI) actionMenu(shortcutsFirst bool) {
 		}
 	}
 	u.menu = &picker{title: title, items: items}
+}
+
+// Apply asynchronous picker results only to the view that requested them.
+func (u *workspaceUI) loadPicker(title string, load func(context.Context) (func(), error)) {
+	id := u.workspace
+	loading := &picker{title: title, choicesOnly: true, notice: "Loading…"}
+	select {
+	case u.requests <- func() workspaceReply {
+		ctx, cancel := context.WithTimeout(u.ctx, 5*time.Second)
+		defer cancel()
+		show, err := load(ctx)
+		return workspaceReply{workspace: id, picker: loading, err: err, then: func(err error) {
+			if err != nil {
+				u.message = err.Error()
+				return
+			}
+			show()
+		}}
+	}:
+		u.menu = loading
+	default:
+		u.message = "Control request pending"
+	}
 }
 
 func (u *workspaceUI) restorePicker() {
