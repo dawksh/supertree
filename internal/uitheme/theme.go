@@ -45,9 +45,9 @@ func Named(name string) Theme {
 	// Native chrome follows the terminal by default. Explicit palettes give
 	// the rail, workspace and focused pane distinct surfaces and edges.
 	// Keep these separate from the legacy picker and program colour roles.
-	t.Workspace = WorkspacePalette{Canvas: "#151a19", Surface: "#191f1d", Rail: "#191f1d", Raised: "#222b27", Selection: "#20363b", Text: "#e4eadf", Muted: "#a0afa3", Border: "#67796e", Accent: "#5ccfe6", Focus: "#5ccfe6"}
+	t.Workspace = WorkspacePalette{Canvas: "#17171e", Surface: "#1c1b24", Rail: "#22202c", Raised: "#282633", Selection: "#363047", Text: "#e9e6f1", Muted: "#ada8be", Border: "#766f86", Accent: "#c7b6ff", Focus: "#8d79c4"}
 	if name == "light" {
-		t.Workspace = WorkspacePalette{Canvas: "#f5f5ef", Surface: "#ffffff", Rail: "#eaece5", Raised: "#eaece5", Selection: "#dceef0", Text: "#25332c", Muted: "#526258", Border: "#748479", Accent: "#0b6680", Focus: "#0b6680"}
+		t.Workspace = WorkspacePalette{Canvas: "#fbf9fd", Surface: "#f0edf5", Rail: "#e4e0ed", Raised: "#f0edf5", Selection: "#e4daf9", Text: "#292437", Muted: "#585167", Border: "#878093", Accent: "#573a91", Focus: "#7e5caf"}
 	}
 	if name == "ansi" || t.Plain {
 		t.Workspace = WorkspacePalette{TerminalDefaults: true}

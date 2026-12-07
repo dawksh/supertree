@@ -285,6 +285,13 @@ func (u *workspaceUI) reloadConfig() {
 	u.message = "Config not applied (last good kept): " + err.Error()
 }
 
+func initialPaneID(tabID string) string {
+	if index, ok := strings.CutPrefix(tabID, "tab_open_"); ok {
+		return "pane_open_" + index
+	}
+	return ""
+}
+
 // recipeFor maps a terminal to the config program that started it. Core records
 // this for opens and fresh splits; older buffers fall back to their open tabs.
 func (u *workspaceUI) recipeFor(terminalID string) string {
@@ -299,10 +306,10 @@ func (u *workspaceUI) recipeFor(terminalID string) string {
 		return ""
 	}
 	for _, tab := range b.Buffer.Tabs {
-		if !strings.HasPrefix(tab.ID, "tab_open_") {
+		pane := initialPaneID(tab.ID)
+		if pane == "" {
 			continue
 		}
-		pane := "pane_open_" + strings.TrimPrefix(tab.ID, "tab_open_")
 		for _, n := range tab.Nodes {
 			if n.ID == pane && n.TerminalID == terminalID {
 				if _, ok := u.config.Programs[tab.Name]; ok {
@@ -449,7 +456,7 @@ func (u *workspaceUI) createBranch() {
 		}
 		for _, w := range u.workspaces {
 			if w.RepositoryPath == u.create.repo && w.Branch == text && w.State == "available" {
-				p.notice = "Branch already has a worktree · choose another name"
+				p.notice = "Branch already open · use another"
 				u.menu = p
 				return
 			}

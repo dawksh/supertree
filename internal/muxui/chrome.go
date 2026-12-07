@@ -40,6 +40,8 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		fg, bg = p.Muted, p.Surface
 	case "rail":
 		fg, bg = p.Muted, p.Rail
+	case "rail-title":
+		bg = p.Rail
 	case "raised", "disabled":
 		fg, bg = p.Muted, p.Raised
 	case "overlay", "overlay-title":
@@ -57,6 +59,10 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		fg, bg = p.Muted, p.Rail
 	case "divider":
 		fg = p.Border
+	case "pane-frame-active":
+		fg = p.Focus
+	case "pane-title-active":
+		fg = p.Accent
 	case "surface-border":
 		fg, bg = p.Border, p.Surface
 	case "overlay-border":
@@ -77,7 +83,7 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		s.Fg, s.Bg = chromeColor(fg), chromeColor(bg)
 	}
 	switch kind {
-	case "brand", "overlay-title", "picker-header", "pane-heading-active", "worktree-current":
+	case "brand", "rail-title", "overlay-title", "picker-header", "pane-heading-active", "pane-title-active", "worktree-current":
 		s.Attrs = uv.AttrBold
 	case "active", "tab-active", "selection", "danger-selected":
 		s.Attrs = uv.AttrBold
@@ -85,7 +91,7 @@ func (u *workspaceUI) style(kind string) uv.Style {
 			s.Attrs |= uv.AttrReverse
 		}
 	}
-	if kind == "tab-active" {
+	if kind == "tab-active" && p.TerminalDefaults {
 		s.Underline = uv.UnderlineSingle
 	}
 	if kind == "divider" && p.TerminalDefaults && !t.Plain {
@@ -115,17 +121,21 @@ func (u *workspaceUI) chrome(screen uv.Screen, x, y, width int, text, kind strin
 	putStyledText(screen, x, y, width, u.ownedText(text), style)
 }
 func (u *workspaceUI) chromeRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
-	left, right = u.ownedText(left), u.ownedText(right)
 	u.chrome(screen, rect.X, rect.Y, rect.Width, "", kind)
+	u.writeChromeRow(screen, rect, left, right, kind)
+}
+func (u *workspaceUI) writeChromeRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
+	left, right = u.ownedText(left), u.ownedText(right)
+	style := u.style(kind)
 	room := rect.Width
 	rw := ansi.StringWidth(right)
 	// Identity leads; optional right metadata disappears before it squeezes the
 	// primary label to a handful of cells.
 	if right != "" && room >= rw+min(16, ansi.StringWidth(left))+3 {
-		putStyledText(screen, rect.X+room-rw-1, rect.Y, rw, right, u.style(kind))
+		putStyledText(screen, rect.X+room-rw-1, rect.Y, rw, right, style)
 		room -= rw + 2
 	}
-	putStyledText(screen, rect.X, rect.Y, room, ansi.Truncate(left, max(0, room), u.ellipsis()), u.style(kind))
+	putStyledText(screen, rect.X, rect.Y, room, ansi.Truncate(left, max(0, room), u.ellipsis()), style)
 }
 func (u *workspaceUI) ellipsis() string {
 	if u.theme != nil && u.theme.ASCII {
@@ -173,16 +183,17 @@ func (u *workspaceUI) tabLabel(tab buffer.Tab) string {
 	case "shell":
 		return "Shell"
 	case "agent", "editor":
-		primary := firstLeaf(tab)
+		role := strings.ToLower(tab.Name)
+		original := initialPaneID(tab.ID)
 		for _, n := range tab.Nodes {
-			if n.Kind != "split" && u.data.Recipes[n.TerminalID] == strings.ToLower(tab.Name) {
+			if n.ID == original {
 				if label := u.programLabel(n.TerminalID); label != "" {
 					return label
 				}
 			}
 		}
 		for _, n := range tab.Nodes {
-			if n.ID == primary {
+			if n.Kind != "split" && u.data.Recipes[n.TerminalID] == role {
 				if label := u.programLabel(n.TerminalID); label != "" {
 					return label
 				}
@@ -191,15 +202,23 @@ func (u *workspaceUI) tabLabel(tab buffer.Tab) string {
 		// Empty slots still have their recipe's label after a close or hide.
 		if saved := u.saved(); saved != nil {
 			for _, terminal := range saved.Buffer.Terminals {
-				if u.data.Recipes[terminal.ID] == strings.ToLower(tab.Name) {
+				if u.data.Recipes[terminal.ID] == role {
 					if label := u.programLabel(terminal.ID); label != "" {
 						return label
 					}
 				}
 			}
 		}
-		if label := u.configuredProgramLabel(strings.ToLower(tab.Name)); label != strings.ToLower(tab.Name) {
+		if label := u.configuredProgramLabel(role); label != role {
 			return label
+		}
+		primary := firstLeaf(tab)
+		for _, n := range tab.Nodes {
+			if n.ID == primary {
+				if label := u.programLabel(n.TerminalID); label != "" {
+					return label
+				}
+			}
 		}
 		return "New"
 	}
@@ -208,9 +227,6 @@ func (u *workspaceUI) tabLabel(tab buffer.Tab) string {
 func (u *workspaceUI) headerRows() int {
 	if u.height < 6 {
 		return min(1, u.height)
-	}
-	if u.height >= 28 && u.width-u.workspaceLeft() >= 96 {
-		return 2
 	}
 	if u.compactBar() {
 		return 1
@@ -222,7 +238,7 @@ func (u *workspaceUI) tabRow() int { return max(0, u.headerRows()-1) }
 func (u *workspaceUI) compactBar() bool {
 	saved := u.saved()
 	if saved == nil || len(saved.Buffer.Tabs) == 0 {
-		return false
+		return true
 	}
 	remaining := u.width - u.workspaceLeft() - u.tabStart()
 	for i, tab := range saved.Buffer.Tabs {
@@ -282,7 +298,7 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: rows}, u.style("surface"))
 	if rows == 1 && u.height >= 6 {
 		start := min(width, u.tabStart())
-		u.chrome(screen, x, 0, start, u.breadcrumb(), "surface")
+		u.chromeRow(screen, buffer.Rect{X: x, Width: start}, u.breadcrumb(), "", "location")
 		u.paintTabs(screen, buffer.Rect{X: x + start, Width: width - start}, 0)
 	} else {
 		if rows > 1 {
@@ -290,7 +306,9 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 		}
 		u.paintTabs(screen, buffer.Rect{X: x, Width: width}, max(0, rows-1))
 	}
-	u.paintSidebar(screen)
+	if x > 0 {
+		u.paintSidebar(screen)
+	}
 }
 
 type tabCell struct {
@@ -301,7 +319,7 @@ type tabCell struct {
 func (u *workspaceUI) tabCell(tab buffer.Tab, index int) tabCell {
 	label, slot := u.ownedText(u.tabLabel(tab)), ""
 	if index < 9 {
-		slot = strconv.Itoa(index+1) + " "
+		slot = " " + strconv.Itoa(index+1)
 	}
 	suffix := ""
 	if slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.Kind == "placeholder" }) {
@@ -316,9 +334,10 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		return
 	}
 	labels := make([]tabCell, len(saved.Buffer.Tabs))
-	active := 0
+	active, total := 0, 0
 	for i, t := range saved.Buffer.Tabs {
 		labels[i] = u.tabCell(t, i)
+		total += labels[i].width
 		if t.ID == u.tab {
 			active = i
 		}
@@ -338,7 +357,7 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		}
 		start++
 	}
-	x := area.X
+	x := area.X + max(0, area.Width-total-1)
 	if start > 0 && area.Width >= 2+min(8, labels[active].width) {
 		u.chrome(screen, x, y, 2, "‹ ", "tab")
 		x += 2
@@ -351,18 +370,18 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		}
 		label := labels[i]
 		width := min(end-x, label.width)
-		prefix := " "
-		if width >= len(label.slot)+4 {
-			prefix += label.slot
+		slot := label.slot
+		if width < len(slot)+4 {
+			slot = ""
 		}
 		suffix := label.suffix
-		if width-len(prefix) < 6 {
+		if width-len(slot) < 7 {
 			suffix = ""
 		}
-		text := prefix + ansi.Truncate(label.label, max(0, width-len(prefix)-1-ansi.StringWidth(suffix)), u.ellipsis()) + suffix
+		text := " " + ansi.Truncate(label.label, max(0, width-2-len(slot)-ansi.StringWidth(suffix)), u.ellipsis()) + suffix + slot
 		u.chrome(screen, x, y, width, text, kind)
 		x += width
-		if x >= end && i+1 < len(labels) && i != active {
+		if x >= end && i+1 < len(labels) && width >= 2 {
 			u.chrome(screen, end-1, y, 1, "›", "tab")
 		}
 	}
@@ -386,8 +405,14 @@ func (u *workspaceUI) sidebarRows() []sidebarRow {
 			rows = append(rows, sidebarRow{text: " " + label, kind: "repo"})
 		}
 		prefix, kind := "    ", "rail"
+		if e.Unopened && e.State == "available" {
+			prefix = "  · "
+		}
 		if e.ID == u.workspace {
-			prefix, kind = "  ● ", "worktree-current"
+			prefix = "  ● "
+			if !u.sidebarFocused {
+				kind = "worktree-current"
+			}
 		}
 		if u.sidebarFocused && e.ID == u.sidebarSelection {
 			prefix, kind = "  ▸ ", "selection"
@@ -395,11 +420,6 @@ func (u *workspaceUI) sidebarRows() []sidebarRow {
 		right := ""
 		if e.State != "available" {
 			right = "[" + e.State + "]"
-		} else if e.Unopened {
-			prefix = "  · "
-			if u.sidebarFocused && e.ID == u.sidebarSelection {
-				prefix = "  ▸ "
-			}
 		}
 		rows = append(rows, sidebarRow{text: prefix + e.Label, right: right, id: e.ID, kind: kind, activity: e.Activity})
 	}
@@ -411,11 +431,14 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 		return
 	}
 	fillChrome(screen, buffer.Rect{Width: width, Height: u.height - 1}, u.style("rail"))
-	title := "Worktrees"
+	title, hint := "Worktrees", ""
 	if u.sidebarFocused {
 		title = "[Worktrees]"
+		if !u.readOnly {
+			hint = "+"
+		}
 	}
-	u.chrome(screen, 0, 0, width, " "+title, "rail")
+	u.chromeRow(screen, buffer.Rect{Width: width}, " "+title, hint, "rail-title")
 	startY := 1
 	if u.height >= 28 {
 		startY++
@@ -445,17 +468,22 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	for i := start; i < len(rows) && i-start < room; i++ {
 		r := rows[i]
 		y := startY + i - start
-		if r.activity == "" || width < 8 {
-			u.chromeRow(screen, buffer.Rect{Y: y, Width: width}, r.text, r.right, r.kind)
+		x, w := 0, width
+		if width >= 16 && (r.kind == "worktree-current" || r.kind == "selection") {
+			x, w = 1, width-2
+			r.text = strings.TrimPrefix(r.text, " ")
+		}
+		if r.activity == "" || w < 8 {
+			u.chromeRow(screen, buffer.Rect{X: x, Y: y, Width: w}, r.text, r.right, r.kind)
 			continue
 		}
 		label, mark := activityLabel(r.activity)
-		if width < 23 {
+		if ansi.StringWidth(u.ownedText(r.text))+len(label)+2 > w {
 			label = mark
 		}
-		left := width - len(label) - 2
-		u.chrome(screen, 0, y, left, ansi.Truncate(r.text, left, u.ellipsis()), r.kind)
-		u.chrome(screen, left, y, width-left, " "+label, r.kind)
+		left := w - len(label) - 2
+		u.chrome(screen, x, y, left, ansi.Truncate(r.text, left, u.ellipsis()), r.kind)
+		u.chrome(screen, x+left, y, w-left, " "+label, r.kind)
 	}
 	if start > 0 && room > 0 {
 		u.chrome(screen, width-2, startY, 1, "↑", "rail")
@@ -463,7 +491,7 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	if start+room < len(rows) && room > 0 {
 		u.chrome(screen, width-2, startY+room-1, 1, "↓", "rail")
 	}
-	if u.width >= 72 && (u.theme.Workspace.TerminalDefaults || u.theme.Plain) {
+	if u.workspaceLeft() != 0 && u.theme.Workspace.TerminalDefaults {
 		for y := 0; y < u.height-1; y++ {
 			u.chrome(screen, width, y, 1, "│", "surface-border")
 		}
@@ -592,8 +620,15 @@ func (u *workspaceUI) paneDetail(width int, label, state, origin, action string)
 	return strings.Join(parts, separator)
 }
 
-// Arrange leaves one cell between adjacent panes. Draw only that shared seam,
-// with whitespace around the outside of the workspace.
+// Roomy themed layouts can outline panes using their existing reserved cells.
+// Keep the single shared divider when any pane cannot fit an outline.
+func (u *workspaceUI) framePanes() bool {
+	if u.width < 72 || u.geometry.Narrow || u.theme.Workspace.TerminalDefaults {
+		return false
+	}
+	return !slices.ContainsFunc(u.geometry.Panes, func(p buffer.Placement) bool { return !insetPane(p.Rect) })
+}
+
 func (u *workspaceUI) paintPaneDividers(screen uv.Screen) {
 	area := u.contentArea()
 	stroke := uv.Cell{Content: u.ownedText("│"), Width: 1, Style: u.style("divider")}
@@ -611,10 +646,18 @@ func (u *workspaceUI) paintPaneDividers(screen uv.Screen) {
 	}
 }
 
-func (u *workspaceUI) paintPaneHeading(screen uv.Screen, place buffer.Placement) {
+func (u *workspaceUI) paintPaneHeading(screen uv.Screen, place buffer.Placement, framed bool) {
 	r := place.Rect
 	if paneContentRect(r) == r {
 		return
+	}
+	focused := place.PaneID == u.focus && !u.sidebarFocused
+	if framed {
+		kind := "divider"
+		if focused {
+			kind = "pane-frame-active"
+		}
+		u.paintBox(screen, r, kind)
 	}
 	left, state, origin := u.paneHeading(place)
 	// An ordinary solo pane already has a tab label above it.
@@ -622,13 +665,23 @@ func (u *workspaceUI) paintPaneHeading(screen uv.Screen, place buffer.Placement)
 		return
 	}
 	kind, action := "pane-heading", ""
-	if place.PaneID == u.focus && !u.sidebarFocused {
+	if focused {
 		kind = "pane-heading-active"
 		if origin != "" && !u.readOnly {
 			if key := u.keyHint("pane.return"); key != "palette" {
 				action = key + " return"
 			}
 		}
+	}
+	if framed {
+		kind = "muted"
+		if focused {
+			kind = "pane-title-active"
+		}
+		inner := buffer.Rect{X: r.X + 1, Y: r.Y, Width: r.Width - 2}
+		title := " " + left + " "
+		u.writeChromeRow(screen, inner, title, u.paneDetail(inner.Width, title, state, origin, action), kind)
+		return
 	}
 	pad := 0
 	if insetPane(r) {
@@ -646,10 +699,10 @@ func (u *workspaceUI) paintPaneNotice(screen uv.Screen, rect buffer.Rect, title,
 	}
 	x := rect.X + min(3, max(0, rect.Width/12))
 	width := max(0, rect.Width-(x-rect.X)*2)
-	lines := wrapChrome(u.ownedText(title), width)
+	lines := wrapChrome(ansi.Wrap(u.ownedText(title), width, ""), width)
 	var hints []string
 	if detail != "" {
-		hints = wrapChrome(u.ownedText(detail), width)
+		hints = wrapChrome(ansi.Wrap(u.ownedText(detail), width, ""), width)
 	}
 	// Keep an action hint visible even when a diagnostic needs several lines.
 	lineCount := min(len(lines), max(1, rect.Height-2))
@@ -666,6 +719,14 @@ func (u *workspaceUI) paintPaneNotice(screen uv.Screen, rect buffer.Rect, title,
 		u.chrome(screen, x, y+lineCount+1+i, width, hints[i], "muted")
 	}
 }
+
+func (u *workspaceUI) footerInstructions(full, compact string) string {
+	if ansi.StringWidth(u.ownedText(full+u.keyHint("help")+" Keys"))+6 > u.width {
+		return compact
+	}
+	return full
+}
+
 func (u *workspaceUI) placeholderText(id string) (string, string) {
 	for _, b := range u.data.Buffers.Buffers {
 		for _, loan := range b.Buffer.Loans {

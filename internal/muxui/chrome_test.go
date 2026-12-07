@@ -147,12 +147,25 @@ func TestTabsUseOneLabelAndPreserveCustomNames(t *testing.T) {
 	}
 }
 
+func TestOriginalTabLabelSurvivesMovingItsPane(t *testing.T) {
+	u := navigationFixture()
+	u.data.Programs = []core.NativeProgram{{TerminalID: "aagent", Label: "codex"}, {TerminalID: "aeditor", Label: "nvim"}}
+	tab := buffer.Tab{ID: "tab_open_0", Name: "Agent", Root: "split", Nodes: []buffer.Node{
+		{ID: "split", Kind: "split", Children: []string{"editor", "pane_open_0"}},
+		{ID: "editor", Kind: "pane", TerminalID: "aeditor"},
+		{ID: "pane_open_0", Kind: "pane", TerminalID: "aagent"},
+	}}
+	if got := u.tabLabel(tab); got != "Codex" {
+		t.Fatalf("moving the original pane changed the tab label to %q", got)
+	}
+}
+
 func TestWorkspaceBarMeasuresRenderedLabelsBeforeSharingARow(t *testing.T) {
 	u, screen := visualFixture(t, 72, 32, "dark")
 	u.sidebarVisible = false
 	u.paintChrome(screen)
 	bar := screenLine(screen, 0)
-	if u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "3 Shell") {
+	if u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.HasSuffix(strings.TrimRight(bar, " "), "Shell 3") {
 		t.Fatalf("short breadcrumb and tabs should share the row: %q", bar)
 	}
 	u.width = 96
@@ -165,7 +178,7 @@ func TestWorkspaceBarMeasuresRenderedLabelsBeforeSharingARow(t *testing.T) {
 	}
 	u.saved().Buffer.Tabs = tabs
 	u.paintChrome(screen)
-	if u.headerRows() != 2 || !strings.Contains(screenLine(screen, 1), "4 Program") {
+	if u.headerRows() != 2 || !strings.Contains(screenLine(screen, 1), "Program 4") {
 		t.Fatalf("long tab labels should have a dedicated row: %q", screenLine(screen, 1))
 	}
 }
@@ -198,14 +211,14 @@ func TestCollapsedSplitShowsTheActualProgram(t *testing.T) {
 		u.zoom, u.geometry.Narrow = zoom, !zoom
 		place := placementByID(u.geometry, u.focus)
 		u.geometry.Panes = []buffer.Placement{place}
-		u.paintPaneHeading(screen, place)
+		u.paintPaneHeading(screen, place, false)
 		if !strings.Contains(screenLine(screen, place.Rect.Y), "Nvim") {
 			t.Fatalf("zoom=%t: collapsed split lost its Nvim title", zoom)
 		}
 	}
 }
 
-func TestRoomyHeaderAndBorrowedPaneExposeDistinctContext(t *testing.T) {
+func TestRoomyHeaderAndBorrowedPaneExposeContext(t *testing.T) {
 	u, screen := visualFixture(t, 140, 40, "dark")
 	place := placementByID(u.geometry, u.focus)
 	for i := range u.data.Buffers.Buffers {
@@ -213,10 +226,11 @@ func TestRoomyHeaderAndBorrowedPaneExposeDistinctContext(t *testing.T) {
 			u.data.Buffers.Buffers[i].Buffer.Loans = []buffer.Loan{{TerminalID: place.TerminalID, Source: buffer.Location{WorkspaceID: "b"}}}
 		}
 	}
-	u.paintChrome(screen)
-	u.paintPaneHeading(screen, place)
-	if u.headerRows() != 2 || !strings.Contains(screenLine(screen, 0), "feat/native-mux") || strings.Contains(screenLine(screen, 0), "1 Codex") || !strings.Contains(screenLine(screen, 1), "1 Codex") {
-		t.Fatal("roomy workspace did not give worktree and tabs distinct rows")
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if bar := screenLine(screen, 0); u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "Codex 1") || !strings.HasSuffix(strings.TrimRight(bar, " "), "Shell 3") {
+		t.Fatalf("roomy workspace did not right-align tabs beside the worktree: %q", bar)
 	}
 	if row := screenLine(screen, place.Rect.Y); !strings.Contains(row, "supertree/fix/keyboard") || !strings.Contains(row, "M-u return") {
 		t.Fatal("focused loan lost its provenance or return action", row)
@@ -242,6 +256,9 @@ func TestPickerKeepsQueryPositionWhenResultsChange(t *testing.T) {
 	if initialY != filteredY || initialY != noResultsY {
 		t.Fatalf("query moved while filtering: %d, %d, %d", initialY, filteredY, noResultsY)
 	}
+	if initialY > u.height/3 {
+		t.Fatalf("picker query should stay near the top, got row %d", initialY)
+	}
 }
 
 func TestCompactReviewKeepsBranchBeforeCreate(t *testing.T) {
@@ -254,6 +271,25 @@ func TestCompactReviewKeepsBranchBeforeCreate(t *testing.T) {
 	}
 }
 
+func TestCompactFooterKeepsFocusAndExitKeys(t *testing.T) {
+	t.Setenv("ST_ASCII", "")
+	u, screen := visualFixture(t, 42, 18, "dark")
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if footer := screenLine(screen, u.height-1); !strings.Contains(footer, "M-h / M-l focus") {
+		t.Fatalf("compact pane guidance was clipped: %q", footer)
+	}
+	u, screen = visualFixture(t, 26, 16, "dark")
+	u.sidebarFocused, u.sidebarSelection = true, "b"
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if footer := screenLine(screen, u.height-1); !strings.Contains(footer, "Enter · Esc") {
+		t.Fatalf("compact sidebar lost the way back to the workspace: %q", footer)
+	}
+}
+
 func TestLongLoanOriginLeavesProcessStateVisible(t *testing.T) {
 	u, screen := visualFixture(t, 120, 32, "dark")
 	place := placementByID(u.geometry, u.focus)
@@ -261,14 +297,14 @@ func TestLongLoanOriginLeavesProcessStateVisible(t *testing.T) {
 	owner.Label = "feat/" + strings.Repeat("loan-source-", 12)
 	u.workspaces["b"] = owner
 	u.saved().Buffer.Loans = []buffer.Loan{{TerminalID: place.TerminalID, Source: buffer.Location{WorkspaceID: "b"}}}
-	u.paintPaneHeading(screen, place)
+	u.paintPaneHeading(screen, place, u.framePanes())
 	if title := screenLine(screen, place.Rect.Y); !strings.Contains(title, "feat/loan-source-") || !strings.Contains(title, u.ellipsis()) {
 		t.Fatalf("running loan source should truncate in place: %q", title)
 	}
 	info := &u.panes[place.PaneID].snapshot.Info
 	exit := 1
 	info.State, info.ExitCode = "exited", &exit
-	u.paintPaneHeading(screen, place)
+	u.paintPaneHeading(screen, place, u.framePanes())
 	if title := screenLine(screen, place.Rect.Y); !strings.Contains(title, "exited 1") {
 		t.Fatalf("long loan origin hid process exit state: %q", title)
 	}
@@ -337,7 +373,7 @@ func TestWorkspaceHeadersReserveChildRowsAndPreserveExplicitColors(t *testing.T)
 		}
 	}
 	bar := screenLine(s, u.tabRow())
-	if !strings.Contains(bar, "1 Codex") || strings.Contains(strings.ToLower(bar), "agent") {
+	if !strings.Contains(bar, "Codex 1") || strings.Contains(strings.ToLower(bar), "agent") {
 		t.Fatal("active tab must show only its number and program label")
 	}
 	if u.headerRows() != 1 || !strings.Contains(bar, "supertree / feat/native-mux") {
@@ -359,13 +395,13 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 		u := navigationFixture()
 		theme := uitheme.Named(name)
 		u.theme = &theme
-		for _, kind := range []string{"text", "surface", "rail", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected", "pane-heading", "pane-heading-active", "worktree-current", "picker-header", "picker-placeholder"} {
+		for _, kind := range []string{"text", "surface", "rail", "rail-title", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected", "pane-heading", "pane-heading-active", "pane-title-active", "worktree-current", "picker-header", "picker-placeholder"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 4.5 {
 				t.Errorf("%s %s: contrast %.2f < 4.5", name, kind, ratio)
 			}
 		}
-		for _, kind := range []string{"divider", "surface-border", "overlay-border"} {
+		for _, kind := range []string{"divider", "surface-border", "overlay-border", "pane-frame-active"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 3 {
 				t.Errorf("%s %s: contrast %.2f < 3", name, kind, ratio)
@@ -387,23 +423,28 @@ func TestWorkspaceKeepsRepositoryNeutralAndFocusDistinct(t *testing.T) {
 			t.Errorf("%s: repository heading used a competing accent", name)
 		}
 		bar := screenLine(screen, u.tabRow())
-		at := strings.Index(bar, "1 Codex")
+		at := strings.Index(bar, "Codex 1")
 		if at < 0 || !sameColor(screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Fg, chromeColor(p.Accent)) {
 			t.Errorf("%s: active tab lost the workspace focus accent", name)
 		}
 		for _, pane := range u.geometry.Panes {
-			header := screen.CellAt(pane.Rect.X+2, pane.Rect.Y)
+			r := pane.Rect
+			header := screen.CellAt(r.X+2, r.Y)
 			focused := pane.PaneID == u.focus
-			if (header.Content == "●") != focused || sameColor(header.Style.Bg, chromeColor(p.Selection)) != focused {
+			if (header.Content == "●") != focused || sameColor(header.Style.Fg, chromeColor(p.Accent)) != focused {
 				t.Errorf("%s: pane %s lost its heading focus treatment", name, pane.PaneID)
 			}
-			if gutter := screen.CellAt(pane.Rect.X, pane.Rect.Y+1); gutter.Content == "│" {
-				t.Errorf("%s: pane %s drew an extra border in the content gutter", name, pane.PaneID)
+			edge := p.Border
+			if focused {
+				edge = p.Focus
+			}
+			if gutter := screen.CellAt(r.X, r.Y+1); gutter.Content != "│" || !sameColor(gutter.Style.Fg, chromeColor(edge)) {
+				t.Errorf("%s: pane %s lost its outline", name, pane.PaneID)
 			}
 		}
 		first := u.geometry.Panes[0].Rect
-		if seam := screen.CellAt(first.X+first.Width, first.Y+1); seam.Content != "│" || !sameColor(seam.Style.Fg, chromeColor(p.Border)) {
-			t.Errorf("%s: split lost its shared divider", name)
+		if seam := screen.CellAt(first.X+first.Width, first.Y+1); strings.TrimSpace(seam.Content) != "" {
+			t.Errorf("%s: framed panes did not keep a clear gap", name)
 		}
 	}
 }
@@ -598,7 +639,7 @@ func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
 		}
 	}
 	bar := screenLine(screen, u.tabRow())
-	at := strings.Index(bar, "1 Codex")
+	at := strings.Index(bar, "Codex 1")
 	if at < 0 || screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Attrs&uv.AttrReverse == 0 {
 		t.Fatal("terminal palette mode lost its visible focus treatment")
 	}

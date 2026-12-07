@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/terminal"
 )
@@ -39,10 +38,11 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 		t.Fatal(err)
 	}
 	rect := final.Rect
-	seamX, centerY := rect.X-1, rect.Y+rect.Height/2
-	startCell := screen.CellAt(seamX, centerY)
-	if startCell.Content != "│" || startCell.Style.Attrs&uv.AttrBold == 0 || screen.CellAt(rect.X, centerY).Content == "│" {
-		t.Fatal("motion must highlight the shared divider without drawing another line")
+	edgeX, centerY := rect.X, rect.Y+rect.Height/2
+	startCell := screen.CellAt(edgeX, centerY)
+	accent := chromeColor(u.theme.Workspace.Accent)
+	if startCell.Content != "│" || !sameColor(startCell.Style.Fg, accent) || screen.CellAt(edgeX-1, centerY).Content == "│" {
+		t.Fatal("motion must highlight the outline without drawing another line")
 	}
 	child := paneContentRect(rect)
 	text, style := screen.CellAt(child.X, child.Y+1).Content, screen.CellAt(child.X, child.Y+1).Style
@@ -51,9 +51,9 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 	if err := u.paint(); err != nil {
 		t.Fatal(err)
 	}
-	if screen.CellAt(seamX, centerY).Style.Attrs&uv.AttrBold == 0 ||
-		screen.CellAt(seamX, rect.Y+rect.Height/4).Style.Attrs&uv.AttrBold != 0 {
-		t.Fatal("divider accent did not settle toward the same center")
+	if !sameColor(screen.CellAt(edgeX, centerY).Style.Fg, accent) ||
+		sameColor(screen.CellAt(edgeX, rect.Y+rect.Height/4).Style.Fg, accent) {
+		t.Fatal("outline accent did not settle toward the same center")
 	}
 	cell := screen.CellAt(child.X, child.Y+1)
 	if cell.Content != text || cell.Style != style {
@@ -83,7 +83,7 @@ func TestMotionWaitsForItsTargetAndKeepsSoloCueInsideHeading(t *testing.T) {
 		t.Fatal("ready target should be sufficient for motion")
 	}
 	u.motion.advance(time.Now(), true)
-	u.paintPaneMotion(screen, place)
+	u.paintPaneMotion(screen, place, false)
 	if screen.CellAt(place.Rect.X+8, place.Rect.Y).Style.Underline == 0 ||
 		screen.CellAt(place.Rect.X+place.Rect.Width-1, place.Rect.Y+2).Content == "│" {
 		t.Fatal("solo return must use the heading and leave outer edges clear")

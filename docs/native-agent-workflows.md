@@ -59,10 +59,12 @@ reading notes.
 ## See which worktree needs you
 
 Add `activity` to the grant's `--allow` list. In native mode, recent reports
-appear on the worktree's sidebar row. Open **Worktree activity** from the
-action palette to see input requests first, then press Enter to switch to a
-worktree. A stopped turn shows **Turn done**. Reports expire after 30 minutes
-or when the control daemon restarts. Saved handoffs are durable.
+appear on the worktree's sidebar row. If the label would crowd the branch name,
+the sidebar shows a short marker, such as `!` for **Needs input**. Open
+**Worktree activity** from the action palette to see input requests first, then
+press Enter to switch to a worktree. A stopped turn shows **Turn done**. Reports
+expire after 30 minutes or when the control daemon restarts. Saved handoffs are
+durable.
 Bind `agent.activity` or `handoff.review` in native `[bindings]` for direct
 keyboard access.
 

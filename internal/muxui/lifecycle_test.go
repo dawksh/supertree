@@ -333,8 +333,8 @@ func TestWorktreePickerShortcutAndDuplicateWizardBranch(t *testing.T) {
 	press(u, uv.KeyEnter, 0)
 	u.pickerQuery("main")
 	press(u, uv.KeyEnter, 0)
-	if u.menu.step != "2/5" || u.menu.query != "main" || !strings.Contains(u.menu.notice, "already has a worktree") {
-		t.Fatal("duplicate branch passed the name prompt or lost the user's input")
+	if u.menu.step != "2/5" || u.menu.query != "main" || !strings.Contains(u.menu.notice, "Branch already open") {
+		t.Fatalf("duplicate branch changed the prompt or lost its validation: step %q, query %q, notice %q", u.menu.step, u.menu.query, u.menu.notice)
 	}
 }
 
