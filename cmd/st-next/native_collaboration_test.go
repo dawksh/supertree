@@ -72,6 +72,7 @@ cwd = "."
 	run("git", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "new base", "--allow-empty")
 	head := strings.TrimSpace(string(run("git", repo, "rev-parse", "HEAD")))
 	run("git", repo, "branch", "preexisting")
+	run("git", repo, "worktree", "add", "-qb", "unrelated", filepath.Join(base, "unrelated"))
 	write(filepath.Join(repo, ".supertree"), `ST_PRE_CREATE='
   if [ "$ST_TREE_BRANCH" = feature ]; then git branch -f setup-base main; fi'
 ST_POST_CREATE='
@@ -103,7 +104,7 @@ ST_POST_CREATE='
 		return out
 	}
 	credential := filepath.Join(base, "grant")
-	grantRaw := run(binary, repo, "native", "agent", "grant", "--grant-file", credential, "--allow", "inspect,create,launch,handoff,cancel,output", "--recipes", "worker")
+	grantRaw := run(binary, repo, "native", "agent", "grant", "--grant-file", credential, "--allow", "inspect,create,launch,handoff,cancel,output,scratchpad-read", "--recipes", "worker")
 	var grant struct {
 		ID          string
 		WorkspaceID string `json:"workspace_id"`
@@ -194,6 +195,55 @@ ST_POST_CREATE='
 	tool("agent_create", create, &tree, "")
 	if tree.Setup != "ready" || tree.WorkspaceID != originalWorkspace || tree.Path != moved || tree.Branch != "renamed-feature" {
 		t.Fatalf("replayed worktree identity after move: %#v", tree)
+	}
+	var snapshot workspace.Snapshot
+	if err := json.Unmarshal(admin("workspace.inspect", struct{}{}), &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var unrelatedID string
+	for _, w := range snapshot.Workspaces {
+		if w.Branch == "unrelated" {
+			unrelatedID = w.ID
+			break
+		}
+	}
+	if unrelatedID == "" {
+		t.Fatal("unrelated worktree was not discovered")
+	}
+	padID := "pad_" + strings.Repeat("a", 32)
+	for _, note := range []core.ScratchpadCreate{
+		{WorkspaceID: grant.WorkspaceID, ID: padID, Title: "Main notes", Text: "main context"},
+		{WorkspaceID: tree.WorkspaceID, ID: padID, Title: "Delegated notes", Text: "delegated context"},
+		{WorkspaceID: unrelatedID, ID: padID, Title: "Unrelated notes", Text: "unrelated context"},
+	} {
+		admin("scratchpad.create", note)
+	}
+	var listed struct {
+		Scratchpads []core.ScratchpadInfo `json:"scratchpads"`
+	}
+	tool("agent_scratchpad_list", struct{}{}, &listed, "")
+	if len(listed.Scratchpads) != 1 || listed.Scratchpads[0] != (core.ScratchpadInfo{ID: padID, Title: "Main notes", Revision: 1}) {
+		t.Fatalf("wrong scratchpad list: %#v", listed)
+	}
+	var note core.Scratchpad
+	tool("agent_scratchpad_read", map[string]string{"id": padID}, &note, "")
+	if note.Text != "main context" || note.Revision != 1 {
+		t.Fatalf("wrong default checkout or scratchpad revision: %#v", note)
+	}
+	tool("agent_scratchpad_read", core.ScratchpadArgs{WorkspaceID: tree.WorkspaceID, ID: padID}, &note, "")
+	if note.Text != "delegated context" {
+		t.Fatalf("wrong delegated scratchpad: %#v", note)
+	}
+	tool("agent_scratchpad_list", core.InspectArgs{WorkspaceID: unrelatedID}, nil, "capability_denied")
+	tool("agent_scratchpad_read", core.ScratchpadArgs{WorkspaceID: unrelatedID, ID: padID}, nil, "capability_denied")
+	edit, err := json.Marshal(core.ScratchpadSave{WorkspaceID: grant.WorkspaceID, ID: padID, ExpectedRevision: 1, Text: "agent edit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rpc.CallNativeAgent(ctx, socket, token, "scratchpad.save", edit)
+	var denied *command.Error
+	if !errors.As(err, &denied) || denied.Code != "capability_denied" {
+		t.Fatalf("scratchpad read grant did not deny a save: %v", err)
 	}
 	changed := create
 	changed.Base = "HEAD"
@@ -299,6 +349,7 @@ ST_POST_CREATE='
 	for _, check := range []struct{ method, args string }{
 		{"agent.inspect", fmt.Sprintf(`{"workspace_id":%q}`, tree.WorkspaceID)},
 		{"agent.create", `{}`}, {"daemon.stop", `{}`}, {"terminal.launch", `{}`}, {"agent.grant", `{}`},
+		{"agent.scratchpad.list", `{}`}, {"agent.scratchpad.read", fmt.Sprintf(`{"id":%q}`, padID)},
 	} {
 		_, err := rpc.Call(ctx, socket, check.method, json.RawMessage(check.args), rpc.Meta{AgentGrant: secondToken, Actor: "cli"})
 		var coded *command.Error
@@ -381,6 +432,7 @@ ST_POST_CREATE='
 		t.Fatal("revoked session still lists tools")
 	}
 	tool("agent_status", target, nil, "capability_denied")
+	tool("agent_scratchpad_read", map[string]string{"id": padID}, nil, "capability_denied")
 	nextCredential := filepath.Join(base, "handoff-continuation")
 	var nextGrant struct{ ID string }
 	if err := json.Unmarshal(run(binary, tree.Path, "native", "agent", "grant", "--grant-file", nextCredential, "--allow", "inspect,handoff"), &nextGrant); err != nil {
