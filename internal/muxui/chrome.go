@@ -477,9 +477,9 @@ func paneContentRect(rect buffer.Rect) buffer.Rect {
 	return rect
 }
 
-func paneTerminalSize(rect buffer.Rect) buffer.Size {
+func paneTerminalSize(rect buffer.Rect, columns int) buffer.Size {
 	content := paneContentRect(rect)
-	return buffer.Size{Width: max(2, min(content.Width, terminal.MaxColumns)), Height: max(2, min(content.Height, terminal.MaxRows))}
+	return buffer.Size{Width: max(2, min(content.Width, columns)), Height: max(2, min(content.Height, terminal.MaxRows))}
 }
 func (u *workspaceUI) terminalInfo(id string) terminal.Info {
 	for _, info := range u.data.Host.Terminals {

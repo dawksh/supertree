@@ -996,6 +996,7 @@ func (u *workspaceUI) reconcile() {
 	if u.motion.kind != 0 && placementByID(geometry, u.motion.target.PaneID) != u.motion.target {
 		u.motion = paneMotion{}
 	}
+	columns := u.data.Host.ScreenColumnLimit()
 	wanted := map[string]bool{}
 	for _, place := range geometry.Panes {
 		if place.Placeholder {
@@ -1038,7 +1039,7 @@ func (u *workspaceUI) reconcile() {
 				view = u.view.Claim.Token
 			}
 			if !u.readOnly && info.State == "running" {
-				size := paneTerminalSize(place.Rect)
+				size := paneTerminalSize(place.Rect, columns)
 				p.desiredResize = 1
 				p.initialSize = paneInput{width: size.Width, height: size.Height, resizeID: 1}
 				p.initialHost = u.data.Host
@@ -1048,8 +1049,8 @@ func (u *workspaceUI) reconcile() {
 		} else if p.placement.Rect != place.Rect {
 			oldRect := p.placement.Rect
 			p.placement = place
-			size := paneTerminalSize(place.Rect)
-			if !u.readOnly && info.State == "running" && paneTerminalSize(oldRect) != size {
+			size := paneTerminalSize(place.Rect, columns)
+			if !u.readOnly && info.State == "running" && paneTerminalSize(oldRect, columns) != size {
 				if !p.resize(size.Width, size.Height) {
 					p.placement.Rect = oldRect
 					u.message = "Pane input queue is full; resize pending"
@@ -1861,6 +1862,12 @@ func (u *workspaceUI) paint() error {
 	}
 	if u.placementNotice != "" && footer == "" {
 		footer = u.placementNotice
+	}
+	if footer == "" && u.panes[u.focus] != nil {
+		limit := u.data.Host.ScreenColumnLimit()
+		if paneContentRect(placementByID(u.geometry, u.focus).Rect).Width > limit {
+			footer = fmt.Sprintf("Host pane width limit · %d columns", limit)
+		}
 	}
 	if u.message != "" {
 		footer = u.message

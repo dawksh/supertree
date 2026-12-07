@@ -19,6 +19,7 @@ func TestOuterResizeBoundsReportedPTYGeometry(t *testing.T) {
 	o := &outer{output: slave, screen: uv.NewTerminalScreen(io.Discard, uv.Environ{"TERM=xterm-256color"})}
 	for _, size := range []struct{ columns, rows, width, height uint16 }{
 		{65535, 65535, terminal.MaxColumns*2 + 1, terminal.MaxRows*2 + 2},
+		{640, 72, 640, 72},
 		{120, 36, 120, 36},
 		{1, 1, 1, 1},
 	} {

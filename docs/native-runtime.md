@@ -252,10 +252,14 @@ st native open --native-state /absolute/private/scale-native
 For an existing namespace, drain admission and explicitly stop its programs and
 host first; configuration refuses a live host. Admission reserves 64 MiB per
 retained emulator, including lost/stopped definitions. This is a conservative
-reservation, not a hard process-RSS or child-memory cap. Screen bounds remain
-2–240 columns × 2–100 rows, 256 history lines, and 256 UTF-8 bytes per grapheme.
-Both clients cap outer renderer allocation at 481×202 cells; larger terminal
-windows clip the working surface.
+reservation rather than a process-RSS or child-memory cap. New hosts support
+2–480 columns × 2–100 rows per pane, with up to 256 history lines and 256 UTF-8
+bytes per grapheme. Panes wider than 240 columns trade history depth for width
+to keep the history cell budget bounded. Both clients cap the outer renderer
+at 961×202 cells.
+Clients keep the 240-column limit with an older loaded host. The workspace
+shows the limit when it affects the focused pane. The host gains wide pane
+support when it is next started with the updated binary.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified
 Unicode, legacy modifier-key, bounded mode-table, alternate-history and scroll-margin patch; its MIT notice is

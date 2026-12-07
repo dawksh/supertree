@@ -74,14 +74,14 @@ func TestAttachmentInputResizeReadOnlyAndReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	nextSnapshot(t, a, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "GOT:界 é 👩‍💻") })
-	geometry, err := a.Resize(context.Background(), 90, 30)
+	geometry, err := a.Resize(context.Background(), 320, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resized := nextSnapshot(t, a, func(f Snapshot) bool {
-		return f.Screen.Geometry >= geometry && f.Screen.Columns == 90 && f.Screen.Height == 30
+		return f.Screen.Geometry >= geometry && f.Screen.Columns == 320 && f.Screen.Height == 30
 	})
-	if len(resized.Screen.Cells) != 2700 {
+	if len(resized.Screen.Cells) != 320*30 {
 		t.Fatal("partial snapshot published")
 	}
 	if extra, err := DialAttachment(context.Background(), dir, target, false); err == nil {
@@ -98,7 +98,7 @@ func TestAttachmentInputResizeReadOnlyAndReconnect(t *testing.T) {
 	assertCode(t, readOnly.SendInput(context.Background(), nil, "forbidden\r", true), "read_only")
 	_, err = readOnly.Resize(context.Background(), 40, 10)
 	assertCode(t, err, "read_only")
-	nextSnapshot(t, readOnly, func(f Snapshot) bool { return f.Screen.Columns == 90 && f.Screen.Height == 30 })
+	nextSnapshot(t, readOnly, func(f Snapshot) bool { return f.Screen.Columns == 320 && f.Screen.Height == 30 })
 	a.Close()
 	a = attachWriter(t, dir, target)
 	nextSnapshot(t, a, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "GOT:界 é 👩‍💻") })

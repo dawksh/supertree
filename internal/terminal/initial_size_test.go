@@ -12,7 +12,7 @@ import (
 func TestInitialAttachmentGeometryPreservesWriterAndProgram(t *testing.T) {
 	dir, status, launch, original := attachFixture(t, "exec cat")
 	target := Target{launch.TerminalID, launch.Generation}
-	a, err := DialManagedAttachmentSized(context.Background(), dir, target, false, "", 0, 90, 30)
+	a, err := DialManagedAttachmentSized(context.Background(), dir, target, false, "", 0, MaxColumns, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,7 +21,7 @@ func TestInitialAttachmentGeometryPreservesWriterAndProgram(t *testing.T) {
 		t.Fatal("new host did not acknowledge the initial geometry")
 	}
 	first := nextSnapshot(t, a, func(Snapshot) bool { return true })
-	if first.Screen.Columns != 90 || first.Screen.Height != 30 || first.Screen.Geometry != a.Attached.Geometry || len(first.Screen.Cells) != 2700 {
+	if first.Screen.Columns != MaxColumns || first.Screen.Height != 30 || first.Screen.Geometry != a.Attached.Geometry || len(first.Screen.Cells) != MaxColumns*30 {
 		t.Fatal("first snapshot used obsolete or partial geometry", first.Screen.Columns, first.Screen.Height)
 	}
 	if other, err := DialManagedAttachmentSized(context.Background(), dir, target, false, "", 0, 40, 10); err == nil {
@@ -32,8 +32,34 @@ func TestInitialAttachmentGeometryPreservesWriterAndProgram(t *testing.T) {
 	}
 	inspection := mustCall(t, dir, Request{Op: "screen", Epoch: status.Epoch, Target: &target, Rows: 1})
 	current := mustCall(t, dir, Request{Op: "inspect", Epoch: status.Epoch, Target: &target}).Info
-	if inspection.Screen.Columns != 90 || inspection.Screen.Height != 30 || current.PID != original.PID {
+	if inspection.Screen.Columns != MaxColumns || inspection.Screen.Height != 30 || current.PID != original.PID {
 		t.Fatal("refused attachment changed geometry or replaced program")
+	}
+	// A v1 viewer that lacks wide-screen negotiation still receives a valid
+	// snapshot while the modern writer keeps the actual PTY wide.
+	conn, hello, err := dialHost(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err = conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err = writeFrame(conn, Request{Version: ProtocolVersion, Namespace: hello.Namespace, Epoch: hello.Epoch, Op: "attach", Target: &target, ReadOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"attached", "snapshot_begin", "snapshot_chunk"} {
+		var response Response
+		if err = readFrame(conn, &response, MaxMessage); err != nil || response.Event != event {
+			t.Fatalf("legacy attach expected %q, got %q: %v", event, response.Event, err)
+		}
+		if event != "attached" && (response.Screen == nil || response.Screen.Columns != legacyMaxColumns) {
+			t.Fatalf("legacy viewer got an incompatible frame at %s", event)
+		}
+	}
+	inspection = mustCall(t, dir, Request{Op: "screen", Epoch: status.Epoch, Target: &target, Rows: 1})
+	if inspection.Screen.Columns != MaxColumns {
+		t.Fatal("legacy read-only attachment resized the wide terminal")
 	}
 }
 
@@ -99,9 +125,9 @@ func TestInitialGeometryAdmissionFailureDoesNotResize(t *testing.T) {
 		}
 		defer unsubscribe()
 	}
-	_, _, _, _, err = p.subscribeSized(Info{}, &Size{Columns: 90, Rows: 30})
+	_, _, _, _, err = p.subscribeSized(Info{}, &Size{Columns: 90, Rows: 30}, MaxColumns)
 	assertCode(t, err, "resource_limit")
-	frame, _, err := p.capture(Info{}, true)
+	frame, _, err := p.capture(Info{}, true, MaxColumns)
 	if err != nil || frame.Columns != definition.Columns || frame.Height != definition.Rows || frame.Geometry != 1 {
 		t.Fatal("refused subscription resized the existing terminal", frame.Columns, frame.Height, frame.Geometry, err)
 	}
@@ -143,14 +169,14 @@ func TestInitialGeometryFallsBackWithoutNewFieldsForOlderHost(t *testing.T) {
 			return
 		}
 		var resize Request
-		if readFrame(conn, &resize, MaxRequest) != nil || resize.Op != "resize" || resize.Resize == nil || resize.Resize.Columns != 90 || resize.Resize.Rows != 30 {
+		if readFrame(conn, &resize, MaxRequest) != nil || resize.Op != "resize" || resize.Resize == nil || resize.Resize.Columns != legacyMaxColumns || resize.Resize.Rows != 30 {
 			return
 		}
 		_ = writeFrame(conn, Response{Event: "ack", Ack: &Ack{Number: resize.Resize.Number, Geometry: 3}})
 		var closed Request
 		_ = readFrame(conn, &closed, MaxRequest)
 	}()
-	a, err := DialManagedAttachmentSized(context.Background(), dir, Target{"legacy", 1}, false, "", 0, 90, 30)
+	a, err := DialManagedAttachmentSized(context.Background(), dir, Target{"legacy", 1}, false, "", 0, MaxColumns, 30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +191,10 @@ func TestInitialGeometryFallsBackWithoutNewFieldsForOlderHost(t *testing.T) {
 	if _, exists := request["screen_runs"]; exists {
 		t.Fatal("sent an unnegotiated screen codec field to an older strict host")
 	}
-	geometry, err := a.Resize(context.Background(), 90, 30)
+	if _, exists := request["wide_screen"]; exists {
+		t.Fatal("sent an unnegotiated wide screen field to an older strict host")
+	}
+	geometry, err := a.Resize(context.Background(), MaxColumns, 30)
 	if err != nil || geometry != 3 {
 		t.Fatal("older host's normal resize fallback failed", geometry, err)
 	}
