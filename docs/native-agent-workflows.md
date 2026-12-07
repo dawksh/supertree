@@ -56,6 +56,33 @@ exact reference, select the note in the [Scratchpads picker](native.md#scratchpa
 and press Tab to see its ID. Revoke the grant when you want the harness to stop
 reading notes.
 
+## See which worktree needs you
+
+Add `activity` to the grant's `--allow` list. In native mode, recent reports
+appear on the worktree's sidebar row. Open **Worktree activity** from the
+action palette to see input requests first, then press Enter to switch to a
+worktree. A stopped turn shows **Turn done**. Reports expire after 30 minutes
+or when the control daemon restarts. Saved handoffs are durable.
+Bind `agent.activity` or `handoff.review` in native `[bindings]` for direct
+keyboard access.
+
+For automatic reports, run `st native agent hook-config codex` or
+`st native agent hook-config claude` to print the provider's hook JSON.
+Append the generated handlers to the existing event arrays in your
+[Codex hook settings](https://developers.openai.com/codex/hooks) or
+[Claude Code hook settings](https://code.claude.com/docs/en/hooks). In Codex,
+review the new handlers in `/hooks` before trusting them. Start the harness
+with `--status-hooks` after `harness` and before `--`.
+
+```sh
+st native agent harness --status-hooks --grant-file ~/.config/supertree/grants/feature -- codex
+```
+
+Each hook sends a worktree-scoped status update locally. Provider approvals
+still happen in the harness. Without a usable signal, the activity tool returns
+`unknown`. If your harness lacks hooks, an `activity` grant also exposes
+`agent_activity_report` and `agent_activity_inspect` for explicit status updates.
+
 ## Install the skill
 
 To make the workflow discoverable in Codex, save the shipped skill explicitly.
@@ -95,6 +122,12 @@ delegated checkout with `--allow inspect,handoff`. Use the revision from
 st native agent transfer-handoff --workspace "$workspace_id" \
   --to "$new_grant_id" --expected-revision "$handoff_revision"
 ```
+
+Use **Review agent work** in the action palette to browse saved handoffs across
+worktrees. In a handoff, press Tab to return to the field list, then choose
+**Read context scratchpad** when the agent supplied a saved note reference.
+The reader shows when the note has changed since the handoff. Choose **Open
+worktree** to go to the checkout you're reviewing.
 
 The new grant can update the handoff. Ownership of any terminal in that handoff
 stays with its original launch.

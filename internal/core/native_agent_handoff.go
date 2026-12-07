@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"slices"
 
@@ -9,17 +10,30 @@ import (
 )
 
 type AgentHandoffBody struct {
-	Intent          string   `json:"intent"`
-	Mode            string   `json:"mode"`
-	Summary         string   `json:"summary"`
-	ChangedFiles    []string `json:"changed_files"`
-	Commits         []string `json:"commits"`
-	Checks          []string `json:"checks"`
-	Blockers        []string `json:"blockers"`
-	Continue        string   `json:"continue"`
-	Provider        string   `json:"provider,omitempty"`
-	ContinuationID  string   `json:"continuation_id,omitempty"`
-	LaunchRequestID string   `json:"launch_request_id,omitempty"`
+	Intent          string             `json:"intent"`
+	Mode            string             `json:"mode"`
+	Summary         string             `json:"summary"`
+	ChangedFiles    []string           `json:"changed_files"`
+	Commits         []string           `json:"commits"`
+	Checks          []string           `json:"checks"`
+	Blockers        []string           `json:"blockers"`
+	Continue        string             `json:"continue"`
+	Provider        string             `json:"provider,omitempty"`
+	ContinuationID  string             `json:"continuation_id,omitempty"`
+	LaunchRequestID string             `json:"launch_request_id,omitempty"`
+	Scratchpad      *HandoffScratchpad `json:"scratchpad,omitempty"`
+}
+
+type HandoffScratchpad struct {
+	WorkspaceID string `json:"workspace_id"`
+	ID          string `json:"id"`
+	Revision    int64  `json:"revision"`
+}
+
+type AgentReview struct {
+	WorkspaceID string `json:"workspace_id"`
+	Path        string `json:"path"`
+	Label       string `json:"label"`
 }
 type AgentHandoffArgs struct {
 	WorkspaceID      string           `json:"workspace_id"`
@@ -73,7 +87,32 @@ func (c *Core) registerAgentWorkflows(r *command.Registry) error {
 	if err := command.Register(r, command.Definition{Name: "agent.handoff.submit", Version: 1, Description: "Save a revision-checked handoff for a delegated checkout.", Effects: []string{"handoff.save"}, SensitiveArguments: []string{"handoff"}, Repeatable: true}, c.submitAgentHandoff); err != nil {
 		return err
 	}
+	if err := command.Register(r, command.Definition{Name: "agent.handoff.list", Version: 1, Description: "List worktrees with a saved handoff for human review.", Effects: []string{"read"}, Repeatable: true}, c.listAgentReviews); err != nil {
+		return err
+	}
 	return command.Register(r, command.Definition{Name: "agent.handoff.transfer", Version: 1, Description: "Transfer a saved handoff to a new grant scoped directly to its checkout.", Effects: []string{"handoff.save"}, Repeatable: true}, c.transferAgentHandoff)
+}
+
+func (c *Core) listAgentReviews(ctx context.Context, _ struct{}) ([]AgentReview, error) {
+	docs, err := c.store.Documents(ctx, agentHandoffKind)
+	if err != nil {
+		return nil, err
+	}
+	reviews := make([]AgentReview, 0, len(docs))
+	for _, doc := range docs {
+		w, err := c.workspace(doc.ID)
+		if err != nil || w.State != "available" {
+			continue
+		}
+		var record agentHandoffRecord
+		if err := json.Unmarshal(doc.Data, &record); err != nil {
+			return nil, err
+		}
+		if record.Identity == w.IdentityKey {
+			reviews = append(reviews, AgentReview{WorkspaceID: w.ID, Path: w.Path, Label: w.Label})
+		}
+	}
+	return reviews, nil
 }
 
 func (c *Core) inspectAgentHandoff(ctx context.Context, args InspectArgs) (AgentHandoff, error) {
@@ -138,6 +177,24 @@ func (c *Core) submitAgentHandoff(ctx context.Context, args AgentHandoffArgs) (A
 	if (body.Provider != "" && !validAgentRef(body.Provider, 64)) ||
 		(body.ContinuationID != "" && (body.Provider == "" || !validAgentRef(body.ContinuationID, 256))) {
 		return AgentHandoff{}, agentError("invalid_arguments", "continuation IDs require a provider and must be bounded")
+	}
+	if ref := body.Scratchpad; ref != nil && !reflect.DeepEqual(current.Body.Scratchpad, ref) {
+		if ref.WorkspaceID == "" || ref.Revision < 1 {
+			return AgentHandoff{}, agentError("invalid_arguments", "scratchpad context requires its worktree, ID and saved revision")
+		}
+		if !slices.Contains(grant.Capabilities, agentScratchpadRead) {
+			return AgentHandoff{}, agentError("capability_denied", "scratchpad context requires a scratchpad-read grant")
+		}
+		if _, _, err := c.resolveAgentScope(ctx, ref.WorkspaceID, false); err != nil {
+			return AgentHandoff{}, err
+		}
+		note, err := c.readScratchpad(ctx, ScratchpadArgs{WorkspaceID: ref.WorkspaceID, ID: ref.ID})
+		if err != nil {
+			return AgentHandoff{}, err
+		}
+		if note.Revision != ref.Revision {
+			return AgentHandoff{}, agentError("conflict", "scratchpad changed; read the current revision before referencing it")
+		}
 	}
 	launchGrantID := ""
 	switch body.Mode {

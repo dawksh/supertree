@@ -125,6 +125,7 @@ type Core struct {
 	collaboration *collab.Manager
 	agents        *agent.Manager
 	observed      []workspace.Workspace
+	activity      map[activitySource]activityReport
 }
 
 func Open(ctx context.Context, options workspace.Options) (*Core, error) {

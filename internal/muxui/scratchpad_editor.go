@@ -67,7 +67,7 @@ func (e scratchpadEdit) run(ctx context.Context, socket string, input, output *o
 		defer cancel()
 		args := core.ScratchpadSave{WorkspaceID: e.args.WorkspaceID, ID: e.args.ID, ExpectedRevision: e.note.Revision, Text: text}
 		var saved core.Scratchpad
-		if err := scratchpadCall(saveCtx, socket, "scratchpad.save", args, &saved); err != nil {
+		if err := nativeUICall(saveCtx, socket, "scratchpad.save", args, &saved); err != nil {
 			return err.Error() + ". Recover the draft in Scratchpads"
 		}
 	}
