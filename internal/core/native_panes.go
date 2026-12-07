@@ -69,6 +69,7 @@ type NativeSession struct {
 	Buffers    Buffers               `json:"buffers"`
 	Host       terminal.Status       `json:"host"`
 	Bindings   []terminal.Binding    `json:"bindings"`
+	Activity   []WorkspaceActivity   `json:"activity,omitempty"`
 }
 
 func (c *Core) registerNativePanes(r *command.Registry) error {
@@ -294,7 +295,7 @@ func (c *Core) nativeSession(ctx context.Context) (NativeSession, error) {
 			}
 		}
 	}
-	return NativeSession{Programs: programs, Recipes: c.recipes(ctx, saved), Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces}, err
+	return NativeSession{Programs: programs, Recipes: c.recipes(ctx, saved), Buffers: inspected, Host: *response.Status, Bindings: binding.Bindings, Writers: binding.Writers, Workspaces: snapshot.Workspaces, Activity: c.nativeActivitySnapshot()}, err
 }
 
 func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (Buffers, error) {

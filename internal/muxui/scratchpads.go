@@ -20,7 +20,7 @@ func (u *workspaceUI) openScratchpads() {
 	root := u.scratchpadDraftRoot()
 	u.loadPicker("Scratchpads", func(ctx context.Context) (func(), error) {
 		var notes []core.ScratchpadInfo
-		if err := scratchpadCall(ctx, u.socket, "scratchpad.list", core.InspectArgs{WorkspaceID: id}, &notes); err != nil {
+		if err := nativeUICall(ctx, u.socket, "scratchpad.list", core.InspectArgs{WorkspaceID: id}, &notes); err != nil {
 			return nil, err
 		}
 		drafts, err := listScratchpadDrafts(root, notes)
@@ -66,7 +66,7 @@ func (u *workspaceUI) readScratchpad(id string) {
 	args := core.ScratchpadArgs{WorkspaceID: u.workspace, ID: id}
 	u.loadPicker("Scratchpads", func(ctx context.Context) (func(), error) {
 		var note core.Scratchpad
-		err := scratchpadCall(ctx, u.socket, "scratchpad.read", args, &note)
+		err := nativeUICall(ctx, u.socket, "scratchpad.read", args, &note)
 		return func() {
 			u.menu = &picker{title: "Scratchpad", inspect: true, items: []menuItem{{label: note.Title, detail: note.Text}}, back: u.openScratchpads}
 		}, err
@@ -89,9 +89,9 @@ func (u *workspaceUI) startScratchpadEdit(id, title string) {
 		var note core.Scratchpad
 		var err error
 		if title != "" {
-			err = scratchpadCall(ctx, u.socket, "scratchpad.create", core.ScratchpadCreate{WorkspaceID: args.WorkspaceID, ID: args.ID, Title: title}, &note)
+			err = nativeUICall(ctx, u.socket, "scratchpad.create", core.ScratchpadCreate{WorkspaceID: args.WorkspaceID, ID: args.ID, Title: title}, &note)
 		} else {
-			err = scratchpadCall(ctx, u.socket, "scratchpad.read", args, &note)
+			err = nativeUICall(ctx, u.socket, "scratchpad.read", args, &note)
 		}
 		return func() {
 			if u.view == nil || u.pending {
@@ -148,7 +148,7 @@ func (u *workspaceUI) recoverScratchpad(draft scratchpadDraft) {
 		noteID := fmt.Sprintf("pad_%x", shaRequest(filepath.Base(draft.dir)))
 		args := core.ScratchpadCreate{WorkspaceID: id, ID: noteID, Title: title, Text: text}
 		var saved core.Scratchpad
-		if err = scratchpadCall(ctx, u.socket, "scratchpad.create", args, &saved); err != nil {
+		if err = nativeUICall(ctx, u.socket, "scratchpad.create", args, &saved); err != nil {
 			return nil, err
 		}
 		err = os.RemoveAll(draft.dir)
@@ -156,7 +156,7 @@ func (u *workspaceUI) recoverScratchpad(draft scratchpadDraft) {
 	})
 }
 
-func scratchpadCall(ctx context.Context, socket, method string, args, result any) error {
+func nativeUICall(ctx context.Context, socket, method string, args, result any) error {
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return err

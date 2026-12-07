@@ -54,7 +54,7 @@ cwd = "."
 	} {
 		t.Setenv(k, v)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
 	run := func(executable, dir string, args ...string) []byte {
 		t.Helper()
@@ -104,7 +104,7 @@ ST_POST_CREATE='
 		return out
 	}
 	credential := filepath.Join(base, "grant")
-	grantRaw := run(binary, repo, "native", "agent", "grant", "--grant-file", credential, "--allow", "inspect,create,launch,handoff,cancel,output,scratchpad-read", "--recipes", "worker")
+	grantRaw := run(binary, repo, "native", "agent", "grant", "--grant-file", credential, "--allow", "inspect,create,launch,handoff,cancel,output,scratchpad-read,activity", "--recipes", "worker")
 	var grant struct {
 		ID          string
 		WorkspaceID string `json:"workspace_id"`
@@ -245,6 +245,36 @@ ST_POST_CREATE='
 	if !errors.As(err, &denied) || denied.Code != "capability_denied" {
 		t.Fatalf("scratchpad read grant did not deny a save: %v", err)
 	}
+	var activity core.WorkspaceActivity
+	currentActivity := func(id, state string) {
+		t.Helper()
+		tool("agent_activity_inspect", core.InspectArgs{WorkspaceID: id}, &activity, "")
+		if activity.State != state {
+			t.Fatalf("worktree activity: got %#v, want %s", activity, state)
+		}
+	}
+	currentActivity(grant.WorkspaceID, core.ActivityUnknown)
+	testProviderStatusHooks(t, ctx, binary, root, credential, repo, filepath.Join(base, "unrelated"), func(state string) {
+		currentActivity(grant.WorkspaceID, state)
+	})
+	status := core.AgentActivityArgs{WorkspaceID: unrelatedID, Source: "session-a", State: core.ActivityInput}
+	tool("agent_activity_report", status, nil, "capability_denied")
+	status.WorkspaceID = tree.WorkspaceID
+	tool("agent_activity_report", status, &activity, "")
+	tool("agent_activity_report", core.AgentActivityArgs{WorkspaceID: tree.WorkspaceID, Source: "session-b", State: core.ActivityRunning}, &activity, "")
+	currentActivity(tree.WorkspaceID, core.ActivityInput)
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "Needs input") })
+	_ = mainUI.write([]byte("\x1b "))
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "Actions") })
+	_ = mainUI.write([]byte("Worktree activity\r"))
+	nativeAwait(t, func() bool {
+		screen := mainUI.text()
+		return strings.Contains(screen, "Worktree activity") && strings.Contains(screen, "renamed-feature")
+	})
+	_ = mainUI.write([]byte("\x07"))
+	status.State = core.ActivityDone
+	tool("agent_activity_report", status, &activity, "")
+	currentActivity(tree.WorkspaceID, core.ActivityRunning)
 	changed := create
 	changed.Base = "HEAD"
 	tool("agent_create", changed, nil, "conflict")
@@ -350,6 +380,7 @@ ST_POST_CREATE='
 		{"agent.inspect", fmt.Sprintf(`{"workspace_id":%q}`, tree.WorkspaceID)},
 		{"agent.create", `{}`}, {"daemon.stop", `{}`}, {"terminal.launch", `{}`}, {"agent.grant", `{}`},
 		{"agent.scratchpad.list", `{}`}, {"agent.scratchpad.read", fmt.Sprintf(`{"id":%q}`, padID)},
+		{"agent.activity.inspect", `{}`}, {"agent.activity.report", `{}`}, {"agent.handoff.list", `{}`},
 	} {
 		_, err := rpc.Call(ctx, socket, check.method, json.RawMessage(check.args), rpc.Meta{AgentGrant: secondToken, Actor: "cli"})
 		var coded *command.Error
@@ -385,13 +416,39 @@ ST_POST_CREATE='
 		Intent: "Prepare the delegated work", Mode: "independent_terminal", Summary: "The delegated work is ready",
 		ChangedFiles: []string{"result.txt"}, Commits: []string{}, Checks: []string{"fixture output observed"}, Blockers: []string{},
 		Continue: "Review result.txt", LaunchRequestID: launch.RequestID,
+		Scratchpad: &core.HandoffScratchpad{WorkspaceID: grant.WorkspaceID, ID: padID, Revision: 1},
 	}}
 	var saved core.AgentHandoff
+	outOfScope := handoff
+	outOfScope.Handoff.Scratchpad = &core.HandoffScratchpad{WorkspaceID: unrelatedID, ID: padID, Revision: 1}
+	tool("agent_handoff_submit", outOfScope, nil, "capability_denied")
+	stale := handoff
+	stale.Handoff.Scratchpad = &core.HandoffScratchpad{WorkspaceID: grant.WorkspaceID, ID: padID, Revision: 2}
+	tool("agent_handoff_submit", stale, nil, "conflict")
 	tool("agent_handoff_submit", handoff, &saved, "")
 	if saved.Revision != 1 {
 		t.Fatalf("handoff: %#v", saved)
 	}
 	tool("agent_handoff_submit", handoff, &saved, "")
+	admin("scratchpad.save", core.ScratchpadSave{WorkspaceID: grant.WorkspaceID, ID: padID, ExpectedRevision: 1, Text: "updated context"})
+	tool("agent_handoff_submit", handoff, &saved, "")
+	_ = mainUI.write([]byte("\x1b "))
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "Actions") })
+	_ = mainUI.write([]byte("Review agent work\r"))
+	nativeAwait(t, func() bool {
+		screen := mainUI.text()
+		return strings.Contains(screen, "Review agent work") && strings.Contains(screen, "renamed-feature")
+	})
+	_ = mainUI.write([]byte("renamed-feature\r"))
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "The delegated work is ready") })
+	_ = mainUI.write([]byte("\t"))
+	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "Read context scratchpad") })
+	_ = mainUI.write([]byte("Read context scratchpad\r"))
+	nativeAwait(t, func() bool {
+		screen := mainUI.text()
+		return strings.Contains(screen, "updated context") && strings.Contains(screen, "handoff referenced 1")
+	})
+	_ = mainUI.write([]byte("\x07"))
 	handoff.Handoff.Summary = "A stale update"
 	tool("agent_handoff_submit", handoff, nil, "conflict")
 	workerUI := startNativeClientPTY(t, binary, []string{"native", "open", "--workspace", tree.WorkspaceID, "--tab", job.TabID, "--directory", repo}, 110, 30)
@@ -433,6 +490,7 @@ ST_POST_CREATE='
 	}
 	tool("agent_status", target, nil, "capability_denied")
 	tool("agent_scratchpad_read", map[string]string{"id": padID}, nil, "capability_denied")
+	tool("agent_activity_inspect", core.InspectArgs{WorkspaceID: tree.WorkspaceID}, nil, "capability_denied")
 	nextCredential := filepath.Join(base, "handoff-continuation")
 	var nextGrant struct{ ID string }
 	if err := json.Unmarshal(run(binary, tree.Path, "native", "agent", "grant", "--grant-file", nextCredential, "--allow", "inspect,handoff"), &nextGrant); err != nil {

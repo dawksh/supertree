@@ -26,9 +26,16 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 	action, rest := args[0], args[1:]
 	if action == "agent" {
 		if len(rest) == 0 {
-			return fmt.Errorf("usage: st native agent <grant|revoke|transfer-handoff|tools|call|harness|skill> [options]")
+			return fmt.Errorf("usage: st native agent <grant|revoke|transfer-handoff|tools|call|harness|hook-config|skill> [options]")
 		}
 		action, rest = rest[0], rest[1:]
+		if action == "hook-config" {
+			return nativeHookConfig(rest, out)
+		}
+		if action == "hook" {
+			reportNativeHook(ctx, os.Stdin)
+			return nil
+		}
 		if action == "skill" {
 			if len(rest) != 0 {
 				return fmt.Errorf("native agent skill takes no arguments")
@@ -49,6 +56,7 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 	root := f.String("native-state", nativeStateRoot(options.StateDir), "native control namespace")
 	credential := f.String("grant-file", "", "private file holding the native grant credential")
 	var id, allow, recipes, config, method *string
+	var statusHooks bool
 	var transfer core.AgentHandoffTransfer
 	switch action {
 	case "grant":
@@ -65,6 +73,8 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 		f.Int64Var(&transfer.ExpectedRevision, "expected-revision", 0, "current handoff revision")
 	case "call":
 		method = f.String("method", "", "scoped agent command; JSON arguments on stdin")
+	case "harness":
+		f.BoolVar(&statusHooks, "status-hooks", false, "enable a status route for configured provider hooks")
 	}
 	if err := f.Parse(rest); err != nil {
 		return err
@@ -164,7 +174,18 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 			return err
 		}
 		serverArgs := []string{"native", "mcp", "--native-state", options.StateDir, "--grant-file", file}
-		return runHarness(ctx, argv[0], argv[1:], "supertree_native", executable, serverArgs, map[string]string{}, options.Directory, out, os.Stderr)
+		childEnv := withoutNativeHookEnvironment()
+		if statusHooks {
+			var discovery core.AgentDiscovery
+			if err := json.Unmarshal(raw, &discovery); err != nil {
+				return err
+			}
+			if !slices.Contains(discovery.Capabilities, "activity") {
+				return fmt.Errorf("--status-hooks requires an activity grant")
+			}
+			childEnv = nativeHookEnvironment(executable, options.StateDir, file, argv[0])
+		}
+		return runHarness(ctx, argv[0], argv[1:], "supertree_native", executable, serverArgs, map[string]string{}, childEnv, options.Directory, out, os.Stderr)
 	default:
 		return fmt.Errorf("unknown native agent action %q", action)
 	}

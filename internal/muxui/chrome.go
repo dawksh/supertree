@@ -368,7 +368,7 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 	}
 }
 
-type sidebarRow struct{ text, right, id, kind string }
+type sidebarRow struct{ text, right, id, kind, activity string }
 
 func (u *workspaceUI) sidebarRows() []sidebarRow {
 	rows := []sidebarRow{}
@@ -401,7 +401,7 @@ func (u *workspaceUI) sidebarRows() []sidebarRow {
 				prefix = "  ▸ "
 			}
 		}
-		rows = append(rows, sidebarRow{text: prefix + e.Label, right: right, id: e.ID, kind: kind})
+		rows = append(rows, sidebarRow{text: prefix + e.Label, right: right, id: e.ID, kind: kind, activity: e.Activity})
 	}
 	return rows
 }
@@ -444,7 +444,18 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	// Retain the selected row and indicate both clipped ends of the list.
 	for i := start; i < len(rows) && i-start < room; i++ {
 		r := rows[i]
-		u.chromeRow(screen, buffer.Rect{Y: startY + i - start, Width: width}, r.text, r.right, r.kind)
+		y := startY + i - start
+		if r.activity == "" || width < 8 {
+			u.chromeRow(screen, buffer.Rect{Y: y, Width: width}, r.text, r.right, r.kind)
+			continue
+		}
+		label, mark := activityLabel(r.activity)
+		if width < 23 {
+			label = mark
+		}
+		left := width - len(label) - 2
+		u.chrome(screen, 0, y, left, ansi.Truncate(r.text, left, u.ellipsis()), r.kind)
+		u.chrome(screen, left, y, width-left, " "+label, r.kind)
 	}
 	if start > 0 && room > 0 {
 		u.chrome(screen, width-2, startY, 1, "↑", "rail")

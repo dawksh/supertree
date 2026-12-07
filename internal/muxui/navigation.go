@@ -23,6 +23,7 @@ type selection struct {
 }
 type bufferEntry struct {
 	ID, Repo, Label, Path, Branch, State string
+	Activity                             string
 	Unopened                             bool
 }
 
@@ -71,6 +72,13 @@ func (u *workspaceUI) worktreeEntries() []bufferEntry {
 		}
 	}
 	slices.SortFunc(entries, compareWorktrees)
+	for i := range entries {
+		if entries[i].State == "available" {
+			if n := slices.IndexFunc(u.data.Activity, func(a core.WorkspaceActivity) bool { return a.WorkspaceID == entries[i].ID }); n >= 0 {
+				entries[i].Activity = u.data.Activity[n].State
+			}
+		}
+	}
 	return entries
 }
 

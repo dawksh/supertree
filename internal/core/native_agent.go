@@ -56,17 +56,19 @@ type AgentDiscovery struct {
 }
 
 var agentCapabilities = map[string]string{
-	"agent.inspect":         "inspect",
-	"agent.create":          "create",
-	"agent.create_status":   "create",
-	"agent.launch":          "launch",
-	"agent.status":          "inspect",
-	"agent.cancel":          "cancel",
-	"agent.output":          "output",
-	"agent.handoff.submit":  "handoff",
-	"agent.handoff.inspect": "inspect",
-	"agent.scratchpad.list": agentScratchpadRead,
-	"agent.scratchpad.read": agentScratchpadRead,
+	"agent.inspect":          "inspect",
+	"agent.create":           "create",
+	"agent.create_status":    "create",
+	"agent.launch":           "launch",
+	"agent.status":           "inspect",
+	"agent.cancel":           "cancel",
+	"agent.output":           "output",
+	"agent.handoff.submit":   "handoff",
+	"agent.handoff.inspect":  "inspect",
+	"agent.scratchpad.list":  agentScratchpadRead,
+	"agent.scratchpad.read":  agentScratchpadRead,
+	"agent.activity.inspect": "activity",
+	"agent.activity.report":  "activity",
 }
 
 func agentError(code, message string) error {
@@ -125,7 +127,10 @@ func (c *Core) registerNativeAgents(r *command.Registry) error {
 	if err := c.registerAgentWorkflows(r); err != nil {
 		return err
 	}
-	return c.registerAgentScratchpads(r)
+	if err := c.registerAgentScratchpads(r); err != nil {
+		return err
+	}
+	return c.registerAgentActivity(r)
 }
 
 // AuthorizeNativeAgent derives scope and attribution from the grant, never
@@ -159,7 +164,7 @@ func (c *Core) createAgentGrant(ctx context.Context, args AgentGrantArgs) (Agent
 	if w.State != "available" || w.IdentityKey == "" || w.Kind == "bare" {
 		return AgentGrant{}, agentError("workspace_unavailable", "grant requires an available checkout")
 	}
-	allowed := []string{"inspect", "create", "launch", "cancel", "output", "handoff", agentScratchpadRead}
+	allowed := []string{"inspect", "create", "launch", "cancel", "output", "handoff", "activity", agentScratchpadRead}
 	if len(args.Capabilities) == 0 || len(args.Capabilities) > len(allowed) || len(args.Recipes) > 16 {
 		return AgentGrant{}, agentError("invalid_arguments", "select one or more capabilities and at most 16 recipes")
 	}
@@ -240,7 +245,15 @@ func (c *Core) revokeAgentGrant(ctx context.Context, args struct {
 	if err != nil || !exists {
 		return struct{}{}, err
 	}
-	return struct{}{}, c.store.DeleteDocuments(ctx, []store.DocumentUpdate{{Kind: agentGrantKind, ID: args.ID, ExpectedRevision: doc.Revision}})
+	if err := c.store.DeleteDocuments(ctx, []store.DocumentUpdate{{Kind: agentGrantKind, ID: args.ID, ExpectedRevision: doc.Revision}}); err != nil {
+		return struct{}{}, err
+	}
+	for source := range c.activity {
+		if source.grant == args.ID {
+			delete(c.activity, source)
+		}
+	}
+	return struct{}{}, nil
 }
 
 type agentChild struct {
@@ -249,6 +262,12 @@ type agentChild struct {
 }
 
 func (c *Core) agentScope(ctx context.Context, id string) (agentGrant, workspace.Workspace, error) {
+	return c.resolveAgentScope(ctx, id, true)
+}
+
+// Activity uses the current catalog and matches its checkout identity on both
+// report and projection. It needs no Git subprocess on each provider event.
+func (c *Core) resolveAgentScope(ctx context.Context, id string, refresh bool) (agentGrant, workspace.Workspace, error) {
 	grant, ok := ctx.Value(agentGrantKey{}).(agentGrant)
 	if !ok {
 		return grant, workspace.Workspace{}, agentError("capability_denied", "native agent grant required")
@@ -263,8 +282,10 @@ func (c *Core) agentScope(ctx context.Context, id string) (agentGrant, workspace
 	if id == "" {
 		id = grant.WorkspaceID
 	}
-	if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
-		return grant, workspace.Workspace{}, err
+	if refresh {
+		if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
+			return grant, workspace.Workspace{}, err
+		}
 	}
 	home, err := c.workspace(grant.WorkspaceID)
 	if err != nil || home.State != "available" || home.IdentityKey != grant.Identity || home.RepositoryKey != grant.Repository {
