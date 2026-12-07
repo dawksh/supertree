@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
-	"time"
 
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/rpc"
@@ -12,23 +11,15 @@ import (
 
 func (u *workspaceUI) openAgentHandoff() {
 	id := u.workspace
-	loading := &picker{title: "Agent handoff", choicesOnly: true, notice: "Loading…"}
-	select {
-	case u.requests <- func() workspaceReply {
-		ctx, cancel := context.WithTimeout(u.ctx, 5*time.Second)
-		defer cancel()
+	u.loadPicker("Agent handoff", func(ctx context.Context) (func(), error) {
 		args, _ := json.Marshal(core.InspectArgs{WorkspaceID: id})
 		raw, err := rpc.Call(ctx, u.socket, "agent.handoff.inspect", args, rpc.Meta{Actor: "native-ui"})
 		var handoff core.AgentHandoff
 		if err == nil {
 			err = json.Unmarshal(raw, &handoff)
 		}
-		return workspaceReply{workspace: id, handoff: &handoff, handoffPicker: loading, err: err}
-	}:
-		u.menu = loading
-	default:
-		u.message = "Control request pending"
-	}
+		return func() { u.showAgentHandoff(handoff, nil) }, err
+	})
 }
 
 func (u *workspaceUI) showAgentHandoff(result core.AgentHandoff, err error) {

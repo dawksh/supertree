@@ -320,6 +320,20 @@ saved layouts, program definitions or existing workspace shortcuts.
 Native and noninteractive commands do not query the outer terminal's colours
 at startup. The legacy control UI performs its existing probe only when opened.
 
+## Scratchpads
+
+Open the action palette with Option-Space, search for **Scratchpads** and press
+Enter. Option-/ also opens the searchable shortcut list. Choose a note or
+**New scratchpad…** with the arrow keys and Enter. Bind `scratchpad.pick` in
+`[bindings]` to open the picker directly.
+
+Each worktree can hold several plain-text notes. Supertree opens the selected
+note in the configured editor while the workspace's programs keep running.
+Write the file and exit the editor normally to save the note and return to the
+same pane. Saved notes and working drafts live in private local state outside
+Git. If a save conflicts with another edit or the editor is interrupted after
+writing the file, use **Recover** in the picker to save the draft as a new note.
+
 ## Scrollback and copy
 
 Option-c opens a frozen, text-only view of the focused terminal's retained
