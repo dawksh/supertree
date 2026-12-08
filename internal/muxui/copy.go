@@ -20,6 +20,9 @@ type copyView struct {
 	cursor         copyPoint
 	anchor         *copyPoint
 	top, left      int
+	liveRows       int
+	wheelRows      int
+	lastRow        int
 	message        string
 	query          string
 	searching      bool
@@ -34,8 +37,8 @@ type copyReply struct {
 	err     error
 }
 
-func (u *workspaceUI) startCopy() {
-	p := u.panes[u.focus]
+func (u *workspaceUI) startCopy(paneID string, wheelRows int) {
+	p := u.panes[paneID]
 	if p == nil {
 		u.message = "No terminal to inspect"
 		return
@@ -46,6 +49,10 @@ func (u *workspaceUI) startCopy() {
 		return
 	}
 	v := &copyView{label: u.programLabel(p.target.TerminalID)}
+	if wheelRows != 0 {
+		v.liveRows = s.Screen.Height
+		v.wheelRows = wheelRows
+	}
 	target, epoch, dir, ctx := p.target, s.Info.HostEpoch, u.hostDir, u.ctx
 	select {
 	case u.requests <- func() workspaceReply {
@@ -69,6 +76,25 @@ func (v *copyView) loaded(h *terminal.History) {
 	for v.cursor.row > 0 && h.Lines[v.cursor.row] == "" {
 		v.cursor.row--
 	}
+	v.lastRow = v.cursor.row
+}
+
+func (u *workspaceUI) scrollCopy(rows int) {
+	v := u.copy
+	if rows == 0 || v.searching {
+		return
+	}
+	if v.history == nil {
+		v.wheelRows += rows
+		return
+	}
+	if v.liveRows > 0 && v.anchor == nil && rows > 0 && v.cursor.row+rows >= v.lastRow {
+		u.copy = nil
+		return
+	}
+	v.cursor.row = max(0, min(len(v.history.Lines)-1, v.cursor.row+rows))
+	v.cursor.col = min(v.cursor.col, max(0, len(v.line(v.cursor.row))-1))
+	v.top = max(0, v.cursor.row-max(1, u.height-2)+1)
 }
 
 func copyClusters(text string) []string {

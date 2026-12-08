@@ -42,6 +42,7 @@ type Screen struct {
 	CursorShape       int       `json:"cursor_shape"`
 	CursorBlink       bool      `json:"cursor_blink"`
 	AltScreen         bool      `json:"alt_screen"`
+	MouseTracking     bool      `json:"mouse_tracking,omitempty"`
 	OutputBytes       uint64    `json:"output_bytes"`
 	GraphemeOverflows uint64    `json:"grapheme_overflows"`
 	InputError        string    `json:"input_error,omitempty"`
@@ -74,6 +75,7 @@ func (p *process) screenLocked(info Info, row, rows, columns int) (Screen, error
 	f := Screen{HostEpoch: info.HostEpoch, TerminalID: info.TerminalID, Generation: info.Generation, Sequence: p.sequence, Geometry: p.geometry, Columns: min(p.vt.Width(), columns), Height: p.vt.Height(), Row: row, Rows: rows, CursorX: p.vt.CursorPosition().X, CursorY: p.vt.CursorPosition().Y, CursorHidden: p.vt.CursorHidden(), AltScreen: p.vt.IsAltScreen(), OutputBytes: p.bytes.Load(), GraphemeOverflows: p.vt.GraphemeOverflowCount(), InputError: p.inputError}
 	shape, blink := p.vt.CursorStyle()
 	f.CursorShape, f.CursorBlink = int(shape), blink
+	f.MouseTracking = p.vt.MouseTracking()
 	f.Cells = make([]Cell, f.Columns*rows)
 	for y := row; y < row+rows; y++ {
 		for x := 0; x < f.Columns; x++ {

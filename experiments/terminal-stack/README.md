@@ -249,7 +249,7 @@ uses its existing runtime, and installed releases are unchanged. Stage 2's live
 functional acceptance completed on November 28, 2026 (IST). Production host,
 recovery, compatibility completion and release gates remain in later stages.
 The bounded patch's SHA-256 is
-`416e0f9cfe29d06448b07490439f6eb2b9296d1b00a3fbd718b987c7e5b6ac7b`.
+`ad5cfc53f078a9ebe8ee5ebcc77daf366eda75a84c76bfee4566ce6e5d8af19e`.
 
 | Surface | Verified with the bounded repair | Remaining acceptance |
 | --- | --- | --- |

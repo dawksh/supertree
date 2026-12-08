@@ -295,7 +295,7 @@ func (u *workspaceUI) dispatch(id actionID) {
 		}
 		u.retirePicker()
 	case "pane.copy":
-		u.startCopy()
+		u.startCopy(u.focus, 0)
 	case "detach":
 		if u.longTask != "" && !u.detachAnyway {
 			u.detachAnyway = true

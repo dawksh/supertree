@@ -12,7 +12,7 @@ import (
 )
 
 func TestScreenRunsRoundTripPreservesEveryCellAndSnapshotIdentity(t *testing.T) {
-	frame := Screen{Binding: 8, HostEpoch: "epoch", TerminalID: "terminal", Generation: 3, Sequence: 42, Geometry: 5, Columns: 12, Height: 18, CursorX: 5, CursorY: 6, CursorHidden: true, CursorShape: 2, CursorBlink: true, AltScreen: true, OutputBytes: 8192, GraphemeOverflows: 7, InputError: "retained input error"}
+	frame := Screen{Binding: 8, HostEpoch: "epoch", TerminalID: "terminal", Generation: 3, Sequence: 42, Geometry: 5, Columns: 12, Height: 18, CursorX: 5, CursorY: 6, CursorHidden: true, CursorShape: 2, CursorBlink: true, AltScreen: true, MouseTracking: true, OutputBytes: 8192, GraphemeOverflows: 7, InputError: "retained input error"}
 	frame.Cells = make([]Cell, frame.Columns*frame.Height)
 	for i := range frame.Cells {
 		frame.Cells[i] = Cell{Text: " ", Width: 1, BG: &color.RGBA{R: 4, G: 5, B: 6, A: 255}}
@@ -40,6 +40,9 @@ func TestScreenRunsRoundTripPreservesEveryCellAndSnapshotIdentity(t *testing.T) 
 		f := received.Screen
 		if f.Binding != frame.Binding || f.HostEpoch != frame.HostEpoch || f.TerminalID != frame.TerminalID || f.Generation != frame.Generation || f.Sequence != frame.Sequence || f.Geometry != frame.Geometry || f.CursorX != frame.CursorX || f.CursorY != frame.CursorY || f.CursorHidden != frame.CursorHidden || f.CursorShape != frame.CursorShape || f.CursorBlink != frame.CursorBlink || f.AltScreen != frame.AltScreen || f.OutputBytes != frame.OutputBytes || f.GraphemeOverflows != frame.GraphemeOverflows || f.InputError != frame.InputError {
 			t.Fatal("screen encoding changed authoritative snapshot metadata")
+		}
+		if !f.MouseTracking {
+			t.Fatal("screen encoding lost mouse tracking")
 		}
 		if received.Event != "snapshot_chunk" {
 			if f.Runs != nil || len(f.Cells) != 0 {

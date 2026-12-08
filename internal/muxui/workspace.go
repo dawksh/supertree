@@ -660,6 +660,13 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				if u.copy == r.copy.view {
 					if r.copy.err != nil {
 						u.copy.message = r.copy.err.Error()
+					} else if v := u.copy; v.liveRows > 0 {
+						if r.copy.history.AltScreen || len(r.copy.history.Lines) <= v.liveRows || v.wheelRows >= 0 {
+							u.copy = nil
+						} else {
+							v.loaded(r.copy.history)
+							u.scrollCopy(v.wheelRows)
+						}
 					} else {
 						u.copy.loaded(r.copy.history)
 					}
@@ -791,9 +798,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 					}
 				}
 			case uv.MouseWheelEvent:
-				before := u.message
+				before, wasCopy := u.message, u.copy != nil
 				u.scrollPane(e)
-				if u.message != before {
+				if u.message != before || wasCopy || u.copy != nil {
 					dirty()
 				}
 			case uv.FocusEvent:
@@ -1149,7 +1156,18 @@ func (u *workspaceUI) send(in paneInput) {
 }
 
 func (u *workspaceUI) scrollPane(wheel uv.MouseWheelEvent) {
-	if u.readOnly || u.pending || u.menu != nil || u.copy != nil || u.draft != nil || u.sidebarFocused || u.prefixPending || u.workflowRun != nil {
+	rows := 0
+	switch wheel.Button {
+	case uv.MouseWheelUp:
+		rows = -3
+	case uv.MouseWheelDown:
+		rows = 3
+	}
+	if u.copy != nil {
+		u.scrollCopy(rows)
+		return
+	}
+	if u.readOnly || u.pending || u.menu != nil || u.draft != nil || u.sidebarFocused || u.prefixPending || u.workflowRun != nil {
 		return
 	}
 	for _, place := range u.geometry.Panes {
@@ -1170,6 +1188,12 @@ func (u *workspaceUI) scrollPane(wheel uv.MouseWheelEvent) {
 		frame, geometry, err, ready := pane.readFor(place)
 		if err != nil || !ready || frame == nil || frame.Info.State != "running" || frame.Screen.Geometry < geometry ||
 			local.X >= frame.Screen.Columns || local.Y >= frame.Screen.Height {
+			return
+		}
+		if terminal.RequireCapabilities(u.data.Host, "screen-mouse-tracking-v1") == nil && !frame.Screen.MouseTracking {
+			if rows < 0 && !frame.Screen.AltScreen {
+				u.startCopy(place.PaneID, rows)
+			}
 			return
 		}
 		// A wheel gesture targets the hovered pane without moving keyboard focus.

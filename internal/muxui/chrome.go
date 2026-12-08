@@ -50,10 +50,9 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		bg = p.Raised
 	case "tab-active":
 		bg = p.Selection
-		if p.TerminalDefaults {
-			fg = fmt.Sprint(t.Accent.GetForeground())
-		}
-	case "active", "pane-heading-active", "worktree-current":
+	case "worktree-current":
+		fg, bg = p.Accent, p.Selection
+	case "active", "pane-heading-active":
 		fg, bg = p.Accent, p.Selection
 		if p.TerminalDefaults {
 			fg = fmt.Sprint(t.Accent.GetForeground())
@@ -70,6 +69,9 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		fg = p.Focus
 	case "pane-title-active":
 		fg = p.Accent
+		if p.TerminalDefaults {
+			fg = fmt.Sprint(t.Accent.GetForeground())
+		}
 	case "surface-border":
 		fg, bg = p.Border, p.Surface
 	case "overlay-border":
@@ -90,18 +92,19 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		s.Fg, s.Bg = chromeColor(fg), chromeColor(bg)
 	}
 	switch kind {
-	case "brand", "location", "rail-title", "overlay-title", "picker-header", "pane-heading-active", "pane-title-active", "worktree-current":
+	case "brand", "location", "rail-title", "overlay-title", "picker-header", "pane-heading-active", "pane-title-active":
 		s.Attrs = uv.AttrBold
-	case "active", "tab-active", "selection", "danger-selected":
+	case "pane-frame-active":
+		if p.TerminalDefaults {
+			s.Attrs = uv.AttrBold
+		}
+	case "active", "tab-active", "selection", "danger-selected", "worktree-current":
 		s.Attrs = uv.AttrBold
 		if p.TerminalDefaults {
 			s.Attrs |= uv.AttrReverse
 		}
 	}
-	if kind == "tab-active" && p.TerminalDefaults {
-		s.Underline = uv.UnderlineSingle
-	}
-	if kind == "divider" && p.TerminalDefaults && !t.Plain {
+	if (kind == "divider" || kind == "surface-border") && p.TerminalDefaults && !t.Plain {
 		s.Attrs = uv.AttrFaint
 	}
 	return s
@@ -382,7 +385,7 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		start++
 	}
 	gap, padding := 0, 1
-	if !u.theme.Workspace.TerminalDefaults && area.Width > total+len(labels)-1 {
+	if area.Width > total+len(labels)-1 {
 		gap = 1
 		total += len(labels) - 1
 		if area.Width > total+2*len(labels) {
@@ -531,9 +534,10 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	if start+room < len(rows) && room > 0 {
 		u.chrome(screen, width-2, startY+room-1, 1, "↓", "rail")
 	}
-	if u.workspaceLeft() != 0 && u.theme.Workspace.TerminalDefaults {
+	if u.workspaceLeft() != 0 {
+		line := uv.Cell{Content: u.ownedText("│"), Width: 1, Style: u.style("surface-border")}
 		for y := 0; y < u.height-1; y++ {
-			u.chrome(screen, width, y, 1, "│", "surface-border")
+			screen.SetCell(width, y, &line)
 		}
 	}
 }
@@ -660,10 +664,10 @@ func (u *workspaceUI) paneDetail(width int, label, state, origin, action string)
 	return strings.Join(parts, separator)
 }
 
-// Roomy themed layouts can outline panes using their existing reserved cells.
+// Roomy layouts can outline panes using their existing reserved cells.
 // Keep the single shared divider when any pane cannot fit an outline.
 func (u *workspaceUI) framePanes() bool {
-	if u.width < 72 || u.geometry.Narrow || u.theme.Workspace.TerminalDefaults {
+	if u.width < 72 || u.geometry.Narrow {
 		return false
 	}
 	return !slices.ContainsFunc(u.geometry.Panes, func(p buffer.Placement) bool { return !insetPane(p.Rect) })
