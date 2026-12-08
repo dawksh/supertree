@@ -546,7 +546,7 @@ func TestNativePerformanceWorkload(t *testing.T) {
 	}
 	for i := 1; i < 3; i++ {
 		send("\x1bm")
-		await("merge choice", func() bool { return strings.Contains(outer.text(), "Merge") })
+		await("merge choice", func() bool { return strings.Contains(outer.text(), "Merge a program") })
 		send("\r")
 		await("merged current screen", func() bool {
 			return strings.Contains(outer.text(), marker(0, i)) && strings.Contains(outer.text(), marker(0, 0))

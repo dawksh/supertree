@@ -109,14 +109,18 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-c | Frozen scrollback, keyboard selection and copy |
 | Option-r | New worktree (repository → name → base → tabs → review) |
 | Option-Shift-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
-| Option-o | Restart a stopped program, hide, restore, move, tab reorder, and confirmed close/force close |
+| Option-o | Pane actions, including merge, return, hide, restore, restart, move, and confirmed close |
 | Option-x | Confirm stopping the focused program and removing its pane |
 | Option-v | Fresh recipe or existing terminal beside the current pane |
-| Option-m | Merge another local tab into this tab |
-| Option-Shift-v | Borrow a terminal from another buffer |
+| Option-m | Merge a program from another tab or worktree beside the focused pane |
+| Option-Shift-v | Pick a program from another worktree directly |
 | Option-u / Enter on a source holder | Return a merged or borrowed terminal |
 | Option-/ / Option-Space | Current key bindings and actions / searchable action palette |
 | Option-q | Detach |
+
+The merge picker lists tabs in the current worktree first, followed by programs
+from other open worktrees. Search by program, worktree, or branch. Use Option-u
+to return a program to its source tab.
 
 Wheel and trackpad events go to the pane under the pointer when its program
 requests mouse input. Keyboard focus stays where it is. Use Option-c for
@@ -272,9 +276,10 @@ background jobs. The durable retired identity and launch replay guards remain.
 Interrupted retirement metadata cleanup reconciles on the next native session;
 it never stops a program implicitly.
 
-The worktree breadcrumb and right-aligned tabs share a row when they fit. Long
-labels and large tab sets give the tabs a row of their own. The first nine tabs
-show their shortcut slots after their labels. A tab with a program open
+The worktree breadcrumb and right-aligned tabs share a row when they fit. Roomy
+terminals add a line above and below the bar. Long labels and large tab sets give
+the tabs a row of their own. The first nine tabs show their shortcut slots after
+their labels. A tab with a program open
 elsewhere shows an arrow. The footer shows the effective picker and help
 shortcuts when idle.
 Terminal counts, branding, decorative text and repeated shortcut lists stay out
@@ -317,7 +322,10 @@ Optional dark and light themes use neutral workspace surfaces and a muted violet
 focus accent. Repository headings and decorative marks stay neutral. Program cells retain
 both their explicit colours and terminal-default inheritance. ANSI/plain modes
 leave chrome backgrounds to the terminal; plain/`NO_COLOR` removes owned chrome colours
-and retains text markers and inverse selection. The terminal application still
+and retains text markers and inverse selection. The dark and light themes use a
+single highlight for the active tab's label and shortcut. Agent panes use a steady
+caret for the default cursor. Supertree presents pane output together with the
+current cursor position. The terminal application still
 controls fonts and line spacing. These visual changes do not change the host,
 saved layouts, program definitions or existing workspace shortcuts.
 

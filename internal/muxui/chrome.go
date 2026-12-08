@@ -38,6 +38,8 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		bg = p.Surface
 	case "surface", "tab":
 		fg, bg = p.Muted, p.Surface
+	case "tab-slot-active":
+		fg, bg = p.Accent, p.Selection
 	case "rail":
 		fg, bg = p.Muted, p.Rail
 	case "rail-title":
@@ -46,7 +48,12 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		fg, bg = p.Muted, p.Raised
 	case "overlay", "overlay-title":
 		bg = p.Raised
-	case "active", "tab-active", "pane-heading-active", "worktree-current":
+	case "tab-active":
+		bg = p.Selection
+		if p.TerminalDefaults {
+			fg = fmt.Sprint(t.Accent.GetForeground())
+		}
+	case "active", "pane-heading-active", "worktree-current":
 		fg, bg = p.Accent, p.Selection
 		if p.TerminalDefaults {
 			fg = fmt.Sprint(t.Accent.GetForeground())
@@ -83,7 +90,7 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		s.Fg, s.Bg = chromeColor(fg), chromeColor(bg)
 	}
 	switch kind {
-	case "brand", "rail-title", "overlay-title", "picker-header", "pane-heading-active", "pane-title-active", "worktree-current":
+	case "brand", "location", "rail-title", "overlay-title", "picker-header", "pane-heading-active", "pane-title-active", "worktree-current":
 		s.Attrs = uv.AttrBold
 	case "active", "tab-active", "selection", "danger-selected":
 		s.Attrs = uv.AttrBold
@@ -229,11 +236,14 @@ func (u *workspaceUI) headerRows() int {
 		return min(1, u.height)
 	}
 	if u.compactBar() {
+		if u.height >= 32 && u.width-u.workspaceLeft() >= 96 {
+			return 3
+		}
 		return 1
 	}
 	return 2
 }
-func (u *workspaceUI) tabRow() int { return max(0, u.headerRows()-1) }
+func (u *workspaceUI) tabRow() int { return u.headerRows() / 2 }
 
 func (u *workspaceUI) compactBar() bool {
 	saved := u.saved()
@@ -295,20 +305,34 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 	x := u.workspaceLeft()
 	width := max(0, u.width-x)
 	rows := u.headerRows()
+	tabY := rows / 2
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: rows}, u.style("surface"))
-	if rows == 1 && u.height >= 6 {
+	if rows != 2 && u.height >= 6 {
 		start := min(width, u.tabStart())
-		u.chromeRow(screen, buffer.Rect{X: x, Width: start}, u.breadcrumb(), "", "location")
-		u.paintTabs(screen, buffer.Rect{X: x + start, Width: width - start}, 0)
+		u.paintBreadcrumb(screen, buffer.Rect{X: x, Y: tabY, Width: start})
+		u.paintTabs(screen, buffer.Rect{X: x + start, Width: width - start}, tabY)
 	} else {
-		if rows > 1 {
-			u.chromeRow(screen, buffer.Rect{X: x, Width: width}, u.breadcrumb(), "", "location")
+		if rows == 2 {
+			u.paintBreadcrumb(screen, buffer.Rect{X: x, Width: width})
 		}
-		u.paintTabs(screen, buffer.Rect{X: x, Width: width}, max(0, rows-1))
+		u.paintTabs(screen, buffer.Rect{X: x, Width: width}, tabY)
 	}
 	if x > 0 {
 		u.paintSidebar(screen)
 	}
+}
+
+func (u *workspaceUI) paintBreadcrumb(screen uv.Screen, area buffer.Rect) {
+	label := u.ownedText(u.breadcrumb())
+	repo, branch, ok := strings.Cut(label, " / ")
+	if !ok || ansi.StringWidth(label) > area.Width {
+		u.chromeRow(screen, area, label, "", "location")
+		return
+	}
+	prefix := repo + " / "
+	width := ansi.StringWidth(prefix)
+	putStyledText(screen, area.X, area.Y, width, prefix, u.style("surface"))
+	putStyledText(screen, area.X+width, area.Y, area.Width-width, branch, u.style("location"))
 }
 
 type tabCell struct {
@@ -330,7 +354,7 @@ func (u *workspaceUI) tabCell(tab buffer.Tab, index int) tabCell {
 
 func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 	saved := u.saved()
-	if saved == nil || area.Width == 0 {
+	if saved == nil || len(saved.Buffer.Tabs) == 0 || area.Width == 0 {
 		return
 	}
 	labels := make([]tabCell, len(saved.Buffer.Tabs))
@@ -357,6 +381,15 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		}
 		start++
 	}
+	gap, padding := 0, 1
+	if !u.theme.Workspace.TerminalDefaults && area.Width > total+len(labels)-1 {
+		gap = 1
+		total += len(labels) - 1
+		if area.Width > total+2*len(labels) {
+			padding = 2
+			total += 2 * len(labels)
+		}
+	}
 	x := area.X + max(0, area.Width-total-1)
 	if start > 0 && area.Width >= 2+min(8, labels[active].width) {
 		u.chrome(screen, x, y, 2, "‹ ", "tab")
@@ -369,7 +402,7 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 			kind = "tab-active"
 		}
 		label := labels[i]
-		width := min(end-x, label.width)
+		width := min(end-x, label.width+2*(padding-1))
 		slot := label.slot
 		if width < len(slot)+4 {
 			slot = ""
@@ -378,9 +411,12 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		if width-len(slot) < 7 {
 			suffix = ""
 		}
-		text := " " + ansi.Truncate(label.label, max(0, width-2-len(slot)-ansi.StringWidth(suffix)), u.ellipsis()) + suffix + slot
+		text := strings.Repeat(" ", padding) + ansi.Truncate(label.label, max(0, width-2*padding-len(slot)-ansi.StringWidth(suffix)), u.ellipsis()) + suffix + slot
 		u.chrome(screen, x, y, width, text, kind)
-		x += width
+		if slot != "" && i == active && !u.theme.Workspace.TerminalDefaults {
+			putStyledText(screen, x+ansi.StringWidth(text)-1, y, 1, strings.TrimSpace(slot), u.style("tab-slot-active"))
+		}
+		x += width + gap
 		if x >= end && i+1 < len(labels) && width >= 2 {
 			u.chrome(screen, end-1, y, 1, "›", "tab")
 		}
@@ -438,8 +474,12 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 			hint = "+"
 		}
 	}
-	u.chromeRow(screen, buffer.Rect{Width: width}, " "+title, hint, "rail-title")
-	startY := 1
+	titleY := 0
+	if u.workspaceLeft() > 0 && u.headerRows() == 3 {
+		titleY = 1
+	}
+	u.chromeRow(screen, buffer.Rect{Y: titleY, Width: width}, " "+title, hint, "rail-title")
+	startY := titleY + 1
 	if u.height >= 28 {
 		startY++
 	}

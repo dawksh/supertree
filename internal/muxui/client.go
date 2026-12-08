@@ -82,10 +82,7 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 			}
 			hideCursor(screen)
 		}
-		if err := screen.Render(); err != nil {
-			return err
-		}
-		return screen.Flush()
+		return o.render()
 	}
 	if err = resize(); err != nil {
 		return err

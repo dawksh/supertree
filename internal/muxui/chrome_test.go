@@ -229,8 +229,18 @@ func TestRoomyHeaderAndBorrowedPaneExposeContext(t *testing.T) {
 	if err := u.paint(); err != nil {
 		t.Fatal(err)
 	}
-	if bar := screenLine(screen, 0); u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "Codex 1") || !strings.HasSuffix(strings.TrimRight(bar, " "), "Shell 3") {
+	if bar := screenLine(screen, u.tabRow()); u.headerRows() != 3 || u.tabRow() != 1 || !strings.Contains(bar, "Worktrees") || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "Codex 1") || !strings.HasSuffix(strings.TrimRight(bar, " "), "Shell 3") {
 		t.Fatalf("roomy workspace did not right-align tabs beside the worktree: %q", bar)
+	}
+	if u.contentArea().Y != 3 {
+		t.Fatal("roomy header did not reserve space above the panes")
+	}
+	for _, y := range []int{0, 2} {
+		for x := u.workspaceLeft(); x < u.width; x++ {
+			if cell := screen.CellAt(x, y); strings.TrimSpace(cell.Content) != "" {
+				t.Fatalf("header padding has content at %d,%d: %q", x, y, cell.Content)
+			}
+		}
 	}
 	if row := screenLine(screen, place.Rect.Y); !strings.Contains(row, "supertree/fix/keyboard") || !strings.Contains(row, "M-u return") {
 		t.Fatal("focused loan lost its provenance or return action", row)
@@ -395,7 +405,7 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 		u := navigationFixture()
 		theme := uitheme.Named(name)
 		u.theme = &theme
-		for _, kind := range []string{"text", "surface", "rail", "rail-title", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected", "pane-heading", "pane-heading-active", "pane-title-active", "worktree-current", "picker-header", "picker-placeholder"} {
+		for _, kind := range []string{"text", "surface", "rail", "rail-title", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "tab-slot-active", "brand", "danger-selected", "pane-heading", "pane-heading-active", "pane-title-active", "worktree-current", "picker-header", "picker-placeholder"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 4.5 {
 				t.Errorf("%s %s: contrast %.2f < 4.5", name, kind, ratio)
@@ -419,13 +429,19 @@ func TestWorkspaceKeepsRepositoryNeutralAndFocusDistinct(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := u.theme.Workspace
-		if !strings.Contains(screenLine(screen, 2), "supertree") || !sameColor(screen.CellAt(1, 2).Style.Fg, chromeColor(p.Muted)) {
+		if !strings.Contains(screenLine(screen, 3), "supertree") || !sameColor(screen.CellAt(1, 3).Style.Fg, chromeColor(p.Muted)) {
 			t.Errorf("%s: repository heading used a competing accent", name)
 		}
 		bar := screenLine(screen, u.tabRow())
 		at := strings.Index(bar, "Codex 1")
-		if at < 0 || !sameColor(screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Fg, chromeColor(p.Accent)) {
-			t.Errorf("%s: active tab lost the workspace focus accent", name)
+		if at < 0 {
+			t.Fatalf("%s: missing Codex tab: %q", name, bar)
+		}
+		start := ansi.StringWidth(bar[:at])
+		label, slot := screen.CellAt(start, u.tabRow()), screen.CellAt(start+len("Codex "), u.tabRow())
+		if !sameColor(label.Style.Fg, chromeColor(p.Text)) || !sameColor(label.Style.Bg, chromeColor(p.Selection)) ||
+			!sameColor(slot.Style.Fg, chromeColor(p.Accent)) || !sameColor(slot.Style.Bg, label.Style.Bg) {
+			t.Errorf("%s: active label and shortcut should share a background, with violet reserved for the number", name)
 		}
 		for _, pane := range u.geometry.Panes {
 			r := pane.Rect
@@ -605,6 +621,31 @@ func TestWorkspaceRedrawDoesNotRestartChildCursor(t *testing.T) {
 	u.menu = &picker{choicesOnly: true}
 	if err := u.paint(); err != nil || screen.CursorVisible() || !strings.Contains(wire.String(), ansi.HideCursor) {
 		t.Fatal("opening a choice-only picker did not hide the program cursor", err)
+	}
+	u.menu, u.focus = nil, "left"
+	u.config.Programs = map[string]nativeconfig.Program{"worker": {Role: "agent"}}
+	u.data.Recipes = map[string]string{"aagent": "worker"}
+	frame = &u.panes[u.focus].snapshot.Screen
+	frame.CursorX, frame.CursorY, frame.CursorShape, frame.CursorBlink = 2, 2, int(uv.CursorBlock), true
+	wire.Reset()
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if shape, blink := screen.CursorStyle(); !screen.CursorVisible() || shape != uv.CursorBar || blink || !strings.Contains(wire.String(), ansi.SetCursorStyle(6)) {
+		t.Fatal("agent's default blinking cursor should be a steady caret")
+	}
+	wire.Reset()
+	frame.CursorX++
+	frame.Cells[0] = terminal.Cell{Text: "Y", Width: 1}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if update := wire.String(); !strings.Contains(update, "Y") || strings.Contains(update, " q") || strings.Contains(update, ansi.HideCursor) || strings.Contains(update, ansi.ShowCursor) {
+		t.Fatalf("agent redraw changed the steady cursor: %q", update)
+	}
+	frame.CursorHidden = true
+	if err := u.paint(); err != nil || screen.CursorVisible() {
+		t.Fatal("agent should still be able to hide its cursor", err)
 	}
 }
 

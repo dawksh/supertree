@@ -80,8 +80,8 @@ func actionCatalog() []clientAction {
 		{ID: "tab.move-right", Title: "Move tab right", Mutates: true},
 		{ID: "pane.hide", Title: "Hide pane (keep program running)", Keys: []string{"alt+0"}, Mutates: true},
 		{ID: "pane.split", Title: "Start new program or merge existing", Keys: []string{"alt+v"}, Mutates: true},
-		{ID: "pane.merge", Title: "Merge local terminal here", Keys: []string{"alt+m"}, Mutates: true},
-		{ID: "pane.borrow", Title: "Borrow terminal from another buffer", Keys: []string{"alt+V"}, Mutates: true},
+		{ID: "pane.merge", Title: "Merge a program from another tab or worktree", Keys: []string{"alt+m"}, Mutates: true},
+		{ID: "pane.borrow", Title: "Borrow a program from another worktree", Keys: []string{"alt+V"}, Mutates: true},
 		{ID: "pane.return", Title: "Return borrowed / merged terminal", Keys: []string{"alt+u"}, Mutates: true},
 		{ID: "pane.stop", Title: "Close pane and stop program (confirm)", Keys: []string{"alt+x"}, Mutates: true},
 		{ID: "pane.force-stop", Title: "Close pane and force stop program (confirm)", Mutates: true},
@@ -381,11 +381,11 @@ func (u *workspaceUI) dispatch(id actionID) {
 		a.Change = buffer.Change{Operation: "hide", TabID: u.tab, PaneID: u.focus}
 		u.submit("pane.edit", a, "")
 	case "pane.split":
-		u.splitMenu(false, false)
+		u.splitMenu(splitPrograms)
 	case "pane.merge":
-		u.splitMenu(false, true)
+		u.splitMenu(mergePrograms)
 	case "pane.borrow":
-		u.splitMenu(true, false)
+		u.splitMenu(borrowPrograms)
 	case "pane.return":
 		u.returnPane()
 	case "pane.stop":

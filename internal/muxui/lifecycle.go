@@ -321,6 +321,17 @@ func (u *workspaceUI) recipeFor(terminalID string) string {
 	return ""
 }
 
+func (u *workspaceUI) isAgentTerminal(id string) bool {
+	if recipe, ok := u.config.Programs[u.recipeFor(id)]; ok {
+		return recipe.Role == "agent"
+	}
+	switch u.programLabel(id) {
+	case "Codex", "Claude", "opencode":
+		return true
+	}
+	return false
+}
+
 func (u *workspaceUI) restartMenu() {
 	terminalID := ""
 	for _, n := range u.currentTab().Nodes {
