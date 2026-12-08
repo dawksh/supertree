@@ -649,6 +649,29 @@ func TestWorkspaceRedrawDoesNotRestartChildCursor(t *testing.T) {
 	}
 }
 
+func TestWorkspaceChromeUsesSameLayoutAcrossThemes(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("ST_ASCII", "")
+	t.Setenv("TERM", "xterm-256color")
+	for _, size := range []struct{ width, height int }{{140, 40}, {71, 24}, {60, 20}} {
+		var expected []string
+		for _, theme := range []string{"dark", "light", "ansi", "plain"} {
+			u, screen := visualFixture(t, size.width, size.height, theme)
+			if err := u.paint(); err != nil {
+				t.Fatal(err)
+			}
+			for row := 0; row < size.height; row++ {
+				line := screenLine(screen, row)
+				if theme == "dark" {
+					expected = append(expected, line)
+				} else if line != expected[row] {
+					t.Errorf("%dx%d %s row %d differs from dark layout: got %q, want %q", size.width, size.height, theme, row, line, expected[row])
+				}
+			}
+		}
+	}
+}
+
 func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
 	t.Setenv("ST_THEME", "")
 	t.Setenv("NO_COLOR", "")

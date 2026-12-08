@@ -57,16 +57,8 @@ type MouseWheel = uv.MouseWheelEvent
 // MouseMotion represents a mouse motion event.
 type MouseMotion = uv.MouseMotionEvent
 
-// SendMouse sends a mouse event to the terminal. This can be any kind of mouse
-// events such as [MouseClick], [MouseRelease], [MouseWheel], or [MouseMotion].
-func (e *Emulator) SendMouse(m Mouse) {
-	// XXX: Support [Utf8ExtMouseMode], [UrxvtExtMouseMode], and
-	// [SgrPixelExtMouseMode].
-	var (
-		enc  ansi.Mode
-		mode ansi.Mode
-	)
-
+// MouseTracking reports whether the child requested mouse events.
+func (e *Emulator) MouseTracking() bool {
 	for _, m := range []ansi.DECMode{
 		ansi.ModeMouseX10,         // Button press
 		ansi.ModeMouseNormal,      // Button press/release
@@ -75,14 +67,22 @@ func (e *Emulator) SendMouse(m Mouse) {
 		ansi.ModeMouseAnyEvent,    // Button press/release/all motion
 	} {
 		if e.isModeSet(m) {
-			mode = m
+			return true
 		}
 	}
+	return false
+}
 
-	if mode == nil {
+// SendMouse sends a mouse event to the terminal. This can be any kind of mouse
+// events such as [MouseClick], [MouseRelease], [MouseWheel], or [MouseMotion].
+func (e *Emulator) SendMouse(m Mouse) {
+	if !e.MouseTracking() {
 		return
 	}
 
+	// XXX: Support [Utf8ExtMouseMode], [UrxvtExtMouseMode], and
+	// [SgrPixelExtMouseMode].
+	var enc ansi.Mode
 	for _, mm := range []ansi.DECMode{
 		// ansi.Utf8ExtMouseMode,
 		ansi.ModeMouseExtSgr,

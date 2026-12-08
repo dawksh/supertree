@@ -224,6 +224,35 @@
 +func (e *Emulator) SynchronizedOutput() bool { return e.isModeSet(ansi.ModeSynchronizedOutput) }
 --- a/mouse.go
 +++ b/mouse.go
+@@ -60,10 +60,2 @@
+-// SendMouse sends a mouse event to the terminal. This can be any kind of mouse
+-// events such as [MouseClick], [MouseRelease], [MouseWheel], or [MouseMotion].
+-func (e *Emulator) SendMouse(m Mouse) {
+-	// XXX: Support [Utf8ExtMouseMode], [UrxvtExtMouseMode], and
+-	// [SgrPixelExtMouseMode].
+-	var (
+-		enc  ansi.Mode
+-		mode ansi.Mode
+-	)
+-
++// MouseTracking reports whether the child requested mouse events.
++func (e *Emulator) MouseTracking() bool {
+@@ -78 +70 @@
+-			mode = m
++			return true
+@@ -80,0 +73,2 @@
++	return false
++}
+@@ -82 +76,4 @@
+-	if mode == nil {
++// SendMouse sends a mouse event to the terminal. This can be any kind of mouse
++// events such as [MouseClick], [MouseRelease], [MouseWheel], or [MouseMotion].
++func (e *Emulator) SendMouse(m Mouse) {
++	if !e.MouseTracking() {
+@@ -85,0 +83,3 @@
++	// XXX: Support [Utf8ExtMouseMode], [UrxvtExtMouseMode], and
++	// [SgrPixelExtMouseMode].
++	var enc ansi.Mode
 @@ -111 +111,6 @@
 -		_, _ = io.WriteString(e.pw, ansi.MouseX10(b, mouse.X, mouse.Y))
 +		// Legacy coordinates are bytes offset by 33. A larger cell would

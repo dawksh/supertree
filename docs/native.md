@@ -123,9 +123,12 @@ from other open worktrees. Search by program, worktree, or branch. Use Option-u
 to return a program to its source tab.
 
 Wheel and trackpad events go to the pane under the pointer when its program
-requests mouse input. Keyboard focus stays where it is. Use Option-c for
-retained terminal history. A host already running from an older build keeps its
-programs and needs the newer host binary for wheel forwarding.
+requests mouse input. Otherwise, scrolling up in a regular terminal pane opens
+its retained output, and scrolling down to the latest row or pressing Escape
+returns live. Keyboard focus stays where it is. Option-c opens retained output
+explicitly and works with older hosts that support history. Running hosts keep
+their programs across client updates, so the wheel behavior depends on the host
+build as well as the client build.
 
 A buffer has one writable view; add `--read-only` for another viewer. Hidden
 panes keep running at their last size. Narrow windows temporarily show one pane
@@ -285,8 +288,8 @@ shortcuts when idle.
 Terminal counts, branding, decorative text and repeated shortcut lists stay out
 of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
-sidebar lists each worktree on one row. With the dark or light theme, roomy panes
-use outlines and the focused pane has a violet edge. Compact and terminal-palette
+sidebar lists each worktree on one row. Roomy panes use outlines in every theme.
+The focused pane has a violet edge in the dark and light themes. Compact
 layouts use a shared divider and a focus marker. Borrowed and merged panes show
 their source beside the configured return key when focused. Process state
 appears when it needs attention. Compact panes use their full width for
@@ -318,16 +321,15 @@ remain searchable and appear in details.
 Native mode follows your terminal's palette by default: foreground, background,
 and ANSI focus/status colours come from your terminal profile. An explicit
 `theme.name` takes precedence over `ST_THEME`; with neither set, it uses `ansi`.
-Optional dark and light themes use neutral workspace surfaces and a muted violet
-focus accent. Repository headings and decorative marks stay neutral. Program cells retain
-both their explicit colours and terminal-default inheritance. ANSI/plain modes
-leave chrome backgrounds to the terminal; plain/`NO_COLOR` removes owned chrome colours
-and retains text markers and inverse selection. The dark and light themes use a
-single highlight for the active tab's label and shortcut. Agent panes use a steady
-caret for the default cursor. Supertree presents pane output together with the
-current cursor position. The terminal application still
-controls fonts and line spacing. These visual changes do not change the host,
-saved layouts, program definitions or existing workspace shortcuts.
+Set `[theme]` → `name = "dark"` or `name = "light"` in the native config to
+choose a fixed workspace palette. These themes use neutral surfaces and a muted
+violet focus accent. ANSI/plain modes inherit the terminal background and use
+inverse selection. Plain mode and `NO_COLOR` preserve the text focus markers.
+The active tab's label and shortcut share a highlight in every theme.
+The workspace theme applies to Supertree's chrome. Each program controls its
+own colours, and the terminal controls the font and line spacing. Agent panes use
+a steady caret for the default cursor. Supertree presents pane output together
+with the current cursor position.
 
 Native and noninteractive commands do not query the outer terminal's colours
 at startup. The legacy control UI performs its existing probe only when opened.
