@@ -190,7 +190,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	send("\x1b1")
 	await("agent slot", func() bool { return strings.Contains(outer.text(), "workspace>") })
 	send("\x1bm")
-	await("merge picker", func() bool { return strings.Contains(outer.text(), "Merge") })
+	await("merge picker", func() bool { return strings.Contains(outer.text(), "Merge a program") })
 	send("\r")
 	await("live merge", func() bool {
 		text := outer.text()
@@ -334,6 +334,26 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("sidebar shown", func() bool { return strings.Contains(outer.text(), "Worktrees") })
 	send("\x1b\t")
 	await("back to original before core stop", func() bool { return strings.Contains(outer.text(), "WORKSPACE_UNSAVED") })
+	await("merge shortcut visible", func() bool { return strings.Contains(outer.text(), "M-m Merge") })
+	send("\x1bo")
+	await("merge visible in pane actions", func() bool {
+		screen := outer.text()
+		return strings.Contains(screen, "Pane actions") && strings.Contains(screen, "Merge a program from another tab or worktree")
+	})
+	send("merge a program\r")
+	await("merge picker from pane actions", func() bool {
+		return strings.Contains(outer.text(), "type to filter") && strings.Contains(outer.text(), "Merge a program") && !strings.Contains(outer.text(), "Pane actions")
+	})
+	send("nav-second agent\r")
+	await("same running program from another worktree", func() bool {
+		screen := outer.text()
+		return strings.Contains(screen, "second>") && strings.Contains(screen, "WORKSPACE_UNSAVED") && strings.Contains(screen, "M-u return")
+	})
+	send("\x1bu")
+	await("cross-worktree program returned", func() bool {
+		screen := outer.text()
+		return !strings.Contains(screen, "second>") && strings.Contains(screen, "WORKSPACE_UNSAVED")
+	})
 	// Stop/restart control while the UI and editor keep their host connections.
 	if out, err := command("stop"); err != nil {
 		t.Fatalf("control stop: %v %s", err, out)
@@ -371,7 +391,7 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	await("program fills wide workspace", func() bool {
 		outer.mu.Lock()
 		defer outer.mu.Unlock()
-		cell := outer.vt.CellAt(318, 4)
+		cell := outer.vt.CellAt(318, 6)
 		return cell != nil && cell.Content == "@"
 	})
 	send("\x1b2")

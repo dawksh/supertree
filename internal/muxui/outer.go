@@ -1,6 +1,7 @@
 package muxui
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -20,6 +21,47 @@ type outer struct {
 	errors chan error
 	winch  chan os.Signal
 	output *os.File
+	frame  *terminalFrame
+}
+
+type terminalFrame struct {
+	*os.File
+	pending bytes.Buffer
+}
+
+func (f *terminalFrame) Write(p []byte) (int, error) {
+	n := len(p)
+	begin, end := ansi.SetModeSynchronizedOutput, ansi.ResetModeSynchronizedOutput
+	if bytes.HasSuffix(f.pending.Bytes(), []byte(end)) && bytes.HasPrefix(p, []byte(begin)) {
+		f.pending.Truncate(f.pending.Len() - len(end))
+		p = p[len(begin):]
+	}
+	_, _ = f.pending.Write(p)
+	return n, nil
+}
+
+func (f *terminalFrame) flush() error {
+	if f.pending.Len() == 0 {
+		return nil
+	}
+	_, err := f.File.Write(f.pending.Bytes())
+	f.pending.Reset()
+	return err
+}
+
+func (o *outer) render() error {
+	if err := o.screen.Display(nil); err != nil || o.frame == nil {
+		return err
+	}
+	// Ultraviolet queues its cursor move after flushing the renderer. Drain
+	// it before sending the frame so the caret never lands on the last cell
+	// painted, including during cursor-only updates.
+	if o.screen.CursorVisible() {
+		if err := o.screen.Display(nil); err != nil {
+			return err
+		}
+	}
+	return o.frame.flush()
 }
 
 func openOuter(parent context.Context, input, output *os.File) (*outer, func(), error) {
@@ -37,7 +79,8 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 		term.Restore(int(input.Fd()), state)
 		return nil, nil, err
 	}
-	o := &outer{ctx: ctx, screen: uv.NewTerminalScreen(output, os.Environ()), events: make(chan uv.Event, 16), errors: make(chan error, 1), winch: make(chan os.Signal, 1), output: output}
+	frame := &terminalFrame{File: output}
+	o := &outer{ctx: ctx, screen: uv.NewTerminalScreen(frame, os.Environ()), events: make(chan uv.Event, 16), errors: make(chan error, 1), winch: make(chan os.Signal, 1), output: output, frame: frame}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -55,6 +98,7 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 				_, _ = output.WriteString(ansi.ResetModeMouseNormal + ansi.ResetModeMouseExtSgr + ansi.ResetModeFocusEvent)
 				_ = o.screen.Reset()
 				_ = o.screen.Flush()
+				_ = frame.flush()
 				_, _ = output.WriteString(ansi.ShowCursor)
 				_ = term.Restore(int(input.Fd()), state)
 				return

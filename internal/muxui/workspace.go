@@ -1528,10 +1528,19 @@ func (u *workspaceUI) placementChange() buffer.Change {
 	}
 	return change
 }
-func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
+
+type programPicker uint8
+
+const (
+	splitPrograms programPicker = iota
+	mergePrograms
+	borrowPrograms
+)
+
+func (u *workspaceUI) splitMenu(mode programPicker) {
 	items := []menuItem{}
 	selected := 0
-	if !crossOnly && !mergeOnly {
+	if mode == splitPrograms {
 		focused := placementByID(u.geometry, u.focus)
 		preferred := u.recipeFor(focused.TerminalID)
 		for _, name := range u.config.Names() {
@@ -1559,9 +1568,10 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 			}})
 		}
 	}
+	var otherWorktrees []menuItem
 	for _, saved := range u.data.Buffers.Buffers {
 		wid := saved.Buffer.WorkspaceID
-		if crossOnly && wid == u.workspace || mergeOnly && wid != u.workspace {
+		if mode == borrowPrograms && wid == u.workspace {
 			continue
 		}
 		for i, tab := range saved.Buffer.Tabs {
@@ -1607,10 +1617,10 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 					}
 				}
 				label := name
-				if !crossOnly && !mergeOnly {
+				if mode == splitPrograms {
 					label = verb + label
 				}
-				items = append(items, menuItem{label: label, meta: meta, detail: u.locationLabel(source), search: search, run: func() {
+				item := menuItem{label: label, meta: meta, detail: u.locationLabel(source), search: search, run: func() {
 					a := u.args()
 					a.Source = source
 					a.Destination = buffer.Location{WorkspaceID: u.workspace, TabID: u.tab, PaneID: "pane_" + a.RequestID}
@@ -1621,21 +1631,35 @@ func (u *workspaceUI) splitMenu(crossOnly, mergeOnly bool) {
 						method = "tab.merge"
 					}
 					u.submit(method, a, a.Destination.PaneID)
-				}})
+				}}
+				if wid == u.workspace {
+					items = append(items, item)
+				} else {
+					otherWorktrees = append(otherWorktrees, item)
+				}
 			}
 		}
 	}
+	items = append(items, otherWorktrees...)
 	title, empty := "Split pane", "No available programs"
-	if crossOnly {
+	switch mode {
+	case borrowPrograms:
 		title, empty = "Borrow a program", "No programs available in other worktrees"
-	}
-	if mergeOnly {
-		title, empty = "Merge a tab", "No programs available in other tabs"
+	case mergePrograms:
+		title, empty = "Merge a program", "No programs available in other tabs or worktrees"
 	}
 	u.menu = &picker{title: title, items: items, selected: selected, empty: empty, preview: true}
 }
 func (u *workspaceUI) paneMenu() {
-	items := []menuItem{{label: "Hide focused pane (keeps program running)", action: "pane.hide"}, {label: "Return borrowed / merged pane", action: "pane.return"}, {label: "Merge an existing local tab here", action: "pane.merge"}, {label: "Move pane left", action: "pane.move-left"}, {label: "Move pane right", action: "pane.move-right"}, {label: "Close focused pane and stop program...", action: "pane.stop"}, {label: "Close focused pane and force stop program...", action: "pane.force-stop"}}
+	items := []menuItem{
+		{label: "Hide focused pane (keeps program running)", action: "pane.hide"},
+		{label: "Merge a program from another tab or worktree", action: "pane.merge", meta: u.keyHint("pane.merge")},
+		{label: "Return borrowed / merged pane", action: "pane.return", meta: u.keyHint("pane.return")},
+		{label: "Move pane left", action: "pane.move-left"},
+		{label: "Move pane right", action: "pane.move-right"},
+		{label: "Close focused pane and stop program...", action: "pane.stop"},
+		{label: "Close focused pane and force stop program...", action: "pane.force-stop"},
+	}
 	for _, n := range u.currentTab().Nodes {
 		if n.ID != u.focus || n.Kind != "pane" {
 			continue
@@ -1796,10 +1820,7 @@ func (u *workspaceUI) paint() error {
 	screen := u.outer.screen
 	if u.copy != nil {
 		u.paintCopy(screen)
-		if err := screen.Render(); err != nil {
-			return err
-		}
-		return screen.Flush()
+		return u.outer.render()
 	}
 	defaults := u.style("canvas")
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, defaults)
@@ -1844,7 +1865,11 @@ func (u *workspaceUI) paint() error {
 				// grid and cell-by-cell copy add allocation/GC to every frame.
 				paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
 				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.sidebarFocused && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
-					showCursor(screen, rect.X+frame.Screen.CursorX, rect.Y+frame.Screen.CursorY, uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink)
+					shape, blink := uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink
+					if shape == uv.CursorBlock && blink && u.isAgentTerminal(place.TerminalID) {
+						shape, blink = uv.CursorBar, false
+					}
+					showCursor(screen, rect.X+frame.Screen.CursorX, rect.Y+frame.Screen.CursorY, shape, blink)
 					cursorDrawn = true
 				}
 				continue
@@ -1916,10 +1941,21 @@ func (u *workspaceUI) paint() error {
 		footer = strings.TrimSuffix("READ ONLY · "+footer, " · ")
 	}
 	hint := u.keyHint("help") + " Keys "
+	switchHint := u.keyHint("buffer.pick") + " Switch"
 	if u.menu != nil {
 		hint = ""
-	} else if footer == "" {
-		footer = u.keyHint("buffer.pick") + " Switch  " + strings.TrimSpace(hint)
+	} else if key := u.keyHint("pane.merge"); key != "palette" && !u.readOnly && u.view != nil {
+		lead := footer
+		if lead == "" {
+			lead = switchHint
+		}
+		withMerge := key + " Merge  " + hint
+		if ansi.StringWidth(u.ownedText(" "+lead+"  "+withMerge)) <= u.width {
+			hint = withMerge
+		}
+	}
+	if u.menu == nil && footer == "" {
+		footer = switchHint + "  " + strings.TrimSpace(hint)
 		hint = ""
 	}
 	u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, hint, "surface")
@@ -1932,10 +1968,7 @@ func (u *workspaceUI) paint() error {
 	}
 	u.paintPicker(screen)
 
-	if err := screen.Render(); err != nil {
-		return err
-	}
-	return screen.Flush()
+	return u.outer.render()
 }
 func putText(screen uv.Screen, x, y, width int, text string) {
 	putStyledText(screen, x, y, width, text, uv.Style{})
