@@ -8,6 +8,7 @@ fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 task_real_uname=$(command -v uname)
 task_real_mv=$(command -v mv)
 export HOME="$task_tmp/home" ST_TEST_ASSETS="$task_tmp/assets"
+export XDG_CONFIG_HOME="$task_tmp/xdg config"
 export ST_PREFIX="$task_tmp/bin" ST_CONFDIR="$task_tmp/config" ST_STATE="$task_tmp/state"
 export ST_TEST_DOWNLOADS="$task_tmp/downloads" ST_TEST_CORE_STOP="$task_tmp/stopped"
 export ST_VERSION=v1.2.3 ST_TEST_LATEST=v1.2.3
@@ -52,9 +53,19 @@ make_core_assets() {
       cat <<'CORE'
 case ${1:-} in
   --version) printf 'st-next %s (fixture)\n' "$version";;
-  native) [ "${2:-}" = installation ] || exit 1
-    [ "${ST_TEST_NATIVE_BUSY:-0}" = 0 ] || exit 1
-    printf '{"version":1,"safe_removal":true,"roots":[]}\n';;
+  native) case ${2:-open} in
+    installation)
+      [ "${ST_TEST_NATIVE_BUSY:-0}" = 0 ] || exit 1
+      printf '{"version":1,"safe_removal":true,"roots":[]}\n';;
+    open) printf 'native open\n';;
+    config)
+      [ "${3:-}" = init ] || exit 1
+      config="$XDG_CONFIG_HOME/supertree/config.toml"
+      mkdir -p "$(dirname "$config")"
+      [ -e "$config" ] || printf 'version = 1\n[theme]\nmotion = "off"\n' > "$config"
+      printf '%s\n' "$config";;
+    *) exit 1;;
+  esac;;
   daemon) [ "${2:-}" = stop ] || exit 1; printf '%s\n' "$ST_STATE" >> "$ST_TEST_CORE_STOP";;
   *) printf '%s\n' "$*";;
 esac
@@ -65,8 +76,8 @@ CORE
 }
 make_core_assets
 
-# Shell-only is the default, including an old release with no Go assets.
-"$task_repo/install.sh" > "$task_tmp/shell.out"
+# The explicit legacy install keeps the core optional on a major release.
+ST_INSTALL_MODE=legacy "$task_repo/install.sh" > "$task_tmp/shell.out"
 cmp -s "$ST_PREFIX/st-lib-$ST_VERSION/editor.lua" "$task_repo/bin/st-lib/editor.lua" || fail 'installer dropped the editor bridge'
 cmp -s "$ST_PREFIX/st-lib-$ST_VERSION/program-theme.lua" "$task_repo/bin/st-lib/program-theme.lua" || fail 'installer dropped the program theme'
 [ ! -e "$ST_PREFIX/st-lib-$ST_VERSION/st-next" ] || fail 'default install enabled the core'
@@ -203,8 +214,8 @@ ST_WITH_NEXT=0 "$task_repo/install.sh" > "$task_tmp/opt-out.out"
 "$task_repo/install.sh" > "$task_tmp/shell-again.out"
 [ ! -e "$ST_PREFIX/st-lib-$ST_VERSION/st-next" ] || fail 'auto install forgot opt-out'
 
-# Native beta installs only require Git. Even known-old tmux/fzf must not be
-# invoked, auto-installed, configured or reloaded. Bare st remains legacy.
+# Native installs only require Git. Even known-old tmux/fzf must not be
+# invoked, auto-installed, configured or reloaded.
 for tool in tmux fzf; do
   printf '#!/bin/sh\nprintf "%%s\\n" %s >> "$ST_TEST_LEGACY_CALLS"\nexit 42\n' "$tool" > "$HOME/.local/bin/$tool"
 done
@@ -219,7 +230,7 @@ ST_INSTALL_MODE=native "$task_repo/install.sh" > "$task_tmp/native-install.out"
 grep -qx '# untouched terminal settings' "$HOME/.tmux.conf" || fail 'native installer changed tmux dotfile'
 cmp -s "$task_tmp/bindings-before" "$ST_CONFDIR/supertree.conf" || fail 'native installer changed legacy bindings'
 cmp -s "$task_tmp/config-before" "$ST_CONFDIR/config" || fail 'native installer changed legacy config'
-! grep -q '^ST_RUNTIME=' "$ST_CONFDIR/config" || fail 'native install changed ordinary launch defaults'
+! grep -q '^ST_RUNTIME=' "$ST_CONFDIR/config" || fail 'native install rewrote legacy runtime settings'
 grep -q 'st native' "$task_tmp/native-install.out" || fail 'native install has no first-use command'
 # A partial manifest still recovers the selected mode from versioned modules.
 head -3 "$ST_PREFIX/st.install" > "$task_tmp/partial-manifest"
@@ -231,4 +242,22 @@ cp "$ST_CONFDIR/config" "$task_tmp/broken-legacy-config"
 cmp -s "$task_tmp/broken-legacy-config" "$ST_CONFDIR/config" || fail 'native repair modified malformed legacy config'
 [ -z "$(find "$ST_CONFDIR" -name 'config.broken.*')" ] || fail 'native repair backed up legacy config'
 [ ! -e "$ST_TEST_LEGACY_CALLS" ] || fail 'native repair invoked a legacy tool'
+
+# The usual latest installer selects native and initializes the XDG config on a
+# clean v1 prefix, even with legacy dependencies unavailable.
+export ST_PREFIX="$task_tmp/fresh-bin" ST_CONFDIR="$task_tmp/fresh-config"
+export XDG_CONFIG_HOME="$task_tmp/fresh xdg"
+ST_VERSION=latest ST_NATIVE_CONFIG="$task_tmp/custom.toml" "$task_repo/install.sh" > "$task_tmp/fresh.out"
+[ "$(sed -n '4p' "$ST_PREFIX/st.install")" = native ] || fail 'fresh v1 selected the legacy runtime'
+[ "$(ST_CONFIG="$task_tmp/no-legacy-config" "$ST_PREFIX/st")" = 'native open' ] ||
+  fail 'bare st did not launch the installed native runtime'
+theme="$XDG_CONFIG_HOME/supertree/config.toml"
+grep -qxF '[theme]' "$theme" || fail 'fresh v1 did not create a theme config'
+[ ! -e "$task_tmp/custom.toml" ] || fail 'installer wrote the runtime config override'
+[ ! -e "$ST_CONFDIR/config" ] && [ ! -e "$ST_CONFDIR/supertree.conf" ] ||
+  fail 'fresh native installation wrote legacy files'
+printf 'version = 1\n[theme]\nname = "light"\n' > "$theme"
+"$task_repo/install.sh" > "$task_tmp/fresh-again.out"
+grep -qxF 'name = "light"' "$theme" || fail 'native reinstall replaced theme customization'
+[ ! -e "$ST_TEST_LEGACY_CALLS" ] || fail 'fresh native install invoked a legacy tool'
 printf 'ok: optional core platforms, checksums, retention, failures, update, repair, guarded uninstall/opt-out and native-only installation\n'

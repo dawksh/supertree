@@ -71,7 +71,7 @@ const usage = `st next — experimental workspace core
   st native workspace --native-state <root> --workspace <id> [--read-only]
   st native [open] [--workspace <id>] [--native-state <root>] [--native-config <file>]
   st native new <branch> [--from <base>] [--repo <path>]
-  st native config [show|path|import [--write]] [--native-config <file>]
+  st native config [show|path|init|import [--write]] [--native-config <file>]
   st native invoke --native-state <root> --method <command> < arguments.json
   st native attach --state <host-dir> --terminal <id> --generation <n>
   st native installation [--check-removal] [--native-state <root>]

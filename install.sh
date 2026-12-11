@@ -12,8 +12,8 @@
 #   ST_YES=1            answer yes to every prompt (non-interactive installs)
 #   ST_HARNESS=codex     choose claude, codex, or openrouter without a prompt
 #   ST_WINDOWS='agent shell'  choose and order tmux windows
-#   ST_WITH_NEXT=1      include the experimental Go core (0 to omit; default preserves existing choice)
-#   ST_INSTALL_MODE=native  install the opt-in native beta without tmux/fzf or dotfile changes
+#   ST_WITH_NEXT=1      include the Go core (0 to omit; preserves existing choice in legacy mode)
+#   ST_INSTALL_MODE=legacy  install the tmux/fzf workflow (fresh v1+ installs default to native)
 # tmux keys are read from ST_KEY_* in the config (see README "Keys")
 set -euo pipefail
 
@@ -30,21 +30,6 @@ CONFIG="$CONFDIR/config"
 previous_version=''
 [ ! -f "$PREFIX/st" ] ||
   previous_version=$(sed -n "s/^ST_VERSION='\([A-Za-z0-9._-]*\)'$/\1/p" "$PREFIX/st" | head -1)
-INSTALL_MODE=${ST_INSTALL_MODE:-auto}
-if [ "$INSTALL_MODE" = auto ]; then
-  INSTALL_MODE=legacy
-  if { { [ -f "$PREFIX/st.install" ] && [ "$(sed -n '4p' "$PREFIX/st.install")" = native ]; } ||
-       { [ -n "$previous_version" ] && [ -f "$PREFIX/st-lib-$previous_version/.native-install" ]; }; } &&
-     [ "${ST_WITH_NEXT:-auto}" != 0 ]; then INSTALL_MODE=native; fi
-fi
-case $INSTALL_MODE in
-  legacy) ;;
-  native)
-    [ "${ST_WITH_NEXT:-1}" != 0 ] || { printf 'st: native installation requires ST_WITH_NEXT=1\n' >&2; exit 1; }
-    ST_WITH_NEXT=1
-    ST_NO_TMUX_CONF=1;;
-  *) printf 'st: ST_INSTALL_MODE must be legacy, native, or auto\n' >&2; exit 1;;
-esac
 CHANNEL=${ST_CHANNEL:-}
 [ -n "$CHANNEL" ] || [ ! -f "$CONFDIR/channel" ] || CHANNEL=$(sed -n '1p' "$CONFDIR/channel")
 CHANNEL=${CHANNEL:-stable}
@@ -56,11 +41,6 @@ RELEASE_API=${ST_RELEASE_API:-https://api.github.com/repos/$REPO}
 HARNESS_OVERRIDE=${ST_HARNESS:-}
 WINDOWS_OVERRIDE_SET=${ST_WINDOWS+x}
 WINDOWS_OVERRIDE=${ST_WINDOWS:-}
-CONFIG_BROKEN=0
-if [ "$INSTALL_MODE" = legacy ] && [ "${ST_REPAIR:-0}" = 1 ] && [ -f "$CONFIG" ] && ! bash -n "$CONFIG"; then
-  CONFIG_BROKEN=1
-  printf 'st: config has invalid shell syntax; it will be backed up and replaced\n' >&2
-fi
 
 command -v curl >/dev/null 2>&1 || { printf 'st: curl is required\n' >&2; exit 1; }
 command -v tar >/dev/null 2>&1 || { printf 'st: tar is required\n' >&2; exit 1; }
@@ -92,6 +72,37 @@ case $VERSION in
   ''|*[!A-Za-z0-9._-]*) printf 'st: invalid release version: %s\n' "$VERSION" >&2; exit 1;;
 esac
 BASE="$RELEASE_ROOT/releases/download/$VERSION"
+
+# Select the default after resolving the release, so a pinned 0.x install
+# keeps its legacy behavior even if this installer was fetched from v1.
+NATIVE_LAUNCH=0
+case $VERSION in v[1-9]*.[0-9]*.[0-9]*) NATIVE_LAUNCH=1;; esac
+INSTALL_MODE=${ST_INSTALL_MODE:-auto}
+if [ "$INSTALL_MODE" = auto ]; then
+  INSTALL_MODE=legacy
+  if [ "${ST_WITH_NEXT:-auto}" != 0 ]; then
+    if { [ -f "$PREFIX/st.install" ] && [ "$(sed -n '4p' "$PREFIX/st.install")" = native ]; } ||
+       { [ -n "$previous_version" ] && [ -f "$PREFIX/st-lib-$previous_version/.native-install" ]; }; then
+      INSTALL_MODE=native
+    elif [ "$NATIVE_LAUNCH" = 1 ] && [ ! -e "$PREFIX/st" ] && [ ! -L "$PREFIX/st" ] &&
+         [ ! -e "$PREFIX/st.install" ] && [ ! -L "$PREFIX/st.install" ]; then
+      INSTALL_MODE=native
+    fi
+  fi
+fi
+case $INSTALL_MODE in
+  legacy) ;;
+  native)
+    [ "${ST_WITH_NEXT:-1}" != 0 ] || { printf 'st: native installation requires ST_WITH_NEXT=1\n' >&2; exit 1; }
+    ST_WITH_NEXT=1
+    ST_NO_TMUX_CONF=1;;
+  *) printf 'st: ST_INSTALL_MODE must be legacy, native, or auto\n' >&2; exit 1;;
+esac
+CONFIG_BROKEN=0
+if [ "$INSTALL_MODE" = legacy ] && [ "${ST_REPAIR:-0}" = 1 ] && [ -f "$CONFIG" ] && ! bash -n "$CONFIG"; then
+  CONFIG_BROKEN=1
+  printf 'st: config has invalid shell syntax; it will be backed up and replaced\n' >&2
+fi
 
 # ----------------------------------------------------------------- output
 
@@ -140,9 +151,10 @@ rule() {
   printf '%s\n' "$R"
 }
 title() {
-  local role=installer
+  local role=installer workspace=tmux
   [ "$UI_TTY" = 1 ] && return
   [ "${ST_UPDATE:-0}" != 1 ] || role=updater
+  [ "$INSTALL_MODE" != native ] || workspace=native
   printf '\n%s%s' "$CYN" "$B"
   printf '%s\n' \
     '   ___  _   _  ___  ___  ___  _____  ___  ___  ___' \
@@ -150,12 +162,13 @@ title() {
     '  \__ \| |_| ||  _/| _| |   /  | |  |   /| _| | _|' \
     '  |___/ \___/ |_|  |___||_|_\  |_|  |_|_\|___||___|'
   printf '%s\n' "$R"
-  printf '  %sworktrees × tmux × coding agents%s   %s%s %s%s\n' "$D" "$R" "$D" "$role" "$VERSION" "$R"
+  printf '  %sworktrees × %s × coding agents%s   %s%s %s%s\n' "$D" "$workspace" "$R" "$D" "$role" "$VERSION" "$R"
   rule
 }
 screen() { # phase, heading, description
-  local phase=$1 heading=$2 description=$3 lines cols total=4 progress='' i=1
+  local phase=$1 heading=$2 description=$3 lines cols total=4 progress='' i=1 workspace=TMUX
   [ "$UI_TTY" = 1 ] || return 0
+  [ "$INSTALL_MODE" != native ] || workspace=NATIVE
   [ "${ST_UPDATE:-0}" != 1 ] || total=3
   cols=$(tput cols 2>/dev/null || echo 80)
   lines=$(tput lines 2>/dev/null || echo 24)
@@ -169,7 +182,7 @@ screen() { # phase, heading, description
   else
     printf '  %s|%s  %s%sSUPERTREE%s\n' "$D" "$R" "$CYN" "$B" "$R"
   fi
-  printf '  %s|%s  %sWORKTREES / TMUX / AGENTS%s\n' "$D" "$R" "$D" "$R"
+  printf '  %s|%s  %sWORKTREES / %s / AGENTS%s\n' "$D" "$R" "$D" "$workspace" "$R"
   rule
   while [ "$i" -le "$total" ]; do
     if [ "$i" -le "$phase" ]; then progress="${progress}==="
@@ -594,7 +607,7 @@ LOG="$tmpdir/install.log"
 
 title
 if [ "$INSTALL_MODE" = native ]; then
-  step "01" "Native beta" "Use your terminal with optional agent, editor and shell recipes."
+  step "01" "Native workspace" "Use your terminal with optional agent, editor and shell recipes."
   HARNESS=codex WINDOWS='agent vim shell'
   CONFIG_HARNESS_NEEDS_WRITE=0 CONFIG_WINDOWS_NEEDS_WRITE=0
 else
@@ -768,6 +781,11 @@ if [ "$WITH_NEXT" = 1 ]; then
   : > "$staged_modules/.with-next"
   [ "$INSTALL_MODE" != native ] || : > "$staged_modules/.native-install"
 fi
+if [ "$INSTALL_MODE" = native ] && [ "$NATIVE_LAUNCH" = 1 ]; then
+  native_config=$(ST_NATIVE_CONFIG= "$tmpdir/$NEXT_ASSET" native config init) ||
+    die "could not set up native configuration"
+  row "config" "${GRN}✔${R}" "$native_config"
+fi
 if [ -e "$modules_destination" ] || [ -L "$modules_destination" ]; then
   backup_directory=$(mktemp -d "$PREFIX/.st-lib.previous.XXXXXX")
   previous_modules="$backup_directory/modules"
@@ -797,7 +815,7 @@ if [ "$CONFIG_BROKEN" = 1 ]; then
   printf 'st: saved damaged config to %s\n' "$broken_backup" >&2
 fi
 if [ "$INSTALL_MODE" = native ]; then
-  row "native" "${GRN}✔${R}" "opt-in beta; tmux bindings and dotfiles untouched"
+  row "native" "${GRN}✔${R}" "installed native workspace"
 elif [ "${ST_REPAIR:-0}" = 1 ] && [ "$CONFIG_BROKEN" = 0 ]; then
   if ! render_bindings 2>"$tmpdir/render-error"; then
     cat "$tmpdir/render-error" >&2
@@ -857,14 +875,18 @@ else
   step "04" "Ready" "supertree $VERSION is installed."
 fi
 if [ "$INSTALL_MODE" = native ]; then
-  printf '      %sst native%s          open from a Git checkout (explicit opt-in)\n' "$B" "$R"
+  if [ "$NATIVE_LAUNCH" = 1 ]; then
+    printf '      %sst%s                 open from a Git checkout\n' "$B" "$R"
+  else
+    printf '      %sst native%s          open from a Git checkout\n' "$B" "$R"
+  fi
   printf '      %sst native installation%s  inventory native hosts before maintenance\n' "$B" "$R"
   printf '      Install your preferred editor/agent separately; missing recipes can be added later.\n'
 else
   printf '      %sst doctor%s          verify the install\n' "$B" "$R"
   printf '      %sst new <branch>%s    start from any git repo\n' "$B" "$R"
 fi
-if [ "$WITH_NEXT" = 1 ]; then
+if [ "$WITH_NEXT" = 1 ] && [ "$INSTALL_MODE" = legacy ]; then
   printf '      %sst next --version%s  inspect the optional workspace core\n' "$B" "$R"
   printf '      Restart a running core after updating: st next daemon stop; st next daemon start\n'
 fi

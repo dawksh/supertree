@@ -337,12 +337,18 @@ func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket s
 	return muxui.EnsureBuffer(ctx, socket, clientMeta(options), target, config, config.TabOrder())
 }
 
-// nativeConfigCommand shows the effective config or imports the legacy one.
-// Import prints by default; --write creates the file only when none exists.
+// nativeConfigCommand shows, initializes, or imports configuration.
 func nativeConfigCommand(ctx context.Context, sub, configPath string, write bool, out io.Writer) error {
 	switch sub {
 	case "path":
 		_, err := fmt.Fprintln(out, nativeconfig.Path(configPath))
+		return err
+	case "init":
+		path := nativeconfig.Path(configPath)
+		if err := nativeconfig.Init(path); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintln(out, path)
 		return err
 	case "", "show":
 		config, err := nativeconfig.Load(configPath)
@@ -398,7 +404,7 @@ func nativeConfigCommand(ctx context.Context, sub, configPath string, write bool
 		_, err = fmt.Fprintf(out, "wrote %s\n", path)
 		return err
 	}
-	return fmt.Errorf("usage: st native config [show|path|import [--write]]")
+	return fmt.Errorf("usage: st native config [show|path|init|import [--write]]")
 }
 
 // nativeGuard lets legacy removal refuse while native programs still run in a

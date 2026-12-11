@@ -18,14 +18,14 @@ the terminal you already use.
 curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | bash
 ```
 
-the default workspace uses git, tmux (3.3+) and fzf (0.45+). the installer asks
-which agent to use and offers to install missing tools. macos and linux are
-supported. run `st doctor` to check your setup.
+starting with v1, fresh installs use the native workspace on macos and linux.
+open a git checkout and run `st`. the installer includes the native core and
+creates `~/.config/supertree/config.toml` with theme settings. codex, neovim and
+your login shell are the default recipes. install your preferred agent and editor
+separately.
 
-**current stable:** [v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38)
-uses tmux + fzf. the go native multiplexer is in development and will launch
-with a **major version bump**. to try the tmux/fzf version and keep that version
-when the go release arrives, pin it:
+updates keep the existing install mode. for the pinned tmux/fzf release, use
+[v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38):
 
 ```sh
 curl -fsSL https://github.com/dawksh/supertree/releases/download/v0.4.38/install.sh | ST_VERSION=v0.4.38 bash
@@ -37,16 +37,15 @@ curl -fsSL https://github.com/dawksh/supertree/releases/download/v0.4.38/install
 
 ```sh
 cd /path/to/your/repo
-st new my-feature       # create a worktree and open its workspace
-st                      # reopen your most recent workspace
-st go                   # pick a worktree
-st ls                   # list your worktrees
-st rm my-feature        # remove a finished worktree, after confirmation
-st update               # update the installed command
+st                       # open this checkout's native workspace
+st native new my-feature # create and open a worktree
+st native config         # show the effective settings
+st update                # update the installed command
 ```
 
 each workspace opens your configured agent, editor and shell. their order and
-commands are yours to change. run `st help` for commands.
+commands are yours to change. see the [tmux/fzf commands](docs/commands.md)
+for the legacy workflow.
 
 ## move around
 
@@ -55,6 +54,7 @@ use option/alt for these shortcuts (`M` in the full reference):
 | key | action |
 | --- | --- |
 | option-w | pick a worktree with arrows and enter |
+| option-r | create a worktree |
 | option-1…9 | select a tab |
 | option-e | switch between the first two tabs |
 | option-v | split beside the current program |
@@ -66,11 +66,11 @@ on macos, set your terminal's option key to send meta/alt.
 
 ## make it yours
 
-run `st config` or edit `~/.config/supertree/config` to choose your agent, tabs,
-key bindings and appearance. repository hooks can prepare dependencies and env
-files for new worktrees.
+edit `~/.config/supertree/config.toml` to choose your native programs, tabs,
+key bindings and appearance. `st native config` shows the effective settings.
+for tmux/fzf, run `st config` or edit `~/.config/supertree/config`.
 
 - [customization and repository hooks](docs/customization.md)
-- [upcoming go native workspace](docs/native.md) — try the development version without tmux/fzf
+- [native workspace](docs/native.md) — use worktrees without tmux/fzf
 - [native agent collaboration](docs/native-agent-workflows.md) — give an agent scoped access to create worktrees and hand off work
 - [development and optional integrations](docs/development.md)

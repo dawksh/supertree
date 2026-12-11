@@ -67,6 +67,7 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 
 func TestMotionWaitsForItsTargetAndKeepsSoloCueInsideHeading(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
 	u, screen := visualFixture(t, 120, 32, "dark")
 	place := placementByID(u.geometry, u.focus)
 	p := u.panes[place.PaneID]

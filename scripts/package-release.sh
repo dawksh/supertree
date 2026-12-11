@@ -31,9 +31,11 @@ package_release() ( # source directory, output directory, version, commit
       goos=${target%-*} goarch=${target#*-}
       asset="st-next-$target"
       printf 'Building %s (%s)\n' "$asset" "$version"
+      # Keep Go symbols for package-level attribution in govulncheck. Only
+      # omit DWARF debug info from the distributed binaries.
       CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch \
         go -C "$src" build -mod=readonly -trimpath -buildvcs=false \
-          -ldflags "-s -w -X main.version=$version -X main.commit=$revision" \
+          -ldflags "-w -X main.version=$version -X main.commit=$revision" \
           -o "$assets/$asset" ./cmd/st-next || return 1
       names+=("$asset")
     done

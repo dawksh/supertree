@@ -2,14 +2,13 @@
 
 [← SuperTree](../README.md)
 
-Native mode is an opt-in terminal multiplexer with its own persistent PTY host. It uses your existing terminal without tmux or fzf. Start with [native installation](installation.md#native-opt-in-installation), or run `./dev native` from a source checkout. Ordinary `st` keeps its legacy behavior.
+Native mode is a terminal multiplexer with its own persistent PTY host. It uses
+your existing terminal without tmux or fzf. Start with
+[native installation](installation.md#native-installation), or run `./dev native`
+from a source checkout.
 
-The Go native product is in development and will launch with a
-[major version bump](releases.md#go-native-launch-policy). The current stable
-release provides the tmux/fzf workspace; use a checkout to try native mode now.
-
-The experimental workspace client composes native tabs and split panes. Run it
-inside a checkout:
+Run `st` inside a Git checkout on a native install. To select native mode
+explicitly, use:
 
 ```sh
 st native
@@ -37,8 +36,9 @@ Native state lives in `$ST_STATE-native` (default
 override it with `--native-state` or `ST_NATIVE_STATE`. Legacy and unmarked
 nonempty roots are rejected. Native mode ignores the legacy socket override and
 never starts, closes or attaches tmux sessions or runs fzf; removal only checks,
-read-only, whether the worktree still has a tmux session. Ordinary `st`, `st open`, `st go` and `st new` are
-unchanged. Lower-level commands remain available: send JSON arguments on stdin
+read-only, whether the worktree still has a tmux session. The explicit commands
+`st open`, `st go` and `st new` use the tmux runtime.
+Lower-level commands remain available: send JSON arguments on stdin
 to `st native invoke --method <command>`; `command.list` supplies the schemas.
 
 `st native new <branch> [--from <base>] [--repo <path>]` creates a worktree
@@ -81,9 +81,9 @@ same action offers to forget its saved layout. Creation and removal stop waiting
 two seconds after the shell exits, so a hook that leaves a background job
 (such as a dev server) does not block them.
 
-To make bare `st` open native mode, set `ST_RUNTIME=native` in the shell config
-(`~/.config/supertree/config`). Without it, `st` and every other command keep
-their tmux behavior. From a source checkout, `./dev native` runs this checkout
+Bare `st` uses the installed runtime. Set `ST_RUNTIME=native` or
+`ST_RUNTIME=legacy` to override it in the shell config
+(`~/.config/supertree/config`). From a source checkout, `./dev native` runs this checkout
 natively in its own namespace (`.dev/native`, `.dev/native.toml`), separate
 from the tmux sandbox and any installed release. Its first run writes
 `.dev/native.toml` by importing `.dev/config`, so it opens the same agent,
@@ -162,6 +162,7 @@ available for unmanaged terminals; use workspace attachment for managed panes.
 
 Fresh programs use trusted user recipes, read when the client starts, from
 `$XDG_CONFIG_HOME/supertree/config.toml` (default `~/.config/supertree/config.toml`).
+The v1 installer creates a starter file with theme settings.
 `--native-config` wins over `ST_NATIVE_CONFIG`, which wins over that file; only
 one file is read, and a missing default file means built-in defaults. Project
 files never supply native config. The minimal format is:
@@ -222,7 +223,8 @@ width = 27         # 16-60 columns
 
 `st native config` (or `show`) prints the effective config with its source file
 and the keys that came from built-in defaults. `st native config path` prints
-the file in use. `st native config import` converts the resolved legacy shell
+the file in use. `st native config init` creates the starter config if the file
+is missing. `st native config import` converts the resolved legacy shell
 settings (`ST_WINDOWS`, `ST_HARNESS`, `ST_HARNESS_COMMAND`,
 `ST_HARNESS_RESUME_COMMAND`, `ST_SHELL`, `ST_TAB_<name>`) into native TOML and
 prints it; `--write` saves it only when no file exists. Custom command strings

@@ -261,8 +261,15 @@ st_register_command 'keys' cmd_keys 'show the tmux key bindings'
 st_dispatch() {
   local name=${1:-} i
   case $name in
-    # ST_RUNTIME=native in the config is the explicit opt-in for bare `st`.
-    '') if [ "${ST_RUNTIME:-}" = native ]; then st_dispatch native; else st_dispatch start; fi; return;;
+    '')
+      # Explicit configuration wins. A legacy install can carry the core
+      # without selecting it as the runtime for bare st.
+      case "${ST_RUNTIME:-}" in
+        native) st_dispatch native;;
+        '') if [ -f "$st_lib_dir/.native-install" ]; then st_dispatch native; else st_dispatch start; fi;;
+        *) st_dispatch start;;
+      esac
+      return;;
     -h|--help|help) usage; return;;
     --version|-V) printf 'st %s\n' "$ST_VERSION"; return;;
   esac
