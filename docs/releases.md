@@ -11,18 +11,19 @@ The Go native multiplexer will launch with a **major version bump**. Apply
 decision. Promoting a minor-version canary does not turn it into the major launch.
 The release tooling already supports the required bump (for example, v0.x.y → v1.0.0).
 
-Until then, stable users get the shell/tmux/fzf workspace; Go native development
-previews remain explicitly opt-in. When a new tmux/fzf stable version ships,
-update the README's stable version and pinned install example. Keep that pinned
-legacy installation path available after the Go launch as well. The standing
-release decision is also recorded in [AGENTS.md](../AGENTS.md#release-policy).
+Fresh v1 installations select native mode and create a starter configuration.
+Existing installations preserve their runtime on update. The README retains
+the pinned tmux/fzf install command. The standing release decision is also
+recorded in [AGENTS.md](../AGENTS.md#release-policy).
 
 ## Native launch acceptance
 
-Record the candidate commit and `SHA256SUMS` before acceptance. Run the required
+Publish the launch candidate as a major canary with both `release:major` and
+`release:canary`. Record its commit and `SHA256SUMS` before acceptance. Run the required
 CI checks and use those exact assets for installation and upgrade tests. Record
 the OS, architecture, terminal, harness version, duration and result for each
-run. Rebuilds need their own acceptance record.
+run. Rebuilds need their own acceptance record. Promote the accepted tag to
+stable without rebuilding.
 
 - Exercise macOS (cmux and WezTerm), Linux, and SSH with an actual harness,
   unsaved editor buffers and long-running programs. Over several hours, switch

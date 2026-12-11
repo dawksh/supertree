@@ -14,6 +14,7 @@ export ST_CONFDIR="$TEST_ROOT/config"
 export ST_NO_TMUX_CONF=1
 export ST_HARNESS=codex
 export ST_YES=1
+export ST_INSTALL_MODE=legacy
 export ST_TEST_ASSETS="$TEST_ROOT/assets"
 export ST_TEST_LATEST=v9.8.7
 mkdir -p "$HOME/.local/bin" "$ST_TEST_ASSETS"

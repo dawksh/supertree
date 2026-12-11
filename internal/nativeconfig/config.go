@@ -70,6 +70,46 @@ func Path(override string) string {
 	return filepath.Join(root, "supertree", "config.toml")
 }
 
+// Init creates the starter config without replacing an existing file.
+func Init(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil {
+		if info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		return fmt.Errorf("native config path is not a file: %s", path)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir := filepath.Dir(path)
+	if err = os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".config-*.toml")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = io.WriteString(f, `# Supertree native settings. Run st native config to see the effective settings.
+version = 1
+
+[theme]
+# The default follows your terminal palette. Set name to dark, light, ansi or plain.
+# name = "ansi"
+motion = "off"
+`)
+	closeErr := f.Close()
+	if err != nil || closeErr != nil {
+		return errors.Join(err, closeErr)
+	}
+	// Install the complete file without clobbering a concurrent installer or edit.
+	if err = os.Link(f.Name(), path); errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	return err
+}
+
 // Load selects one file: the override flag, then ST_NATIVE_CONFIG, then the
 // user file. Only a missing user file falls back to built-in defaults.
 func Load(override string) (Config, error) {

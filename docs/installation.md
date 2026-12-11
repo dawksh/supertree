@@ -2,15 +2,27 @@
 
 [← SuperTree](../README.md)
 
-The current stable release is [v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38),
-the shell/tmux/fzf workspace. The Go native product will launch in a major release;
-its development commands below describe the checkout and future release assets.
+Starting with v1, the installer selects the native workspace on fresh installs.
+Updating an existing installation keeps its runtime. The pinned
+[v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38) release
+provides the shell/tmux/fzf workspace.
 
 ## Install
 
 ```sh
 curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | bash
 ```
+
+With a native install, run `st` from a Git checkout. The installer downloads
+the matching core and creates `~/.config/supertree/config.toml` for recipes,
+key bindings and theme settings. If set, `XDG_CONFIG_HOME` is used in place of
+`~/.config`. An existing native config is kept. See [native installation](#native-installation)
+for dependencies and shortcuts.
+
+### Legacy installation
+
+For the tmux/fzf workspace, set `ST_INSTALL_MODE=legacy` when running the
+installer, or use the pinned command below.
 
 The installer first asks which coding-agent harness to use: Claude Code, Codex,
 or OpenRouter via OpenCode. It writes the choice and default window layout to
@@ -25,7 +37,7 @@ Then it installs `st` and its versioned `st-lib-*` module directory to
 `~/.config/supertree/`, and adds one `source-file` line to `~/.tmux.conf`
 (backing it up first).
 
-To pin the tmux/fzf experience, including after a future Go release becomes latest:
+To pin the tmux/fzf experience:
 
 ```sh
 curl -fsSL https://github.com/dawksh/supertree/releases/download/v0.4.38/install.sh | ST_VERSION=v0.4.38 bash
@@ -45,14 +57,16 @@ ST_NO_TMUX_CONF=1 …     do not touch ~/.tmux.conf
 ST_YES=1 …              answer yes to every prompt (CI, dotfile bootstraps)
 ST_HARNESS=codex …       choose claude, codex, or openrouter non-interactively
 ST_WINDOWS='agent shell' … choose and order tmux windows
-ST_WITH_NEXT=1 …        include the experimental Go core (default: shell-only)
-ST_INSTALL_MODE=native … opt-in native beta; no tmux/fzf or dotfile changes
+ST_WITH_NEXT=1 …        include the Go core in a legacy install
+ST_INSTALL_MODE=legacy … select the tmux/fzf runtime explicitly
+ST_INSTALL_MODE=native … select the native runtime explicitly
 ```
 
 For a release that includes Go core assets, the opt-in download is:
 
 ```sh
-curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh | ST_WITH_NEXT=1 bash
+curl -fsSL https://github.com/dawksh/supertree/releases/latest/download/install.sh |
+  ST_INSTALL_MODE=legacy ST_WITH_NEXT=1 bash
 ```
 
 Prebuilt core binaries support macOS and Linux on Intel/AMD 64-bit and ARM64.
@@ -62,23 +76,24 @@ checking native hosts, while keeping its workspace database and a matching clien
 Shell-only installation works on other
 platforms and with releases that predate the Go assets.
 
-## Native opt-in installation
+## Native installation
 
-Before the major release, try native mode from a checkout with Go installed:
+To try native mode from a checkout with Go installed:
 
 ```sh
 ./dev native
 ```
 
-Native canaries provide four prebuilt binaries. Choose a canary tag from the
+Native releases provide four prebuilt binaries. To install a specific candidate,
+choose a tag from the
 [releases page](https://github.com/dawksh/supertree/releases) and use its installer:
 
 ```sh
-tag=v0.4.73  # Example. Set this to the canary you want to install.
+tag=v1.0.0  # Example. Set this to the candidate you want to install.
 curl -fsSL "https://github.com/dawksh/supertree/releases/download/$tag/install.sh" |
   ST_VERSION="$tag" ST_CHANNEL=canary ST_INSTALL_MODE=native bash
 cd /path/to/your/repository
-st native
+st
 ```
 
 Installation needs Bash, curl, tar, SHA-256 (`shasum` or `sha256sum`) and Git.
@@ -86,19 +101,19 @@ The downloaded core needs no Go compiler, C runtime toolchain, tmux, fzf, browse
 new terminal app or system service. Install your preferred editor and coding agent
 separately; unavailable recipes are reported without preventing other tabs from
 opening. Native mode uses its own TOML configuration and built-in Codex, Neovim
-and login-shell recipes. The installer leaves legacy config, tmux bindings and
-terminal/shell dotfiles untouched. `st native config import --write` explicitly
-imports existing legacy choices without replacing an existing native config.
+and login-shell recipes. `st native config path` shows the config file.
+`st native config import` prints your existing legacy choices as native TOML
+so you can add them to the generated config.
 
-The install mode is remembered for update and repair. Bare `st` still follows
-the legacy workflow unless you explicitly configure `ST_RUNTIME=native`.
+The install mode is remembered for update and repair. Bare `st` opens the
+installed runtime unless you set `ST_RUNTIME=native` or `ST_RUNTIME=legacy`.
 `st open` remains the explicit legacy entrypoint; it requires tmux/fzf and leaves
 native programs running in their separate host.
 If the install directory is missing from your shell's PATH, follow the printed
 `export PATH=...` instruction; no shell profile is edited automatically.
 
-For a first keyboard walkthrough: open `st native` inside a Git checkout;
-Option-1/2/3 select recipe tabs, Option-w opens the buffer picker, Option-r creates
+For a first keyboard walkthrough, open `st` inside a Git checkout on a native install.
+Option-1/2/3 select recipe tabs, Option-w opens the worktree picker, Option-r creates
 a worktree, Option-v adds a split, Option-m merges a tab, and Option-Shift-v
 borrows a terminal from another buffer. Option-u returns it. Option-x confirms
 stopping and removing a pane; Option-q detaches while programs keep running.

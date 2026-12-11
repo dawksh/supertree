@@ -1,10 +1,45 @@
 package nativeconfig
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestInitCreatesAStarterConfigAndPreservesEdits(t *testing.T) {
+	t.Setenv("ST_NATIVE_CONFIG", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "config root"))
+	path := Path("")
+	if err := Init(path); err != nil {
+		t.Fatal(err)
+	}
+	config, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.Source != path || config.Theme.Motion != "off" || len(config.TabOrder()) != 3 {
+		t.Fatalf("unexpected initialized config: %+v", config)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("starter config permissions: %v, %v", info, err)
+	}
+	if err := os.WriteFile(path, []byte("version = 1\n[theme]\nname = 'light'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(path); err != nil {
+		t.Fatal(err)
+	}
+	config, err = Load("")
+	if err != nil || config.Theme.Name != "light" {
+		t.Fatalf("init replaced user theme: %+v, %v", config.Theme, err)
+	}
+	if err := Init(filepath.Dir(path)); err == nil {
+		t.Fatal("init accepted a directory as the config file")
+	}
+}
 
 func TestStrictNativeRecipes(t *testing.T) {
 	good := "version=1\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh','-c','printf literal']\ncwd='.'\n"
