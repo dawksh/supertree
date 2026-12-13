@@ -24,7 +24,9 @@ creates `~/.config/supertree/config.toml` with theme settings. codex, neovim and
 your login shell are the default recipes. install your preferred agent and editor
 separately.
 
-updates keep the existing install mode. for the pinned tmux/fzf release, use
+updates keep the existing install mode. after updating to v1, run
+`ST_INSTALL_MODE=native st repair` to make bare `st` open the native workspace.
+for the pinned tmux/fzf release, use
 [v0.4.38](https://github.com/dawksh/supertree/releases/tag/v0.4.38):
 
 ```sh

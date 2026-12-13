@@ -227,11 +227,7 @@ style_panes() {
     background=$UI_PANEL_T
     surface="fg=$UI_TEXT_T,bg=$background"
   fi
-  chrome_formats
-  tmux set-option -w -t "$target" pane-border-status bottom
-  tmux set-option -w -t "$target" pane-border-format "$CHROME_BOTTOM"
-  tmux set-option -w -t "$target" pane-border-style "fg=$UI_BORDER_T,bg=$background"
-  tmux set-option -w -t "$target" pane-active-border-style "fg=$UI_DIM_T,bg=$background"
+  style_pane_border "$target" "$background"
   tmux set-option -w -t "$target" popup-style "fg=$UI_TEXT_T,bg=$UI_PANEL_T"
   tmux set-option -w -t "$target" popup-border-style "fg=$UI_BORDER_T,bg=$UI_PANEL_T"
   tmux set-option -w -t "$target" popup-border-lines rounded
@@ -240,6 +236,25 @@ style_panes() {
   tmux set-option -w -t "$target" pane-scrollbars off 2>/dev/null || true
 }
 
+style_pane_border() {
+  local target=$1 background=$2
+  chrome_formats
+  tmux set-option -w -t "$target" pane-border-status bottom \; \
+    set-option -w -t "$target" pane-border-format "$CHROME_BOTTOM" \; \
+    set-option -w -t "$target" pane-border-style "fg=$UI_BORDER_T,bg=$background" \; \
+    set-option -w -t "$target" pane-active-border-style "fg=$UI_DIM_T,bg=$background"
+}
+
+# Older open sessions can still have full-height panes after a config reload.
+cmd_refresh_pane_borders() {
+  local win background=default
+  [ "$ST_PROGRAM_THEME" != workspace ] || background=$UI_PANEL_T
+  tmux list-windows -a -F '#{window_id} #{@st_layout} #{pane-border-status}' 2>/dev/null |
+    awk -v current="$ST_LAYOUT_VERSION" 'NF == 3 && $2 != current && $3 == "off" && !seen[$1]++ { print $1 }' |
+    while read -r win; do
+      style_pane_border "$win" "$background" || return 1
+    done
+}
 # Apply the shared chrome to this checkout's private dev server, including old
 # named-process windows. Only status/options change; no programs are restarted.
 cmd_dev_style() {
@@ -828,6 +843,7 @@ cmd_leave() {
 st_register_command 'down' cmd_down 'close sessions; keep worktrees' 'down [branch|--subtrees|--all]'
 st_register_command 'home' cmd_home 'open the Supertree home shell'
 st_register_command '_dev-style' cmd_dev_style ''
+st_register_command '_refresh-pane-borders' cmd_refresh_pane_borders ''
 st_register_command 'toggle' cmd_toggle ''
 st_register_command 'window' cmd_window ''
 st_register_command 'last' cmd_last 'switch to the previous tree'

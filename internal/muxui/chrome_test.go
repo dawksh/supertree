@@ -672,6 +672,28 @@ func TestWorkspaceChromeUsesSameLayoutAcrossThemes(t *testing.T) {
 	}
 }
 
+func TestWorkspaceKeepsBottomMarginAboveFooter(t *testing.T) {
+	for _, width := range []int{70, 140} {
+		u, screen := visualFixture(t, width, 24, "dark")
+		// Exercise the overlay sidebar at narrow widths too.
+		u.sidebarFocused = u.workspaceLeft() == 0
+		if err := u.paint(); err != nil {
+			t.Fatal(err)
+		}
+		for x := 0; x < width; x++ {
+			cell := screen.CellAt(x, u.height-2)
+			if strings.TrimSpace(cell.Content) != "" || !sameColor(cell.Style.Bg, u.style("canvas").Bg) {
+				t.Fatalf("%d columns: bottom margin overwritten at column %d: %+v", width, x, cell)
+			}
+		}
+		for _, place := range u.geometry.Panes {
+			if r := place.Rect; r.Y+r.Height > u.height-2 {
+				t.Fatalf("%d columns: pane overlaps bottom margin: %+v", width, r)
+			}
+		}
+	}
+}
+
 func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
 	t.Setenv("ST_THEME", "")
 	t.Setenv("NO_COLOR", "")

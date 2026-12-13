@@ -469,7 +469,8 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	if width == 0 || u.height < 3 {
 		return
 	}
-	fillChrome(screen, buffer.Rect{Width: width, Height: u.height - 1}, u.style("rail"))
+	bottom := u.workspaceBottom()
+	fillChrome(screen, buffer.Rect{Width: width, Height: bottom}, u.style("rail"))
 	title, hint := "Worktrees", ""
 	if u.sidebarFocused {
 		title = "[Worktrees]"
@@ -487,7 +488,7 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 		startY++
 	}
 	rows := u.sidebarRows()
-	room := max(0, u.height-1-startY)
+	room := max(0, bottom-startY)
 	selected := u.workspace
 	if u.sidebarFocused {
 		selected = u.sidebarSelection
@@ -536,7 +537,7 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	}
 	if u.workspaceLeft() != 0 {
 		line := uv.Cell{Content: u.ownedText("│"), Width: 1, Style: u.style("surface-border")}
-		for y := 0; y < u.height-1; y++ {
+		for y := 0; y < bottom; y++ {
 			screen.SetCell(width, y, &line)
 		}
 	}

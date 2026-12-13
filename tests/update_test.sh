@@ -86,6 +86,10 @@ esac
 TMUX_WRAPPER
   chmod +x "$TMP/home/.local/bin/tmux"
   "$real_tmux" -L "$ST_ISO_SOCKET" -f /dev/null new-session -d -s audit 'sleep 120'
+  "$real_tmux" -L "$ST_ISO_SOCKET" new-session -d -s existing 'sleep 120'
+  "$real_tmux" -L "$ST_ISO_SOCKET" set-option -t '=existing:' @st_layout 10
+  "$real_tmux" -L "$ST_ISO_SOCKET" split-window -hd -t '=existing:' 'sleep 120'
+  existing_panes=$("$real_tmux" -L "$ST_ISO_SOCKET" list-panes -t '=existing:' -F '#{pane_id} #{pane_pid}')
 fi
 
 export ST_TEST_INSTALLER="$ROOT/install.sh"
@@ -106,6 +110,15 @@ grep -q 'st: updated v1.0.0 -> v1.1.0' <<<"$output" || fail 'update did not repo
 grep -q '^bind -n M-w ' "$TMP/config/supertree.conf" || fail 'update did not refresh tmux bindings'
 grep -qx 'ST_HARNESS=codex' "$TMP/config/config" || fail 'update changed the chosen harness'
 grep -qx "ST_WINDOWS='agent shell'" "$TMP/config/config" || fail 'update changed the window layout'
+grep -q 'ST_INSTALL_MODE=native st repair' <<<"$output" || fail 'legacy v1 update omitted the native switch command'
+if [ -n "$real_tmux" ]; then
+  [ "$("$real_tmux" -L "$ST_ISO_SOCKET" show-options -wqv -t '=existing:' pane-border-status)" = bottom ] ||
+    fail 'update did not restore the bottom border in an existing Supertree session'
+  [ "$("$real_tmux" -L "$ST_ISO_SOCKET" list-panes -t '=existing:' -F '#{pane_id} #{pane_pid}')" = "$existing_panes" ] ||
+    fail 'update replaced an existing pane or program'
+  [ "$("$real_tmux" -L "$ST_ISO_SOCKET" show-options -wAqv -t '=audit:' pane-border-status)" = off ] ||
+    fail 'update changed the border in an unrelated session'
+fi
 
 output=$(HOME="$TMP/home" PATH="$TMP/fakebin:$PATH" \
   "$installed" update 2>"$TMP/update-stderr")
