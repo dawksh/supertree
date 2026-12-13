@@ -180,8 +180,8 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	if err != nil || frame.Screen == nil {
 		t.Fatalf("inspect composed pane: %v", err)
 	}
-	if frame.Screen.Columns != 90 || frame.Screen.Height != 28 {
-		t.Fatalf("120x32 workspace with header and sidebar: PTY = %dx%d, want 90x28", frame.Screen.Columns, frame.Screen.Height)
+	if frame.Screen.Columns != 90 || frame.Screen.Height != 27 {
+		t.Fatalf("120x32 workspace with header, sidebar, and bottom margin: PTY = %dx%d, want 90x27", frame.Screen.Columns, frame.Screen.Height)
 	}
 	send("\x1b[200~stty raw -echo; printf '\\033[?1000h\\033[?1006hWHEEL_%s\\r\\n' READY; " +
 		"bytes=$(dd bs=1 count=10 2>/dev/null | od -An -tx1); stty sane; " +
