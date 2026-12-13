@@ -78,6 +78,12 @@ platforms and with releases that predate the Go assets.
 
 ## Native installation
 
+If you updated a tmux/fzf install to v1 and want bare `st` to open the native
+workspace, run `ST_INSTALL_MODE=native st repair`. This selects native mode for
+your installed version and leaves running tmux programs in their sessions.
+If your installation already includes the core, `st native` opens a native
+workspace directly.
+
 To try native mode from a checkout with Go installed:
 
 ```sh

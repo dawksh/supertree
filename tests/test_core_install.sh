@@ -223,9 +223,10 @@ export ST_TEST_LEGACY_CALLS="$task_tmp/legacy-calls"
 printf '# untouched terminal settings\n' > "$HOME/.tmux.conf"
 cp "$ST_CONFDIR/supertree.conf" "$task_tmp/bindings-before"
 cp "$ST_CONFDIR/config" "$task_tmp/config-before"
-ST_INSTALL_MODE=native "$task_repo/install.sh" > "$task_tmp/native-install.out"
+ST_INSTALL_MODE=native "$ST_PREFIX/st" repair > "$task_tmp/native-install.out"
 [ "$(sed -n '4p' "$ST_PREFIX/st.install")" = native ] || fail 'native install mode not recorded'
 [ -x "$ST_PREFIX/st-lib-$ST_VERSION/st-next" ] || fail 'native install did not select the core'
+[ "$("$ST_PREFIX/st")" = 'native open' ] || fail 'bare st did not switch to the native runtime'
 [ ! -e "$ST_TEST_LEGACY_CALLS" ] || fail 'native installer invoked a legacy tool'
 grep -qx '# untouched terminal settings' "$HOME/.tmux.conf" || fail 'native installer changed tmux dotfile'
 cmp -s "$task_tmp/bindings-before" "$ST_CONFDIR/supertree.conf" || fail 'native installer changed legacy bindings'

@@ -849,6 +849,10 @@ if [ "${ST_NO_TMUX_CONF:-0}" != 1 ]; then
   if command -v tmux >/dev/null 2>&1 && tmux list-sessions >/dev/null 2>&1; then
     if tmux source-file "$TMUX_CONF" >/dev/null 2>&1; then
       ok "tmux         reloaded"
+      # A pinned archive can predate this command.
+      if grep -q 'cmd_refresh_pane_borders' "$PREFIX/st-lib-$VERSION/50-tmux.sh" 2>/dev/null; then
+        "$PREFIX/st" _refresh-pane-borders || warn "tmux could not refresh existing pane borders"
+      fi
     else
       warn "tmux could not reload $TMUX_CONF"
     fi
@@ -885,6 +889,9 @@ if [ "$INSTALL_MODE" = native ]; then
 else
   printf '      %sst doctor%s          verify the install\n' "$B" "$R"
   printf '      %sst new <branch>%s    start from any git repo\n' "$B" "$R"
+  if [ "$NATIVE_LAUNCH" = 1 ]; then
+    printf '      %sST_INSTALL_MODE=native st repair%s  switch bare st to the native workspace\n' "$B" "$R"
+  fi
 fi
 if [ "$WITH_NEXT" = 1 ] && [ "$INSTALL_MODE" = legacy ]; then
   printf '      %sst next --version%s  inspect the optional workspace core\n' "$B" "$R"

@@ -281,8 +281,17 @@ func (u *workspaceUI) workspaceLeft() int {
 
 func (u *workspaceUI) contentArea() buffer.Rect {
 	x := u.workspaceLeft()
-	y := min(u.headerRows(), max(0, u.height-1))
-	return buffer.Rect{X: x, Y: y, Width: max(0, u.width-x), Height: max(0, u.height-y-1)}
+	bottom := u.workspaceBottom()
+	y := min(u.headerRows(), bottom)
+	return buffer.Rect{X: x, Y: y, Width: max(0, u.width-x), Height: bottom - y}
+}
+
+// Reserve a blank row above the footer when there is room for it.
+func (u *workspaceUI) workspaceBottom() int {
+	if u.height >= 20 {
+		return u.height - 2
+	}
+	return max(0, u.height-1)
 }
 
 // Picker rows are cached when opened. Filtering never discovers worktrees,
