@@ -515,3 +515,22 @@ func TestRemovalConfirmationRejectsNewPrograms(t *testing.T) {
 	}
 	t.Fatal("added terminal disappeared")
 }
+
+func TestSplitResumeRequiresConfirmationAndWritableView(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.splitMenu(splitPrograms)
+	press(u, 'r', uv.ModCtrl)
+	if u.menu == nil || u.menu.items[0].label != "Cancel" {
+		t.Fatal("resume did not offer cancel first")
+	}
+	press(u, uv.KeyEnter, 0)
+	if u.menu != nil || len(u.requests) != 0 {
+		t.Fatal("default choice submitted a resume")
+	}
+	u.readOnly = true
+	u.splitMenu(splitPrograms)
+	press(u, 'r', uv.ModCtrl)
+	if u.menu == nil || u.menu.title != "Split pane" || len(u.requests) != 0 {
+		t.Fatal("read-only client could start a resume")
+	}
+}

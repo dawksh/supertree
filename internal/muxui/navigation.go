@@ -83,6 +83,10 @@ func (u *workspaceUI) worktreeEntries() []bufferEntry {
 }
 
 func (u *workspaceUI) openWorktree(entry bufferEntry) {
+	u.openWorktreeWithAgent(entry, false)
+}
+
+func (u *workspaceUI) openWorktreeWithAgent(entry bufferEntry, resume bool) {
 	// An explicit selection may initialize an unopened tree. The cycling
 	// shortcuts and MRU continue to switch only between cached buffers.
 	for _, saved := range u.data.Buffers.Buffers {
@@ -104,7 +108,7 @@ func (u *workspaceUI) openWorktree(entry bufferEntry) {
 	tabs := cfg.TabOrder()
 	var partial error
 	u.background("Opening "+entry.Label+"…", func() (core.NativeSession, error) {
-		if err := EnsureBuffer(ctx, socket, rpc.Meta{Directory: w.Path}, w, cfg, tabs); IsPartialOpen(err) {
+		if err := OpenConfiguredBuffer(ctx, socket, rpc.Meta{Directory: w.Path}, w, cfg, resume); IsPartialOpen(err) {
 			partial = err
 		} else if err != nil {
 			return core.NativeSession{}, err
@@ -432,6 +436,20 @@ func (u *workspaceUI) pickerKey(k uv.Key) {
 			switch k.Code {
 			case 'g', 'c':
 				u.cancelPicker()
+			case 'r':
+				visible := p.visible()
+				if p.selected >= 0 && p.selected < len(visible) {
+					item := p.items[visible[p.selected]]
+					if item.disabled == "" && item.resume != nil {
+						// Recorded opens and splits replay fresh commands only.
+						if u.recording != nil {
+							p.notice = "Finish recording before resuming an agent"
+							return
+						}
+						u.menu = nil
+						item.resume()
+					}
+				}
 			case 'u':
 				p.query = ""
 				p.selected = 0
@@ -581,7 +599,7 @@ func (u *workspaceUI) reorderTab(delta int) {
 
 // recentEntries orders the picker for switching back: the buffer used just
 // before this one first, then older ones, then never-used buffers and the
-// current buffer. Unopened worktrees come last to keep Enter a quick switch.
+// current buffer. Imported history also ranks worktrees without a native buffer.
 func (u *workspaceUI) recentEntries() []bufferEntry {
 	entries := u.worktreeEntries()
 	rank := map[string]int{}
@@ -592,10 +610,10 @@ func (u *workspaceUI) recentEntries() []bufferEntry {
 		switch {
 		case e.ID == u.workspace:
 			return (1 << 30) - 1
-		case e.Unopened:
-			return 1 << 30
 		case rank[e.ID] > 0:
 			return rank[e.ID]
+		case e.Unopened:
+			return 1 << 30
 		}
 		return 1 << 20
 	}
@@ -619,11 +637,13 @@ func (u *workspaceUI) loadRecent() {
 	}
 	data, err := os.ReadFile(path)
 	if err == nil {
-		for _, id := range strings.Fields(string(data)) {
-			if id != u.workspace && !slices.Contains(u.history, id) && len(u.history) < 64 {
+		ids := strings.Fields(string(data))
+		for _, id := range ids[max(0, len(ids)-65):] {
+			if id != u.workspace && !slices.Contains(u.history, id) {
 				u.history = append(u.history, id)
 			}
 		}
+		u.history = u.history[max(0, len(u.history)-64):]
 	}
 	u.saveRecent()
 }

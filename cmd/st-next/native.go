@@ -78,6 +78,8 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	wid := flags.String("workspace", "", "existing native buffer ID")
 	tab := flags.String("tab", "", "existing tab ID")
 	readOnly := flags.Bool("read-only", false, "view without claiming input")
+	last := flags.Bool("last", false, "open the most recent available worktree")
+	resume := flags.Bool("resume", false, "resume the configured agent on first open")
 	takeover := flags.Bool("takeover", false, "explicitly disconnect this buffer's other writer without stopping programs")
 	config := flags.String("native-config", "", "trusted user TOML recipes")
 	method := flags.String("method", "", "typed native command; arguments are read from stdin")
@@ -90,6 +92,12 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("native takes no positional arguments")
+	}
+	if *resume && (action != "open" || *readOnly) {
+		return fmt.Errorf("--resume requires a writable native open")
+	}
+	if *last && (action != "open" || *wid != "") {
+		return fmt.Errorf("--last requires native open without --workspace")
 	}
 	if *checkRemoval && action != "installation" {
 		return fmt.Errorf("--check-removal requires native installation")
@@ -105,7 +113,7 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	if err != nil {
 		return err
 	}
-	if action == "open" || action == "new" || action == "start" || action == "serve" || action == "workspace" || action == "invoke" {
+	if action == "open" || action == "new" || action == "import" || action == "start" || action == "serve" || action == "workspace" || action == "invoke" {
 		if err := rememberNativeRoot(legacyState, options.StateDir); err != nil {
 			return err
 		}
@@ -161,7 +169,7 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	if action == "new" && branch == "" {
 		return fmt.Errorf("usage: st native new <branch> [--from <base>] [--repo <path>]")
 	}
-	starts := action == "start" || action == "open" || action == "new"
+	starts := action == "import" || action == "start" || action == "open" || action == "new"
 	if err = rpc.CheckAssembly(options.StateDir, true, starts); err != nil {
 		return err
 	}
@@ -181,7 +189,7 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	if status.Running && !slices.Contains(status.Capabilities, "native-workspace-metadata") {
 		return fmt.Errorf("state is served by a legacy daemon; select a separate native state root")
 	}
-	if action == "open" || action == "workspace" || action == "new" {
+	if action == "open" || action == "workspace" || action == "new" || action == "import" {
 		if err = rpc.CheckNativeClient(status); err != nil {
 			return err
 		}
@@ -210,8 +218,12 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 			}
 		}
 		return json.NewEncoder(out).Encode(map[string]bool{"stopped": true})
+	case "import":
+		return importNativeTrees(ctx, options, legacyState, socket, out)
 	case "open":
-		return nativeOpen(ctx, options, socket, *wid, *tab, *readOnly, *takeover, *config)
+		return nativeOpen(ctx, options, socket, nativeOpenOptions{
+			workspace: *wid, tab: *tab, config: *config, readOnly: *readOnly, takeover: *takeover, last: *last, resume: *resume,
+		})
 	case "new":
 		directory, err := muxui.CreateWorktree(ctx, options.Directory, branch, *from, *repository, os.Stderr)
 		if errors.Is(err, muxui.ErrSetupFailed) {
@@ -221,7 +233,7 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 			return err
 		}
 		options.Directory = directory
-		return nativeOpen(ctx, options, socket, "", *tab, false, false, *config)
+		return nativeOpen(ctx, options, socket, nativeOpenOptions{tab: *tab, config: *config})
 	case "workspace":
 		if *wid == "" {
 			return fmt.Errorf("native workspace requires --workspace")
@@ -266,9 +278,14 @@ func nativeStateRoot(legacyState string) string {
 	return filepath.Clean(legacyState) + "-native"
 }
 
+type nativeOpenOptions struct {
+	workspace, tab, config           string
+	readOnly, takeover, last, resume bool
+}
+
 // nativeOpen starts the host, starts the configured tabs the first time a
 // worktree is opened, and attaches. Reopening never launches a second set.
-func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab string, readOnly, takeover bool, configPath string) error {
+func nativeOpen(ctx context.Context, options workspace.Options, socket string, open nativeOpenOptions) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -279,7 +296,7 @@ func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab 
 		return err
 	}
 	capabilities := []string{"native-placement-v1", "native-view-v1", "screen-stream-v1", "single-writer-input-v1"}
-	if takeover {
+	if open.takeover {
 		capabilities = append(capabilities, "native-view-takeover-v1")
 	}
 	if err = terminal.RequireCapabilities(host, capabilities...); err != nil {
@@ -293,20 +310,27 @@ func nativeOpen(ctx context.Context, options workspace.Options, socket, id, tab 
 	if err = json.Unmarshal(raw, &snapshot); err != nil {
 		return err
 	}
+	id := open.workspace
+	if open.last {
+		id = muxui.LastWorktree(options.StateDir, snapshot.Workspaces)
+		if id == "" {
+			return fmt.Errorf("no available recent worktree; run st native import or open a checkout first")
+		}
+	}
 	target, ok := openTarget(snapshot.Workspaces, id, options.Directory)
 	if !ok {
 		return &command.Error{Code: "not_found", Message: "no known worktree contains " + options.Directory + "; run st native inside a checkout or pass --workspace"}
 	}
-	if !readOnly {
+	if !open.readOnly {
 		// A partial open saved the tabs that started; attach so they stay
 		// reachable, and leave the reason in the scrollback after detaching.
-		if err = ensureNativeBuffer(ctx, options, socket, target, configPath); muxui.IsPartialOpen(err) {
+		if err = ensureNativeBuffer(ctx, options, socket, target, open.config, open.resume); muxui.IsPartialOpen(err) {
 			fmt.Fprintf(os.Stderr, "st native: %v\n", err)
 		} else if err != nil {
 			return err
 		}
 	}
-	return muxui.Workspace(ctx, socket, hostDir, target.ID, tab, readOnly, takeover, configPath, os.Stdin, os.Stdout)
+	return muxui.Workspace(ctx, socket, hostDir, target.ID, open.tab, open.readOnly, open.takeover, open.config, os.Stdin, os.Stdout)
 }
 
 func openTarget(workspaces []workspace.Workspace, id, directory string) (workspace.Workspace, bool) {
@@ -329,12 +353,12 @@ func openTarget(workspaces []workspace.Workspace, id, directory string) (workspa
 	return best, best.ID != ""
 }
 
-func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, configPath string) error {
+func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, configPath string, resume bool) error {
 	config, err := nativeconfig.Load(configPath)
 	if err != nil {
 		return err
 	}
-	return muxui.EnsureBuffer(ctx, socket, clientMeta(options), target, config, config.TabOrder())
+	return muxui.OpenConfiguredBuffer(ctx, socket, clientMeta(options), target, config, resume)
 }
 
 // nativeConfigCommand shows, initializes, or imports configuration.

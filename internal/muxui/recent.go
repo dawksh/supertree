@@ -3,8 +3,11 @@ package muxui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+
+	"github.com/dawksh/supertree/internal/workspace"
 )
 
 // Only the UI event loop submits snapshots. Keep one latest pending order while
@@ -67,4 +70,37 @@ func writeRecent(path string, ids []string) error {
 		err = os.Rename(temp.Name(), path)
 	}
 	return err
+}
+
+// ImportRecent brings newest-first legacy entries to the front without losing
+// native-only visits. Native history stores the newest entry last.
+func ImportRecent(root string, newest []string) error {
+	if len(newest) == 0 {
+		return nil
+	}
+	path := filepath.Join(root, "recent-buffers")
+	data, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	newest = newest[:min(len(newest), 65)]
+	ids := slices.DeleteFunc(strings.Fields(string(data)), func(id string) bool { return slices.Contains(newest, id) })
+	for i := len(newest) - 1; i >= 0; i-- {
+		ids = append(ids, newest[i])
+	}
+	return writeRecent(path, ids[max(0, len(ids)-65):])
+}
+
+// LastWorktree skips stale history and never selects an unmanaged checkout.
+func LastWorktree(root string, trees []workspace.Workspace) string {
+	data, _ := os.ReadFile(filepath.Join(root, "recent-buffers"))
+	ids := strings.Fields(string(data))
+	for i := len(ids) - 1; i >= 0; i-- {
+		for _, w := range trees {
+			if w.ID == ids[i] && w.Managed && w.State == "available" && w.Kind != "bare" {
+				return w.ID
+			}
+		}
+	}
+	return ""
 }

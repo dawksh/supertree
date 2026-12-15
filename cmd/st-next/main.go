@@ -69,11 +69,13 @@ const usage = `st next — experimental workspace core
   st next terminal <ensure|inventory|inspect|screen|stop|restart> --state <private-dir>
   st native daemon <start|serve|status|stop> --native-state <private-root>
   st native workspace --native-state <root> --workspace <id> [--read-only]
-  st native [open] [--workspace <id>] [--native-state <root>] [--native-config <file>]
+  st native import
+  st native [open] [--workspace <id>|--last] [--resume] [--native-state <root>] [--native-config <file>]
   st native new <branch> [--from <base>] [--repo <path>]
   st native config [show|path|init|import [--write]] [--native-config <file>]
   st native invoke --native-state <root> --method <command> < arguments.json
   st native attach --state <host-dir> --terminal <id> --generation <n>
+  st native agent skill [install [codex|claude|all]]
   st native installation [--check-removal] [--native-state <root>]
   st next events [--workspace <id>] [--epoch <epoch> --after <sequence>] [--json]
   st next process <list|start|register|stop|restart|attach|move|output> [args]

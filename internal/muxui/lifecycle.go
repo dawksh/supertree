@@ -134,6 +134,16 @@ func entrypoint() (string, error) {
 // reattaching to running ones. buffer.inspect returns an unsaved workspace as
 // an empty revision-0 placeholder.
 func EnsureBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, names []string) error {
+	return ensureBuffer(ctx, socket, meta, target, config, names, false)
+}
+
+// OpenConfiguredBuffer applies an explicit resume only to a first open.
+// Saved buffers retain their programs, even if the current config has changed.
+func OpenConfiguredBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, resume bool) error {
+	return ensureBuffer(ctx, socket, meta, target, config, config.TabOrder(), resume)
+}
+
+func ensureBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, names []string, resume bool) error {
 	raw, _ := json.Marshal(core.InspectArgs{WorkspaceID: target.ID})
 	out, err := rpc.Call(ctx, socket, "buffer.inspect", raw, meta)
 	if err != nil {
@@ -146,12 +156,26 @@ func EnsureBuffer(ctx context.Context, socket string, meta rpc.Meta, target work
 	if slices.ContainsFunc(saved.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == target.ID && b.Revision > 0 }) {
 		return nil
 	}
+	var agent string
+	if resume {
+		agent = config.ResumeAgent()
+		if agent == "" {
+			return fmt.Errorf("no agent tab has resume_argv; configure one or open without --resume")
+		}
+	}
 	// A program that is not installed must not block the others: open what can
 	// start and report the rest, like a tab that fails to launch.
 	open := core.BufferOpen{WorkspaceID: target.ID}
 	skipped := []string{}
 	for _, name := range names {
-		definition, err := config.Resolve(name, target.ID, target.Path)
+		resolve := config.Resolve
+		if name == agent {
+			resolve = config.ResolveResume
+		}
+		definition, err := resolve(name, target.ID, target.Path)
+		if err != nil && name == agent {
+			return fmt.Errorf("cannot resume %s: %w", name, err)
+		}
 		if err != nil {
 			skipped = append(skipped, name+": "+err.Error())
 			continue

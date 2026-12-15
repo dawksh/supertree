@@ -37,11 +37,7 @@ func nativeAgentCommand(ctx context.Context, args []string, out io.Writer) error
 			return nil
 		}
 		if action == "skill" {
-			if len(rest) != 0 {
-				return fmt.Errorf("native agent skill takes no arguments")
-			}
-			_, err := io.WriteString(out, harness.NativeSkill)
-			return err
+			return nativeSkillCommand(rest, out)
 		}
 		if !slices.Contains([]string{"grant", "revoke", "transfer-handoff", "tools", "call", "harness"}, action) {
 			return fmt.Errorf("unknown native agent action %q", action)

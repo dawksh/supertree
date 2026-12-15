@@ -281,13 +281,16 @@ list_repo_trees() {
 # (repo/branch); a short hash is added only where two trees would collide.
 list_trees() {
   local r pid repo branch path sess clash root live batch count=0 i failed=0
-  local include_checkout=''
-  if [ "$#" -gt 0 ]; then
+  local include_checkout='' offline=0
+  if [ "${1:-}" = --offline ]; then
+    offline=1
+  elif [ "$#" -gt 0 ]; then
     [ "$#" -eq 2 ] && [ "$1" = --include-checkout ] || return 2
     include_checkout=$2
   fi
   [ -f "$ST_REPOS" ] || return 0
-  live=$(tmux list-sessions -F '#S' 2>/dev/null || true)
+  live=''
+  [ "$offline" = 1 ] || live=$(tmux list-sessions -F '#S' 2>/dev/null || true)
   root=$(cd "$ST_WORKTREE_ROOT" 2>/dev/null && pwd -P || printf '%s' "$ST_WORKTREE_ROOT")
   batch=$(mktemp -d) || return 1
   # Keep output ordered while bounding Git's parallelism. Check every worker:
@@ -332,7 +335,7 @@ list_trees() {
     case $'\n'"$live" in *$'\n'"$repo/"*) sess=$(live_hashed_session "$repo" "$branch" "$sess" "$live");; esac
     # An explicit open can start the main checkout before its first worktree.
     # Ordinary tree pickers still omit inactive repositories with no trees.
-    [ "$orphan" = 0 ] || [ "$path" = "$include_checkout" ] || tmux has-session -t "=$sess" 2>/dev/null || continue
+    [ "$offline" = 1 ] || [ "$orphan" = 0 ] || [ "$path" = "$include_checkout" ] || tmux has-session -t "=$sess" 2>/dev/null || continue
     printf '%s\t%s\t%s\t%s\n' "$repo" "$branch" "$path" "$sess"
   done
 }
