@@ -43,7 +43,8 @@ type paneInput struct {
 	retire        bool
 }
 type livePane struct {
-	focused                    *bool // client event-loop state, not host authority.
+	scroll                     *paneScroll // Owned by the UI loop, independent of the attachment.
+	focused                    *bool       // client event-loop state, not host authority.
 	placement                  buffer.Placement
 	binding                    terminal.Binding
 	target                     terminal.Target
@@ -657,16 +658,12 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				continue
 			}
 			if r.copy != nil {
-				if u.copy == r.copy.view {
+				if r.copy.scroll != nil {
+					u.finishScroll(r.copy)
+					dirty()
+				} else if u.copy == r.copy.view {
 					if r.copy.err != nil {
 						u.copy.message = r.copy.err.Error()
-					} else if v := u.copy; v.liveRows > 0 {
-						if r.copy.history.AltScreen || len(r.copy.history.Lines) <= v.liveRows || v.wheelRows >= 0 {
-							u.copy = nil
-						} else {
-							v.loaded(r.copy.history)
-							u.scrollCopy(v.wheelRows)
-						}
 					} else {
 						u.copy.loaded(r.copy.history)
 					}
@@ -792,15 +789,12 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 					dirty()
 				} else if u.workflowRun == nil && u.draft == nil && !u.sidebarFocused && !u.prefixPending {
 					before := u.message
-					u.send(paneInput{text: e.Content, paste: true})
-					if u.message != before {
+					if u.send(paneInput{text: e.Content, paste: true}) || u.message != before {
 						dirty()
 					}
 				}
 			case uv.MouseWheelEvent:
-				before, wasCopy := u.message, u.copy != nil
-				u.scrollPane(e)
-				if u.message != before || wasCopy || u.copy != nil {
+				if u.scrollPane(e) {
 					dirty()
 				}
 			case uv.FocusEvent:
@@ -1078,6 +1072,7 @@ func (u *workspaceUI) reconcile() {
 			}
 			go p.run(u.hostDir, view, u.readOnly, u.notify, u.retryResize)
 		} else if p.placement.Rect != place.Rect {
+			p.scroll = nil
 			oldRect := p.placement.Rect
 			p.placement = place
 			size := paneTerminalSize(place.Rect, columns)
@@ -1129,82 +1124,35 @@ func (u *workspaceUI) framesReady() bool {
 	return true
 }
 
-func (u *workspaceUI) send(in paneInput) {
+// send reports whether accepted input returned the pane to live output.
+func (u *workspaceUI) send(in paneInput) bool {
 	if u.pending {
 		u.message = "Layout change pending; this input was not sent"
-		return
+		return false
 	}
 	if u.readOnly {
-		return
+		return false
 	}
 	p := u.panes[u.focus]
 	if p == nil {
 		u.message = "Pane is not ready; this input was not sent"
-		return
+		return false
 	}
 	select {
 	case <-p.done:
 		u.message = "Pane connection closed; reconnect through pane actions"
-		return
+		return false
 	default:
 	}
 	select {
 	case p.queue <- in:
+		return p.resumeLive()
 	default:
 		u.message = "Input queue full; this key was not sent"
 	}
+	return false
 }
 
-func (u *workspaceUI) scrollPane(wheel uv.MouseWheelEvent) {
-	rows := 0
-	switch wheel.Button {
-	case uv.MouseWheelUp:
-		rows = -3
-	case uv.MouseWheelDown:
-		rows = 3
-	}
-	if u.copy != nil {
-		u.scrollCopy(rows)
-		return
-	}
-	if u.readOnly || u.pending || u.menu != nil || u.draft != nil || u.sidebarFocused || u.prefixPending || u.workflowRun != nil {
-		return
-	}
-	for _, place := range u.geometry.Panes {
-		pane := u.panes[place.PaneID]
-		if pane == nil || place.Placeholder {
-			continue
-		}
-		area := paneContentRect(place.Rect)
-		local := wheel
-		local.X, local.Y = wheel.X-area.X, wheel.Y-area.Y
-		if local.X < 0 || local.Y < 0 || local.X >= area.Width || local.Y >= area.Height {
-			continue
-		}
-		if u.data.Host.Version != 0 && terminal.RequireCapabilities(u.data.Host, "wheel-events-v1") != nil {
-			u.message = "Scroll needs a newer terminal host · " + u.keyHint("pane.copy") + " history"
-			return
-		}
-		frame, geometry, err, ready := pane.readFor(place)
-		if err != nil || !ready || frame == nil || frame.Info.State != "running" || frame.Screen.Geometry < geometry ||
-			local.X >= frame.Screen.Columns || local.Y >= frame.Screen.Height {
-			return
-		}
-		if terminal.RequireCapabilities(u.data.Host, "screen-mouse-tracking-v1") == nil && !frame.Screen.MouseTracking {
-			if rows < 0 && !frame.Screen.AltScreen {
-				u.startCopy(place.PaneID, rows)
-			}
-			return
-		}
-		// A wheel gesture targets the hovered pane without moving keyboard focus.
-		// Drop excess wheel ticks if the pane cannot keep up with the gesture.
-		select {
-		case pane.queue <- paneInput{wheel: &local}:
-		default:
-		}
-		return
-	}
-}
 func (u *workspaceUI) args() core.PaneArgs {
 	a := core.PaneArgs{RequestID: requestID(), WorkspaceID: u.workspace, ExpectedRevisions: map[string]int64{}}
 	if u.workflowStep != nil && u.workflowStep.issued {
@@ -1334,6 +1282,17 @@ func (u *workspaceUI) key(k uv.Key) bool {
 		u.sidebarKey(k)
 		return true
 	}
+	if k.Code == uv.KeyEscape && k.Mod == 0 {
+		resumed := false
+		for _, pane := range u.panes {
+			if pane.resumeLive() {
+				resumed = true
+			}
+		}
+		if resumed {
+			return true
+		}
+	}
 	if k.Code == uv.KeyEnter {
 		for _, n := range u.currentTab().Nodes {
 			if n.ID == u.focus && n.Kind == "placeholder" {
@@ -1344,8 +1303,7 @@ func (u *workspaceUI) key(k uv.Key) bool {
 	}
 	key := k
 	before := u.message
-	u.send(paneInput{key: &key})
-	return u.message != before
+	return u.send(paneInput{key: &key}) || u.message != before
 }
 func (u *workspaceUI) sendPrefixInput(k uv.Key) {
 	p := u.prefixPane
@@ -1361,6 +1319,7 @@ func (u *workspaceUI) sendPrefixInput(k uv.Key) {
 	}
 	select {
 	case p.queue <- paneInput{key: &k}:
+		p.resumeLive()
 	default:
 		u.message = "Input queue full; prefix input was not sent"
 	}
@@ -1885,6 +1844,9 @@ func (u *workspaceUI) paint() error {
 				noticeKind = "error"
 			} else if frame != nil && ready && frame.Screen.Geometry >= want {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
+				if p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h) {
+					continue
+				}
 				// Paint into the already bounded pane rectangle. A second full
 				// grid and cell-by-cell copy add allocation/GC to every frame.
 				paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
