@@ -318,6 +318,26 @@ func TestFailureAfterCreationOffersOpeningNotRecreating(t *testing.T) {
 	}
 }
 
+func TestWorktreePickerOffersCreationAboveRecentTrees(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.bufferPicker()
+	if u.menu.items[0].action != "buffer.new" || u.menu.selected != 1 {
+		t.Fatal("creation should be one row above the default selection")
+	}
+	press(u, uv.KeyUp, 0)
+	press(u, uv.KeyEnter, 0)
+	if u.menu == nil || u.menu.step != "1/5" {
+		t.Fatal("Up and Enter did not start the wizard")
+	}
+	u.readOnly = true
+	u.bufferPicker()
+	press(u, uv.KeyUp, 0)
+	press(u, uv.KeyEnter, 0)
+	if u.menu == nil || u.menu.items[0].disabled == "" {
+		t.Fatal("read-only picker allowed worktree creation")
+	}
+}
+
 func TestWorktreePickerShortcutAndDuplicateWizardBranch(t *testing.T) {
 	u := lifecycleFixture(t)
 	keys, err := buildKeymap(nativeconfig.Config{Bindings: map[string]string{"buffer.new": "alt+y"}})
