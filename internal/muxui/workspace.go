@@ -299,6 +299,7 @@ type menuItem struct {
 	meta     string
 	danger   bool
 	run      func()
+	resume   func()
 }
 type picker struct {
 	query       string
@@ -1441,6 +1442,7 @@ func (u *workspaceUI) resizeKey(k uv.Key) {
 func (u *workspaceUI) bufferPicker() {
 	items := []menuItem{}
 	entries := u.recentEntries()
+	canResume := u.config.ResumeAgent() != ""
 	repos := map[string]bool{}
 	for _, entry := range entries {
 		repos[entry.Repo] = true
@@ -1469,7 +1471,11 @@ func (u *workspaceUI) bufferPicker() {
 			}
 			state = strings.TrimSuffix(repo+" · "+state, " · ")
 		}
-		items = append(items, menuItem{label: label, meta: state, detail: entry.Path, disabled: disabled, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.openWorktree(entry) }})
+		item := menuItem{label: label, meta: state, detail: entry.Path, disabled: disabled, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.openWorktree(entry) }}
+		if entry.Unopened && disabled == "" && canResume {
+			item.resume = func() { u.openWorktreeWithAgent(entry, true) }
+		}
+		items = append(items, item)
 	}
 	add := menuItem{label: "New worktree…", action: "buffer.new", meta: u.keyHint("buffer.new")}
 	if u.readOnly || u.view == nil {
@@ -1520,6 +1526,28 @@ const (
 	borrowPrograms
 )
 
+func (u *workspaceUI) splitRecipe(name string, resume bool) {
+	w, ok := u.workspaces[u.workspace]
+	if !ok {
+		u.message = "Workspace directory unavailable"
+		return
+	}
+	resolve := u.config.Resolve
+	if resume {
+		resolve = u.config.ResolveResume
+	}
+	definition, err := resolve(name, u.workspace, w.Path)
+	if err != nil {
+		u.message = err.Error()
+		return
+	}
+	a := u.args()
+	a.Definition = &definition
+	a.Recipe = name
+	a.Change = u.placementChange()
+	u.submit("pane.split", a, "pane_"+fmt.Sprintf("%x", shaRequest(a.RequestID)))
+}
+
 func (u *workspaceUI) splitMenu(mode programPicker) {
 	items := []menuItem{}
 	selected := 0
@@ -1532,23 +1560,21 @@ func (u *workspaceUI) splitMenu(mode programPicker) {
 				selected = len(items)
 			}
 			program := u.config.Programs[name]
-			items = append(items, menuItem{label: "Start " + u.configuredProgramLabel(name), detail: program.FreshArgv[0], search: name, run: func() {
-				w, ok := u.workspaces[u.workspace]
-				if !ok {
-					u.message = "Workspace directory unavailable"
-					return
+			label := u.configuredProgramLabel(name)
+			item := menuItem{label: "Start " + label, detail: program.FreshArgv[0], search: name, run: func() {
+				u.splitRecipe(name, false)
+			}}
+			if program.Role == "agent" && len(program.ResumeArgv) > 0 && !u.readOnly && u.view != nil {
+				item.resume = func() {
+					u.menu = &picker{title: "Resume in a new pane?", choicesOnly: true,
+						summary: []string{"Another agent may be using the same conversation."},
+						items: []menuItem{
+							{label: "Cancel"},
+							{label: "Resume " + label, run: func() { u.splitRecipe(name, true) }},
+						}}
 				}
-				definition, err := u.config.Resolve(name, u.workspace, w.Path)
-				if err != nil {
-					u.message = err.Error()
-					return
-				}
-				a := u.args()
-				a.Definition = &definition
-				a.Recipe = name
-				a.Change = u.placementChange()
-				u.submit("pane.split", a, "pane_"+fmt.Sprintf("%x", shaRequest(a.RequestID)))
-			}})
+			}
+			items = append(items, item)
 		}
 	}
 	var otherWorktrees []menuItem

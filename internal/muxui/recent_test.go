@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/dawksh/supertree/internal/workspace"
 )
 
 func TestRecentWriterKeepsLatestOrderWithoutBlockingNavigation(t *testing.T) {
@@ -84,5 +86,30 @@ func TestRecentWriterReportsFailureWithoutBlockingShutdown(t *testing.T) {
 		}
 	default:
 		t.Fatal("write error was not reported")
+	}
+}
+
+func TestImportRecentPreservesNativeVisitsAndSkipsUnavailableTrees(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "recent-buffers")
+	if err := writeRecent(path, []string{"legacy", "native-only"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := ImportRecent(root, []string{"missing", "unmanaged", "legacy"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "native-only\nlegacy\nunmanaged\nmissing\n" {
+		t.Fatalf("merged recent order: %q, %v", data, err)
+	}
+	trees := []workspace.Workspace{
+		{ID: "native-only", Managed: true, State: "available"},
+		{ID: "legacy", Managed: true, State: "available"},
+		{ID: "unmanaged", State: "available"},
+		{ID: "missing", Managed: true, State: "missing"},
+	}
+	if got := LastWorktree(root, trees); got != "legacy" {
+		t.Fatal("wrong last worktree", got)
 	}
 }

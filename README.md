@@ -49,6 +49,12 @@ each workspace opens your configured agent, editor and shell. their order and
 commands are yours to change. see the [tmux/fzf commands](docs/commands.md)
 for the legacy workflow.
 
+switching from tmux? run `st native import` once, then `st native --last --resume`.
+[bring over recent worktrees and resume agents →](docs/native.md#switch-from-tmux)
+
+to install the [workspace skill](docs/native-agent-workflows.md#install-the-skill)
+for codex and claude code across projects, run `st native agent skill install`.
+
 ## move around
 
 use option/alt for these shortcuts (`M` in the full reference):

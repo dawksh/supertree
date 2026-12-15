@@ -49,7 +49,7 @@ cmd_control() {
 
 st_register_command next cmd_next 'use the experimental workspace core' 'next <inspect|commands|invoke|daemon|events> [args]'
 cmd_native() { cmd_next native "$@"; }
-st_register_command native cmd_native 'use the native terminal workspace' 'native [open|new|config|daemon|workspace|invoke|attach|installation|agent|mcp] [args]'
+st_register_command native cmd_native 'use the native terminal workspace' 'native [open|new|import|config|daemon|workspace|invoke|attach|installation|agent|mcp] [args]'
 # NUL-separated resolved legacy settings for `st native config import`; Go never
 # sources the shell config itself.
 cmd_native_settings() {
@@ -70,3 +70,8 @@ cmd_pair() { cmd_next pair "$@"; }
 st_register_command pair cmd_pair 'pair with the agent in this worktree tab' 'pair <run|status|send|interrupt> [args]'
 cmd_share() { export ST_AGENT_MODE; cmd_next share "$@"; }
 st_register_command share cmd_share 'share code, diff or output with this worktree agent' 'share <--file path|--diff|--output|--context id> --message <text>'
+
+# Resolve legacy session labels with the same collision rules as the picker.
+# Skip live session checks, including for main checkouts without linked trees.
+cmd_native_trees() { list_trees --offline; }
+st_register_command '_native-trees' cmd_native_trees ''

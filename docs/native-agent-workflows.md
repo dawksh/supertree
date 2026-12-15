@@ -87,20 +87,29 @@ still happen in the harness. Without a usable signal, the activity tool returns
 
 ## Install the skill
 
-To make the workflow discoverable in Codex, save the shipped skill explicitly.
-You can read it with `st native agent skill` before installing.
+Install `supertree-workspace` for your user across projects. The command
+prints the installed paths and leaves existing edits intact.
 
 ```sh
-skill_dir="${CODEX_HOME:-$HOME/.codex}/skills/supertree-workspace"
-mkdir -p "$skill_dir"
-st native agent skill > "$skill_dir/SKILL.md"
+st native agent skill                 # preview
+st native agent skill install         # Codex and Claude Code
+st native agent skill install codex   # Codex only
+st native agent skill install claude  # Claude Code only
 ```
 
-Open a new harness session and ask it to create a Supertree worktree from an
-explicit base and branch. It can use its own subagent tool with the returned
-path, or use a granted recipe to start an independent program. With a provider
-that offers a continuation ID, the agent can include it in the handoff.
-A configured program starts in its own session.
+The skill goes under `~/.codex/skills` and `~/.claude/skills` respectively.
+Set `CODEX_HOME` or `CLAUDE_CONFIG_DIR` to an absolute path to change the
+corresponding home. Repeating the install accepts identical files. If an
+existing file differs, review it and move it aside before installing again.
+
+Start a new session and try “Use Supertree to give two agents separate
+worktrees from main for the parser and its documentation. Report each branch,
+changes and test results.” The harness controls delegation and approvals.
+
+Installing the skill grants no permissions. With authorized shell access alone,
+an agent can use `st new --bare` to create checkouts without launching a
+terminal or running Supertree setup hooks. For managed setup, independent tabs
+and saved handoffs, [grant the relevant tools](#give-a-harness-access).
 
 ## Open the work
 

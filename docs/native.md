@@ -41,6 +41,39 @@ read-only, whether the worktree still has a tmux session. The explicit commands
 Lower-level commands remain available: send JSON arguments on stdin
 to `st native invoke --method <command>`; `command.list` supplies the schemas.
 
+## Switch from tmux
+
+Detach any native views with Option-q first so they finish saving their recent
+order. From a separate terminal, run
+
+```sh
+st native import
+st native --last --resume
+```
+
+The import asks the native daemon to discover the repositories registered by
+the tmux workflow. It puts matching recent worktrees first in Option-w, keeps
+other native visits within the history limit and skips stale session names.
+You can repeat it to refresh the order. The command starts no tabs and leaves
+tmux sessions, checkouts and configuration alone. To copy window settings too,
+see [config import](#configuration).
+
+- `--last` opens the most recent available managed checkout, even from outside
+  a repository. Omit it to open the current checkout.
+- On first open, `--resume` uses the first agent tab with a configured
+  `resume_argv`. Other tabs start normally in the configured order. In
+  Option-w, select an unopened worktree and press Ctrl-R to resume or Enter
+  to start fresh.
+- Saved native workspaces always reattach as they are. To resume alongside
+  running programs, use Option-v, highlight the agent, press Ctrl-R and
+  confirm. To restart an exited agent, use Option-o → Restart.
+
+Resume asks the harness for its conversation in that directory. Check which
+session it selects before sending work, especially if another agent is still
+active. Live processes, unsaved editor buffers and shell history stay in tmux.
+
+## Create and remove worktrees
+
 `st native new <branch> [--from <base>] [--repo <path>]` creates a worktree
 through the same steps as `st new` (trust check, pre-create hook, dependency
 setup and post-create hook) without tmux, then opens it natively. It never
@@ -111,7 +144,7 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-Shift-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
 | Option-o | Pane actions, including merge, return, hide, restore, restart, move, and confirmed close |
 | Option-x | Confirm stopping the focused program and removing its pane |
-| Option-v | Fresh recipe or existing terminal beside the current pane |
+| Option-v | Start or borrow a program beside the current pane. Ctrl-R on an agent offers resume |
 | Option-m | Merge a program from another tab or worktree beside the focused pane |
 | Option-Shift-v | Pick a program from another worktree directly |
 | Option-u / Enter on a source holder | Return a merged or borrowed terminal |
@@ -186,7 +219,7 @@ cwd = "."
 ```
 
 Arguments are literal argv; cwd must resolve inside the owning worktree. A
-worktree's first native open always runs `fresh_argv`. When a program has
+worktree's first native open runs `fresh_argv` by default. When a program has
 exited or was lost (for example after a reboot), Option-o → Restart offers the
 recipe's `resume_argv` (continue its conversation), the current `fresh_argv`,
 or the previous command unchanged; the restart keeps the terminal's identity,

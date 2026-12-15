@@ -299,8 +299,18 @@ func (c Config) Resolve(name, workspace, root string) (terminal.Definition, erro
 	return c.resolve(name, workspace, root, false)
 }
 
-// ResolveResume uses the recipe's resume argv. It is only for restarting a
-// program native already started in this worktree, never for a first open.
+// ResumeAgent selects one agent in tab order. Two agents resuming the same
+// directory's last conversation could write to it concurrently.
+func (c Config) ResumeAgent() string {
+	for _, name := range c.TabOrder() {
+		if p := c.Programs[name]; p.Role == "agent" && len(p.ResumeArgv) > 0 {
+			return name
+		}
+	}
+	return ""
+}
+
+// ResolveResume uses the recipe's resume argv for explicit resume requests.
 func (c Config) ResolveResume(name, workspace, root string) (terminal.Definition, error) {
 	if len(c.Programs[name].ResumeArgv) == 0 {
 		return terminal.Definition{}, fmt.Errorf("program recipe has no resume_argv")
