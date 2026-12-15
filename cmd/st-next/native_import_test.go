@@ -47,7 +47,7 @@ tabs=["worker","shell"]
 [programs.worker]
 role="agent"
 fresh_argv=["/bin/sh","-c","touch fresh; exec sleep 60"]
-resume_argv=["/bin/sh","-c","echo resumed >> launches; echo RESUMED; exec sleep 60"]
+resume_argv=["/bin/sh","-c","echo resumed >> launches; echo RESUMED-${PWD##*/}; exec sleep 60"]
 cwd="."
 [programs.shell]
 role="shell"
@@ -107,15 +107,15 @@ cwd="."
 	}
 	wait(filepath.Join(feature, "launches"))
 	wait(filepath.Join(feature, "shell"))
-	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESUMED") })
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESUMED-feature") })
 	_ = outer.write([]byte("\x1bw"))
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Ctrl-R resume agent") })
 	_ = outer.write([]byte{18})
 	wait(filepath.Join(other, "launches"))
 	wait(filepath.Join(other, "shell"))
-	nativeAwait(t, func() bool {
-		return strings.Contains(outer.text(), "RESUMED") && !strings.Contains(outer.text(), "Switch worktree")
-	})
+	// The worker starts before the UI switches worktrees. Wait for its own
+	// frame so the split shortcut cannot target the previous checkout.
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESUMED-beta") })
 	_ = outer.write([]byte("\x1bvworker"))
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Ctrl-R resume agent") })
 	_ = outer.write([]byte{18})
@@ -123,7 +123,7 @@ cwd="."
 	_ = outer.write([]byte("\x1b[B\r"))
 	nativeAwait(t, func() bool {
 		data, _ := os.ReadFile(filepath.Join(other, "launches"))
-		return string(data) == "resumed\nresumed\n" && strings.Count(outer.text(), "RESUMED") == 2
+		return string(data) == "resumed\nresumed\n" && strings.Count(outer.text(), "RESUMED-beta") == 2
 	})
 	_ = outer.write([]byte("\x1bq"))
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
@@ -131,7 +131,7 @@ cwd="."
 	// A second --resume must reattach, even after removing the resume recipe.
 	write(os.Getenv("ST_NATIVE_CONFIG"), "version=1\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh']\ncwd='.'\n")
 	outer = startNativeClientPTY(t, binary, []string{"native", "--last", "--resume", "--directory", base}, 110, 28)
-	nativeAwait(t, func() bool { return strings.Count(outer.text(), "RESUMED") == 2 })
+	nativeAwait(t, func() bool { return strings.Count(outer.text(), "RESUMED-beta") == 2 })
 	_ = outer.write([]byte("\x1bq"))
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
 	for _, dir := range []string{feature, other} {
