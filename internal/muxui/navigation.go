@@ -83,7 +83,7 @@ func (u *workspaceUI) worktreeEntries() []bufferEntry {
 }
 
 func (u *workspaceUI) openWorktree(entry bufferEntry) {
-	u.openWorktreeWithAgent(entry, false)
+	u.openWorktreeWithAgent(entry, slices.Contains(u.history, entry.ID) && u.config.ResumeAgent() != "")
 }
 
 func (u *workspaceUI) openWorktreeWithAgent(entry bufferEntry, resume bool) {
@@ -107,8 +107,10 @@ func (u *workspaceUI) openWorktreeWithAgent(entry bufferEntry, resume bool) {
 	ctx, socket, cfg := u.ctx, u.socket, u.config
 	tabs := cfg.TabOrder()
 	var partial error
+	var existing bool
 	u.background("Opening "+entry.Label+"…", func() (core.NativeSession, error) {
-		if err := OpenConfiguredBuffer(ctx, socket, rpc.Meta{Directory: w.Path}, w, cfg, resume); IsPartialOpen(err) {
+		var err error
+		if existing, err = OpenConfiguredBuffer(ctx, socket, rpc.Meta{Directory: w.Path}, w, cfg, resume); IsPartialOpen(err) {
 			partial = err
 		} else if err != nil {
 			return core.NativeSession{}, err
@@ -120,7 +122,7 @@ func (u *workspaceUI) openWorktreeWithAgent(entry bufferEntry, resume bool) {
 		}
 		u.recordAction("workspace.open", workflow.OpenArgs{WorkspaceID: w.ID, Tabs: tabs}, workflow.TreeResult{WorkspaceID: w.ID, Path: w.Path})
 		u.recordInhibit = true
-		u.selectBuffer(w.ID)
+		u.switchBuffer(w.ID, existing)
 		u.recordInhibit = false
 		if partial != nil {
 			u.message = partial.Error()
@@ -148,6 +150,10 @@ func (u *workspaceUI) rememberSelection() {
 	s.Focus[u.tab] = u.focus
 }
 func (u *workspaceUI) selectBuffer(id string) {
+	u.switchBuffer(id, true)
+}
+
+func (u *workspaceUI) switchBuffer(id string, restore bool) {
 	if u.pending {
 		u.message = "Finish the pending operation before switching buffers"
 		return
@@ -184,6 +190,9 @@ func (u *workspaceUI) selectBuffer(id string) {
 	u.chooseTab(tab)
 	if u.ctx != nil && u.hostDir != "" {
 		u.claimView()
+		if restore && u.workflowRun == nil {
+			u.restoreEpoch = u.viewEpoch
+		}
 	}
 	u.reconcile()
 }

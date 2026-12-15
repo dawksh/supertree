@@ -91,6 +91,12 @@ func ImportRecent(root string, newest []string) error {
 	return writeRecent(path, ids[max(0, len(ids)-65):])
 }
 
+// WasRecent also covers imported trees that have never had a native buffer.
+func WasRecent(root, id string) bool {
+	data, _ := os.ReadFile(filepath.Join(root, "recent-buffers"))
+	return slices.Contains(strings.Fields(string(data)), id)
+}
+
 // LastWorktree skips stale history and never selects an unmanaged checkout.
 func LastWorktree(root string, trees []workspace.Workspace) string {
 	data, _ := os.ReadFile(filepath.Join(root, "recent-buffers"))
@@ -103,4 +109,23 @@ func LastWorktree(root string, trees []workspace.Workspace) string {
 		}
 	}
 	return ""
+}
+
+// Keep focus separate from the worktree order for compatibility with older
+// clients. chooseTab validates both IDs against the current saved layout.
+func (u *workspaceUI) lastSelection() string {
+	data, _ := os.ReadFile(filepath.Join(filepath.Dir(u.hostDir), "last-selection"))
+	ids := strings.Fields(string(data))
+	if len(ids) != 3 || ids[0] != u.workspace {
+		return ""
+	}
+	u.selections = map[string]*selection{u.workspace: {Tab: ids[1], Focus: map[string]string{ids[1]: ids[2]}}}
+	return ids[1]
+}
+
+func (u *workspaceUI) saveSelection() {
+	if u.readOnly || u.view == nil || u.view.Claim.WorkspaceID != u.workspace || u.tab == "" || u.focus == "" {
+		return
+	}
+	_ = writeRecent(filepath.Join(filepath.Dir(u.hostDir), "last-selection"), []string{u.workspace, u.tab, u.focus})
 }

@@ -15,6 +15,23 @@ import (
 	"github.com/dawksh/supertree/internal/workspace"
 )
 
+// Seed only an empty namespace. Later native visits take precedence over
+// legacy recents, and an unavailable legacy listing should not block opening.
+func seedNativeHistory(ctx context.Context, options workspace.Options, legacyState, socket string) {
+	if !filepath.IsAbs(os.Getenv("ST_ENTRYPOINT")) {
+		return
+	}
+	if _, err := os.Stat(filepath.Join(options.StateDir, "recent-buffers")); !os.IsNotExist(err) {
+		return
+	}
+	if info, err := os.Stat(filepath.Join(legacyState, "recent")); err != nil || info.Size() == 0 {
+		return
+	}
+	if err := importNativeTrees(ctx, options, legacyState, socket, io.Discard); err != nil {
+		fmt.Fprintf(os.Stderr, "st native: cannot import recent worktrees: %v\n", err)
+	}
+}
+
 // The shell knows how to disambiguate session names. Only the native daemon
 // can resolve the corresponding paths to durable IDs (including moved trees).
 func importNativeTrees(ctx context.Context, options workspace.Options, legacyState, socket string, out io.Writer) error {
@@ -84,6 +101,6 @@ func importNativeTrees(ctx context.Context, options workspace.Options, legacySta
 		_, err = fmt.Fprintln(out, "No matching recent worktrees. Native history is unchanged.")
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Matched %d recent worktrees. Run st native --last to open the latest, or add --resume to continue its agent on first open.\n", len(order))
+	_, err = fmt.Fprintf(out, "Matched %d recent worktrees. Run st native to continue in the latest one.\n", len(order))
 	return err
 }

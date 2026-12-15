@@ -82,7 +82,7 @@ Usage: ./dev [st arguments]
   ./dev open                     open this checkout with agent, Vim and shell
   ./dev new <branch>             create a worktree using the usual flow
   ./dev control                  optional workspace controls (popup inside tmux)
-  ./dev native [args]            open this checkout in the native workspace (no tmux)
+  ./dev native [args]            continue in the native sandbox (no tmux)
   ./dev next inspect --json       build and inspect the sandbox
   ./dev next commands --json      build and discover commands
   ./dev next daemon start         start the isolated persistent core

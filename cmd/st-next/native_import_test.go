@@ -43,15 +43,19 @@ func TestNativeImportAndResume(t *testing.T) {
 	}
 	write(os.Getenv("ST_CONFIG"), "tmux() { touch \"$ST_STATE/tmux-called\"; return 1; }\n")
 	write(os.Getenv("ST_NATIVE_CONFIG"), `version=1
-tabs=["worker","shell"]
+tabs=["worker","shell","editor"]
 [programs.worker]
 role="agent"
 fresh_argv=["/bin/sh","-c","touch fresh; exec sleep 60"]
-resume_argv=["/bin/sh","-c","echo resumed >> launches; echo RESUMED-${PWD##*/}; exec sleep 60"]
+resume_argv=["/bin/sh","-c","echo resumed >> launches; echo RESUMED-${PWD##*/}; if [ ${PWD##*/} = feature ] && [ ! -e finish ]; then while [ ! -e finish ]; do sleep 0.05; done; exit 0; fi; exec sleep 60"]
 cwd="."
 [programs.shell]
 role="shell"
-fresh_argv=["/bin/sh","-c","touch shell; exec sleep 60"]
+fresh_argv=["/bin/sh","-c","if [ ! -f shell ]; then touch shell; exit 0; fi; echo RESTORED-SHELL; exec sleep 60"]
+cwd="."
+[programs.editor]
+role="editor"
+fresh_argv=["/bin/sh","-c","if [ ! -f editor ]; then touch editor; exit 0; fi; echo RESTORED-EDITOR; exec sleep 60"]
 cwd="."
 `)
 	run := func(command string, args ...string) string {
@@ -94,7 +98,13 @@ cwd="."
 			t.Fatal("import touched terminal runtime", path)
 		}
 	}
-	outer := startNativeClientPTY(t, binary, []string{"native", "--last", "--resume", "--directory", base}, 110, 28)
+	t.Chdir(base)
+	// Exercise the automatic migration too. No explicit import, last or
+	// resume arguments are needed in a namespace without native visits.
+	if err := os.Remove(filepath.Join(root, "recent-buffers")); err != nil {
+		t.Fatal(err)
+	}
+	outer := startNativeClientPTY(t, binary, []string{"native"}, 110, 28)
 	wait := func(path string) {
 		t.Helper()
 		nativeAwait(t, func() bool {
@@ -109,13 +119,14 @@ cwd="."
 	wait(filepath.Join(feature, "shell"))
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESUMED-feature") })
 	_ = outer.write([]byte("\x1bw"))
-	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Ctrl-R resume agent") })
-	_ = outer.write([]byte{18})
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Enter resumes the agent") })
+	_ = outer.write([]byte("\r"))
 	wait(filepath.Join(other, "launches"))
 	wait(filepath.Join(other, "shell"))
 	// The worker starts before the UI switches worktrees. Wait for its own
 	// frame so the split shortcut cannot target the previous checkout.
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESUMED-beta") })
+	write(filepath.Join(feature, "finish"), "")
 	_ = outer.write([]byte("\x1bvworker"))
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Ctrl-R resume agent") })
 	_ = outer.write([]byte{18})
@@ -128,16 +139,60 @@ cwd="."
 	_ = outer.write([]byte("\x1bq"))
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
 	outer.close()
-	// A second --resume must reattach, even after removing the resume recipe.
-	write(os.Getenv("ST_NATIVE_CONFIG"), "version=1\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh']\ncwd='.'\n")
-	outer = startNativeClientPTY(t, binary, []string{"native", "--last", "--resume", "--directory", base}, 110, 28)
+	// The new native visit wins over legacy history. Its live agent split
+	// stays intact and both stopped tabs return without a restart command.
+	outer = startNativeClientPTY(t, binary, []string{"native"}, 110, 28)
 	nativeAwait(t, func() bool { return strings.Count(outer.text(), "RESUMED-beta") == 2 })
+	checkTabs := func() {
+		t.Helper()
+		_ = outer.write([]byte("\x1b2"))
+		nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESTORED-SHELL") })
+		_ = outer.write([]byte("\x1b3"))
+		nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESTORED-EDITOR") })
+	}
+	checkTabs()
+	_ = outer.write([]byte("\x1bw"))
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Switch worktree") })
+	_ = outer.write([]byte("\r"))
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESUMED-feature") })
+	checkTabs()
 	_ = outer.write([]byte("\x1bq"))
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	outer.close()
+	outer = startNativeClientPTY(t, binary, []string{"native"}, 110, 28)
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "RESTORED-EDITOR") })
+	_ = outer.write([]byte("\x1bq"))
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	outer.close()
 	for _, dir := range []string{feature, other} {
+		if got, err := os.ReadFile(filepath.Join(dir, "launches")); err != nil || string(got) != "resumed\nresumed\n" {
+			t.Fatalf("unexpected agent launches: %s %q %v", dir, got, err)
+		}
 		if _, err := os.Stat(filepath.Join(dir, "fresh")); !os.IsNotExist(err) {
 			t.Fatal("fresh agent launched instead of resume")
 		}
+	}
+	// Explicit open still targets the current checkout. An unavailable
+	// resume executable must not block its other configured tabs.
+	t.Chdir(repo)
+	write(os.Getenv("ST_NATIVE_CONFIG"), `version=1
+tabs=["worker","shell"]
+[programs.worker]
+role="agent"
+fresh_argv=["/bin/sh","-c","touch fresh"]
+resume_argv=["/missing/supertree-test-agent"]
+cwd="."
+[programs.shell]
+role="shell"
+fresh_argv=["/bin/sh","-c","echo CURRENT-${PWD##*/}; exec sleep 60"]
+cwd="."
+`)
+	outer = startNativeClientPTY(t, binary, []string{"native", "open"}, 110, 28)
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "CURRENT-alpha project") })
+	_ = outer.write([]byte("\x1bq"))
+	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
+	if _, err := os.Stat(filepath.Join(repo, "fresh")); !os.IsNotExist(err) {
+		t.Fatal("unavailable agent resume silently launched a fresh conversation")
 	}
 }
 

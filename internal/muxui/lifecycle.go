@@ -134,33 +134,34 @@ func entrypoint() (string, error) {
 // reattaching to running ones. buffer.inspect returns an unsaved workspace as
 // an empty revision-0 placeholder.
 func EnsureBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, names []string) error {
-	return ensureBuffer(ctx, socket, meta, target, config, names, false)
+	_, err := ensureBuffer(ctx, socket, meta, target, config, names, false)
+	return err
 }
 
-// OpenConfiguredBuffer applies an explicit resume only to a first open.
-// Saved buffers retain their programs, even if the current config has changed.
-func OpenConfiguredBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, resume bool) error {
+// OpenConfiguredBuffer reports whether this visit is to a saved buffer.
+// Only saved buffers need a restart check after acquiring the writable view.
+func OpenConfiguredBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, resume bool) (bool, error) {
 	return ensureBuffer(ctx, socket, meta, target, config, config.TabOrder(), resume)
 }
 
-func ensureBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, names []string, resume bool) error {
+func ensureBuffer(ctx context.Context, socket string, meta rpc.Meta, target workspace.Workspace, config nativeconfig.Config, names []string, resume bool) (bool, error) {
 	raw, _ := json.Marshal(core.InspectArgs{WorkspaceID: target.ID})
 	out, err := rpc.Call(ctx, socket, "buffer.inspect", raw, meta)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var saved core.Buffers
 	if err = json.Unmarshal(out, &saved); err != nil {
-		return err
+		return false, err
 	}
 	if slices.ContainsFunc(saved.Buffers, func(b core.SavedBuffer) bool { return b.Buffer.WorkspaceID == target.ID && b.Revision > 0 }) {
-		return nil
+		return true, nil
 	}
 	var agent string
 	if resume {
 		agent = config.ResumeAgent()
 		if agent == "" {
-			return fmt.Errorf("no agent tab has resume_argv; configure one or open without --resume")
+			return false, fmt.Errorf("no agent tab has resume_argv; configure one or open without --resume")
 		}
 	}
 	// A program that is not installed must not block the others: open what can
@@ -173,9 +174,6 @@ func ensureBuffer(ctx context.Context, socket string, meta rpc.Meta, target work
 			resolve = config.ResolveResume
 		}
 		definition, err := resolve(name, target.ID, target.Path)
-		if err != nil && name == agent {
-			return fmt.Errorf("cannot resume %s: %w", name, err)
-		}
 		if err != nil {
 			skipped = append(skipped, name+": "+err.Error())
 			continue
@@ -183,18 +181,18 @@ func ensureBuffer(ctx context.Context, socket string, meta rpc.Meta, target work
 		open.Tabs = append(open.Tabs, core.OpenTab{Name: name, Definition: definition})
 	}
 	if len(open.Tabs) == 0 {
-		return fmt.Errorf("no configured program can start: %s", strings.Join(skipped, "; "))
+		return false, fmt.Errorf("no configured program can start: %s", strings.Join(skipped, "; "))
 	}
 	raw, _ = json.Marshal(open)
 	_, err = rpc.Call(ctx, socket, "buffer.open", raw, meta)
 	if len(skipped) == 0 || (err != nil && !IsPartialOpen(err)) {
-		return err
+		return false, err
 	}
 	message := "not started: " + strings.Join(skipped, "; ")
 	if err != nil {
 		message = err.Error() + "; " + strings.Join(skipped, "; ")
 	}
-	return &command.Error{Code: core.PartialOpen, Message: message + "; start them with Option-v"}
+	return false, &command.Error{Code: core.PartialOpen, Message: message + "; start them with Option-v"}
 }
 
 // IsPartialOpen reports a first open that saved only the tabs that started.
@@ -616,7 +614,7 @@ func (u *workspaceUI) runCreate() {
 		}
 		u.workspaces[created.ID] = created
 		u.recordInhibit = true
-		u.selectBuffer(created.ID)
+		u.switchBuffer(created.ID, false)
 		u.recordInhibit = false
 		u.recordAction("workspace.create", workflow.CreateArgs{Repository: answers.repo, Branch: answers.branch, Base: answers.base}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
 		u.recordAction("workspace.open", workflow.OpenArgs{WorkspaceID: created.ID, Tabs: slices.Clone(answers.tabs)}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})

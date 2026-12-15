@@ -48,6 +48,10 @@ func nativeCommand(ctx context.Context, args []string) error {
 }
 
 func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) error {
+	bare := len(args) == 0
+	if bare || strings.HasPrefix(args[0], "-") {
+		args = append([]string{"open"}, args...)
+	}
 	action := args[0]
 	if action == "agent" || action == "mcp" {
 		return nativeAgentCommand(ctx, args, out)
@@ -221,13 +225,16 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 	case "import":
 		return importNativeTrees(ctx, options, legacyState, socket, out)
 	case "open":
+		if bare {
+			seedNativeHistory(ctx, options, legacyState, socket)
+		}
 		return nativeOpen(ctx, options, socket, nativeOpenOptions{
-			workspace: *wid, tab: *tab, config: *config, readOnly: *readOnly, takeover: *takeover, last: *last, resume: *resume,
+			workspace: *wid, tab: *tab, config: *config, readOnly: *readOnly, takeover: *takeover, last: *last, resume: *resume, bare: bare,
 		})
 	case "new":
 		directory, err := muxui.CreateWorktree(ctx, options.Directory, branch, *from, *repository, os.Stderr)
 		if errors.Is(err, muxui.ErrSetupFailed) {
-			return &command.Error{Code: "setup_failed", Message: "setup failed; the worktree is kept at " + directory + "; run st native there to open it"}
+			return &command.Error{Code: "setup_failed", Message: "setup failed; the worktree is kept at " + directory + "; run st native open from that directory"}
 		}
 		if err != nil {
 			return err
@@ -238,7 +245,9 @@ func nativeWorkspaceCommand(ctx context.Context, args []string, out io.Writer) e
 		if *wid == "" {
 			return fmt.Errorf("native workspace requires --workspace")
 		}
-		return muxui.Workspace(ctx, socket, filepath.Join(options.StateDir, "native-host"), *wid, *tab, *readOnly, *takeover, *config, os.Stdin, os.Stdout)
+		return muxui.Workspace(ctx, socket, filepath.Join(options.StateDir, "native-host"), *wid, muxui.WorkspaceOptions{
+			Tab: *tab, ReadOnly: *readOnly, Takeover: *takeover, Restore: true, ConfigPath: *config,
+		}, os.Stdin, os.Stdout)
 	case "invoke":
 		explicitRoot := false
 		flags.Visit(func(f *flag.Flag) {
@@ -279,8 +288,8 @@ func nativeStateRoot(legacyState string) string {
 }
 
 type nativeOpenOptions struct {
-	workspace, tab, config           string
-	readOnly, takeover, last, resume bool
+	workspace, tab, config                 string
+	readOnly, takeover, last, resume, bare bool
 }
 
 // nativeOpen starts the host, starts the configured tabs the first time a
@@ -311,26 +320,30 @@ func nativeOpen(ctx context.Context, options workspace.Options, socket string, o
 		return err
 	}
 	id := open.workspace
-	if open.last {
+	if open.last || open.bare {
 		id = muxui.LastWorktree(options.StateDir, snapshot.Workspaces)
-		if id == "" {
+		if id == "" && open.last {
 			return fmt.Errorf("no available recent worktree; run st native import or open a checkout first")
 		}
 	}
 	target, ok := openTarget(snapshot.Workspaces, id, options.Directory)
 	if !ok {
-		return &command.Error{Code: "not_found", Message: "no known worktree contains " + options.Directory + "; run st native inside a checkout or pass --workspace"}
+		return &command.Error{Code: "not_found", Message: "no known worktree contains " + options.Directory + "; run st native open inside a checkout or pass --workspace"}
 	}
+	var saved bool
 	if !open.readOnly {
 		// A partial open saved the tabs that started; attach so they stay
 		// reachable, and leave the reason in the scrollback after detaching.
-		if err = ensureNativeBuffer(ctx, options, socket, target, open.config, open.resume); muxui.IsPartialOpen(err) {
+		if saved, err = ensureNativeBuffer(ctx, options, socket, target, open.config, open.resume); muxui.IsPartialOpen(err) {
 			fmt.Fprintf(os.Stderr, "st native: %v\n", err)
 		} else if err != nil {
 			return err
 		}
 	}
-	return muxui.Workspace(ctx, socket, hostDir, target.ID, open.tab, open.readOnly, open.takeover, open.config, os.Stdin, os.Stdout)
+	return muxui.Workspace(ctx, socket, hostDir, target.ID, muxui.WorkspaceOptions{
+		Tab: open.tab, ConfigPath: open.config, ReadOnly: open.readOnly, Takeover: open.takeover,
+		Restore: saved, LastSelection: open.bare || open.last,
+	}, os.Stdin, os.Stdout)
 }
 
 func openTarget(workspaces []workspace.Workspace, id, directory string) (workspace.Workspace, bool) {
@@ -353,10 +366,13 @@ func openTarget(workspaces []workspace.Workspace, id, directory string) (workspa
 	return best, best.ID != ""
 }
 
-func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, configPath string, resume bool) error {
+func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, configPath string, resume bool) (bool, error) {
 	config, err := nativeconfig.Load(configPath)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if !resume && config.ResumeAgent() != "" {
+		resume = muxui.WasRecent(options.StateDir, target.ID)
 	}
 	return muxui.OpenConfiguredBuffer(ctx, socket, clientMeta(options), target, config, resume)
 }
