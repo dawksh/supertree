@@ -148,14 +148,14 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	send("\x1b[200~for i in $(seq 1 60); do printf 'HISTORY_ROW_%02d 界é\\n' \"$i\"; done\x1b[201~\r")
 	await("history produced", func() bool { return strings.Contains(outer.text(), "HISTORY_ROW_60") })
 	send(strings.Repeat("\x1b[<64;34;7M", 4))
-	await("wheel scrolls back without child mouse tracking", func() bool {
+	await("wheel keeps scrollback in the pane", func() bool {
 		view := outer.text()
-		return strings.Contains(view, "Scroll / copy") && strings.Contains(view, "HISTORY_ROW_25") && !strings.Contains(view, "HISTORY_ROW_60")
+		return strings.Contains(view, "Worktrees") && !strings.Contains(view, "Scroll / copy") &&
+			strings.Contains(view, "HISTORY_ROW_25 界é") && !strings.Contains(view, "HISTORY_ROW_60")
 	})
 	send(strings.Repeat("\x1b[<65;34;7M", 4))
 	await("wheel returns to live output", func() bool {
-		view := outer.text()
-		return !strings.Contains(view, "Scroll / copy") && strings.Contains(view, "HISTORY_ROW_60")
+		return strings.Contains(outer.text(), "HISTORY_ROW_60")
 	})
 	send("\x1bc")
 	await("copy view", func() bool {

@@ -20,9 +20,6 @@ type copyView struct {
 	cursor         copyPoint
 	anchor         *copyPoint
 	top, left      int
-	liveRows       int
-	wheelRows      int
-	lastRow        int
 	message        string
 	query          string
 	searching      bool
@@ -32,13 +29,15 @@ type copyView struct {
 	matchRanges    map[int][][2]int
 }
 type copyReply struct {
+	scroll  *paneScroll
+	paneID  string
 	view    *copyView
 	history *terminal.History
 	err     error
 }
 
-func (u *workspaceUI) startCopy(paneID string, wheelRows int) {
-	p := u.panes[paneID]
+func (u *workspaceUI) startCopy() {
+	p := u.panes[u.focus]
 	if p == nil {
 		u.message = "No terminal to inspect"
 		return
@@ -49,10 +48,17 @@ func (u *workspaceUI) startCopy(paneID string, wheelRows int) {
 		return
 	}
 	v := &copyView{label: u.programLabel(p.target.TerminalID)}
-	if wheelRows != 0 {
-		v.liveRows = s.Screen.Height
-		v.wheelRows = wheelRows
+	if u.requestHistory(p, s, &copyReply{view: v}) {
+		p.scroll = nil
+		u.copy = v
+		u.menu = nil
+		u.message = ""
+	} else {
+		u.message = "Request pending; try again"
 	}
+}
+
+func (u *workspaceUI) requestHistory(p *livePane, s *terminal.Snapshot, reply *copyReply) bool {
 	target, epoch, dir, ctx := p.target, s.Info.HostEpoch, u.hostDir, u.ctx
 	select {
 	case u.requests <- func() workspaceReply {
@@ -60,13 +66,12 @@ func (u *workspaceUI) startCopy(paneID string, wheelRows int) {
 		if err == nil && (r.History == nil || r.History.HostEpoch != epoch || r.History.TerminalID != target.TerminalID || r.History.Generation != target.Generation) {
 			err = fmt.Errorf("history identity differs; return to live view and retry")
 		}
-		return workspaceReply{copy: &copyReply{view: v, history: r.History, err: err}}
+		reply.history, reply.err = r.History, err
+		return workspaceReply{copy: reply}
 	}:
-		u.copy = v
-		u.menu = nil
-		u.message = ""
+		return true
 	default:
-		u.message = "Request pending; try again"
+		return false
 	}
 }
 
@@ -76,20 +81,11 @@ func (v *copyView) loaded(h *terminal.History) {
 	for v.cursor.row > 0 && h.Lines[v.cursor.row] == "" {
 		v.cursor.row--
 	}
-	v.lastRow = v.cursor.row
 }
 
 func (u *workspaceUI) scrollCopy(rows int) {
 	v := u.copy
-	if rows == 0 || v.searching {
-		return
-	}
-	if v.history == nil {
-		v.wheelRows += rows
-		return
-	}
-	if v.liveRows > 0 && v.anchor == nil && rows > 0 && v.cursor.row+rows >= v.lastRow {
-		u.copy = nil
+	if rows == 0 || v.searching || v.history == nil {
 		return
 	}
 	v.cursor.row = max(0, min(len(v.history.Lines)-1, v.cursor.row+rows))

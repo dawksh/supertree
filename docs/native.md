@@ -122,13 +122,12 @@ The merge picker lists tabs in the current worktree first, followed by programs
 from other open worktrees. Search by program, worktree, or branch. Use Option-u
 to return a program to its source tab.
 
-Wheel and trackpad events go to the pane under the pointer when its program
-requests mouse input. Otherwise, scrolling up in a regular terminal pane opens
-its retained output, and scrolling down to the latest row or pressing Escape
-returns live. Keyboard focus stays where it is. Option-c opens retained output
-explicitly and works with older hosts that support history. Running hosts keep
-their programs across client updates, so the wheel behavior depends on the host
-build as well as the client build.
+Scroll with the wheel or trackpad to see earlier output inside the pane under
+the pointer. Other panes stay live and keyboard focus stays put. Scroll to the
+bottom, type or paste into that pane, or press Escape to return to live output.
+Programs that request mouse input handle scrolling themselves. Option-c opens
+the full-screen copy and search view. Older terminal hosts may require Option-c
+for history until the host is upgraded.
 
 A buffer has one writable view; add `--read-only` for another viewer. Hidden
 panes keep running at their last size. Narrow windows temporarily show one pane
