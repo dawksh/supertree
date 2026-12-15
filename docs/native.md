@@ -287,7 +287,9 @@ information and are never assumed safe to repeat from missing inventory alone.
 
 The sidebar groups worktrees by repository in a stable order. Its arrows change
 the highlighted row. Enter switches, and Escape returns to the same program.
-The worktree picker searches cached labels, branches and paths. Type or paste to
+Option-w puts **New worktree…** at the top and selects the most recent other
+worktree. Press Enter to switch, or Up then Enter to create a worktree.
+The picker searches cached labels, branches and paths. Type or paste to
 filter, or use Escape or Ctrl-g to cancel. Available managed worktrees appear in
 both places before any terminals have started. Selecting one in a writable view
 starts the configured tabs on its first open. Switching between existing

@@ -1440,7 +1440,11 @@ func (u *workspaceUI) resizeKey(k uv.Key) {
 	}
 }
 func (u *workspaceUI) bufferPicker() {
-	items := []menuItem{}
+	add := menuItem{label: "New worktree…", action: "buffer.new", meta: u.keyHint("buffer.new")}
+	if u.readOnly || u.view == nil {
+		add.disabled = "Writable view required to create a worktree"
+	}
+	items := []menuItem{add}
 	entries := u.recentEntries()
 	canResume := u.config.ResumeAgent() != ""
 	repos := map[string]bool{}
@@ -1477,12 +1481,8 @@ func (u *workspaceUI) bufferPicker() {
 		}
 		items = append(items, item)
 	}
-	add := menuItem{label: "New worktree…", action: "buffer.new", meta: u.keyHint("buffer.new")}
-	if u.readOnly || u.view == nil {
-		add.disabled = "Writable view required to create a worktree"
-	}
-	items = append(items, add)
-	u.menu = &picker{title: "Switch worktree", items: items, shortcut: add.action}
+	// Keep Enter as the quick switch. Up reaches creation in one keypress.
+	u.menu = &picker{title: "Switch worktree", items: items, selected: min(1, len(entries)), shortcut: add.action}
 }
 
 func (u *workspaceUI) returnPane() {

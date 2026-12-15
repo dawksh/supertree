@@ -29,7 +29,7 @@ func TestUnopenedWorktreeComesAfterExistingBuffersAndRequiresWritableView(t *tes
 	u := navigationFixture()
 	u.workspaces["c"] = workspace.Workspace{ID: "c", RepositoryPath: "/repo", Path: "/repo/c", Label: "delegated", Managed: true, Kind: "linked", State: "available"}
 	u.bufferPicker()
-	if len(u.menu.items) != 4 || u.menu.items[2].label != "delegated" || u.menu.items[2].disabled == "" {
+	if len(u.menu.items) != 4 || u.menu.items[3].label != "delegated" || u.menu.items[3].disabled == "" {
 		t.Fatalf("picker did not put the disabled unopened worktree after buffers: %+v", u.menu.items)
 	}
 	u.sidebarFocused, u.sidebarSelection = true, "c"
@@ -342,10 +342,10 @@ func TestPickerListsRecentFirstAndRemembersItAcrossOpens(t *testing.T) {
 	u.selectBuffer("a")
 	u.bufferPicker()
 	order := []string{}
-	for _, item := range u.menu.items[:3] {
+	for _, item := range u.menu.items[1:] {
 		order = append(order, strings.Fields(item.label)[0])
 	}
-	if strings.Join(order, ",") != "second,third,main" || !strings.HasSuffix(u.menu.items[2].label, " ●") || u.menu.selected != 0 {
+	if strings.Join(order, ",") != "second,third,main" || !strings.HasSuffix(u.menu.items[3].label, " ●") || u.menu.selected != 1 {
 		t.Fatalf("picker order = %v (selected %d)", order, u.menu.selected)
 	}
 	press := uv.Key{Code: uv.KeyEnter}
@@ -360,7 +360,7 @@ func TestPickerListsRecentFirstAndRemembersItAcrossOpens(t *testing.T) {
 	reopened.workspace = "c"
 	reopened.loadRecent()
 	reopened.bufferPicker()
-	if first := strings.Fields(reopened.menu.items[0].label)[0]; first != "second" {
+	if first := strings.Fields(reopened.menu.items[reopened.menu.selected].label)[0]; first != "second" {
 		t.Fatalf("recent order lost across opens; first = %s", first)
 	}
 }
