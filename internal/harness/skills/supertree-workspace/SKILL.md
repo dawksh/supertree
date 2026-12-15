@@ -24,7 +24,7 @@ base_commit=$(git rev-parse --verify --end-of-options "$base^{commit}") &&
   st new "$branch" --from "$base_commit" --bare
 ```
 
-Use the printed checkout path. This mode skips dependency setup, environment copying, Supertree hooks and terminal launches. Check for an existing branch before calling it because `st new` can reuse one. Stop on failure or unexpected checkout state and inspect before retrying. Report the handoff in the conversation. The human can run `st native` from the checkout.
+Use the printed checkout path. This mode skips dependency setup, environment copying, Supertree hooks and terminal launches. Check for an existing branch before calling it because `st new` can reuse one. Stop on failure or unexpected checkout state and inspect before retrying. Report the handoff in the conversation. The human can run `st native open` from the checkout.
 
 ## Use scoped tools
 

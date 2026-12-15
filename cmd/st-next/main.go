@@ -142,10 +142,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		var err error
 		rest := args[1:]
-		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
-			rest = append([]string{"open"}, rest...)
-		}
-		if rest[0] != "attach" {
+		if len(rest) == 0 || rest[0] != "attach" {
 			err = nativeWorkspaceCommand(ctx, rest, stdout)
 		} else {
 			err = nativeCommand(ctx, rest)

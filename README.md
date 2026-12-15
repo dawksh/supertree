@@ -39,7 +39,8 @@ curl -fsSL https://github.com/dawksh/supertree/releases/download/v0.4.38/install
 
 ```sh
 cd /path/to/your/repo
-st                       # open this checkout's native workspace
+st                       # continue in your last native worktree
+st native open           # open the current checkout
 st native new my-feature # create and open a worktree
 st native config         # show the effective settings
 st update                # update the installed command
@@ -49,7 +50,8 @@ each workspace opens your configured agent, editor and shell. their order and
 commands are yours to change. see the [tmux/fzf commands](docs/commands.md)
 for the legacy workflow.
 
-switching from tmux? run `st native import` once, then `st native --last --resume`.
+switching from tmux? run `st native`. on first use it brings over matching
+recent worktrees and asks your configured agent to continue in the latest one.
 [bring over recent worktrees and resume agents →](docs/native.md#switch-from-tmux)
 
 to install the [workspace skill](docs/native-agent-workflows.md#install-the-skill)

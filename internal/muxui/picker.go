@@ -36,6 +36,9 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 		if notice == "" {
 			notice = item.disabled
 		}
+		if notice == "" {
+			notice = item.resumeHint
+		}
 		if notice == "" && item.resume != nil {
 			notice = "Enter start fresh · Ctrl-R resume agent"
 		}

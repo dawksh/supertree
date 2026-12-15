@@ -290,16 +290,17 @@ func (p *livePane) quiesce(ctx context.Context) error {
 }
 
 type menuItem struct {
-	mutates  bool
-	search   string
-	action   actionID
-	disabled string
-	label    string
-	detail   string
-	meta     string
-	danger   bool
-	run      func()
-	resume   func()
+	mutates    bool
+	search     string
+	action     actionID
+	disabled   string
+	label      string
+	detail     string
+	meta       string
+	danger     bool
+	run        func()
+	resume     func()
+	resumeHint string
 }
 type picker struct {
 	query       string
@@ -326,6 +327,7 @@ type picker struct {
 	inspectScroll int
 }
 type workspaceReply struct {
+	restoreEpoch   uint64
 	copy           *copyReply
 	picker         *picker
 	data           core.NativeSession
@@ -380,6 +382,7 @@ type workspaceUI struct {
 	readOnly, zoom                 bool
 	view                           *terminal.View
 	viewEpoch                      uint64
+	restoreEpoch                   uint64
 	viewReplies                    chan viewReply
 	views                          sync.WaitGroup
 	panes                          map[string]*livePane
@@ -405,9 +408,17 @@ type workspaceUI struct {
 	detachAnyway                   bool
 }
 
-// Workspace composes saved native panes inside the existing terminal. It never
-// creates a default layout or starts programs just because a pane is visible.
-func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, takeover bool, configPath string, input, output *os.File) error {
+type WorkspaceOptions struct {
+	Tab, ConfigPath        string
+	ReadOnly, Takeover     bool
+	Restore, LastSelection bool
+}
+
+// Workspace composes saved native panes inside the existing terminal.
+// Restoration requires a writable view of a previously opened buffer.
+func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOptions, input, output *os.File) error {
+	tab, configPath := opts.Tab, opts.ConfigPath
+	readOnly, takeover := opts.ReadOnly, opts.Takeover
 	if readOnly && takeover {
 		return fmt.Errorf("read-only attachment cannot take over a writer")
 	}
@@ -470,9 +481,16 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 	u.recents = newRecentWriter(func(ids []string) error { return writeRecent(u.recentPath(), ids) })
 	defer u.recents.close()
 	u.loadRecent()
+	if opts.LastSelection && tab == "" {
+		tab = u.lastSelection()
+	}
 	u.chooseTab(tab)
 	u.claimViewWithTakeover(takeover)
+	if opts.Restore {
+		u.restoreEpoch = u.viewEpoch
+	}
 	defer func() {
+		u.saveSelection()
 		cancel()
 		u.workflowWorkers.Wait()
 		u.closePanes()
@@ -640,6 +658,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				continue
 			}
 			u.view = v.view
+			if v.epoch == u.restoreEpoch && v.view != nil && v.err == nil {
+				u.checkStoppedTabs()
+			}
 			// Clear only a view error, not a result such as "Opened ..." that
 			// arrived while the view was being reclaimed after a switch.
 			if v.err != nil {
@@ -672,7 +693,10 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 				}
 				continue
 			}
-			if !r.mutation && r.err == nil && reflect.DeepEqual(u.data, r.data) {
+			if r.restoreEpoch != 0 && (r.restoreEpoch != u.viewEpoch || u.view == nil || u.pending || r.err != nil) {
+				continue
+			}
+			if r.restoreEpoch == 0 && !r.mutation && r.err == nil && reflect.DeepEqual(u.data, r.data) {
 				continue
 			}
 			if !r.mutation && r.err != nil && u.message == r.err.Error() {
@@ -720,6 +744,9 @@ func Workspace(ctx context.Context, socket, hostDir, id, tab string, readOnly, t
 					}
 					u.beginPaneMotion(r.motion, oldGeometry, oldFocus)
 				}
+			}
+			if r.restoreEpoch != 0 {
+				u.restoreStoppedTabs()
 			}
 			if r.quiet && r.err == nil {
 				u.message = ""
@@ -1478,6 +1505,9 @@ func (u *workspaceUI) bufferPicker() {
 		item := menuItem{label: label, meta: state, detail: entry.Path, disabled: disabled, search: entry.Path + " " + entry.Repo + " " + entry.ID + " " + entry.Branch, run: func() { u.openWorktree(entry) }}
 		if entry.Unopened && disabled == "" && canResume {
 			item.resume = func() { u.openWorktreeWithAgent(entry, true) }
+			if slices.Contains(u.history, entry.ID) {
+				item.resumeHint = "Enter resumes the agent"
+			}
 		}
 		items = append(items, item)
 	}

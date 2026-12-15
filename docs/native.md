@@ -19,13 +19,21 @@ st native daemon stop
 For an agent that can create worktrees, launch configured programs, and leave
 a handoff, see [native agent workflows](native-agent-workflows.md).
 
-`st native` (or `st native open`) starts the native control daemon and terminal
-host when they are not running, selects the worktree containing the current
-directory (`--workspace <id>` chooses one explicitly), and attaches. The first
-open of a worktree starts one tab per configured program, in the configured tab
-order, and saves them as its buffer. Later opens reattach to the same programs
-and never start a second set, even after detaching, closing the terminal or
-restarting the control daemon. An interrupted first open resumes with the
+`st native` opens your last available worktree and returns to the tab and pane
+you left on detach. With no available history it opens the current checkout.
+Use `st native open` to target the current checkout directly, or
+`st native open --workspace <id>` for a specific worktree.
+
+The first open starts one tab per configured program in order and saves the
+layout. When you reopen or switch to a saved worktree, native mode reattaches
+to running programs, restarts stopped shell and editor tabs, and asks the
+first configured resumable agent to continue if it stopped. It skips the
+agent if another instance of that recipe is running in the same worktree.
+Only original tabs are restored automatically. Extra splits, custom jobs and
+borrowed panes stay as you left them. Programs that exit while you stay in
+the worktree keep their final screen until you restart them or return.
+
+An interrupted first open resumes with the
 programs it originally recorded. If some tabs start and others fail (for
 example at the host's terminal limit), the started tabs are saved and opened,
 and the reason is printed after you detach; start the missing ones with
@@ -43,30 +51,21 @@ to `st native invoke --method <command>`; `command.list` supplies the schemas.
 
 ## Switch from tmux
 
-Detach any native views with Option-q first so they finish saving their recent
-order. From a separate terminal, run
+Run `st native` without flags. If there is no native history yet, Supertree
+matches recent tmux worktrees with registered repositories, skips stale
+entries, and opens the latest available worktree. Subsequent launches follow
+your native visits. Option-w shows the other recent worktrees.
 
-```sh
-st native import
-st native --last --resume
-```
-
-The import asks the native daemon to discover the repositories registered by
-the tmux workflow. It puts matching recent worktrees first in Option-w, keeps
-other native visits within the history limit and skips stale session names.
-You can repeat it to refresh the order. The command starts no tabs and leaves
-tmux sessions, checkouts and configuration alone. To copy window settings too,
-see [config import](#configuration).
-
-- `--last` opens the most recent available managed checkout, even from outside
-  a repository. Omit it to open the current checkout.
-- On first open, `--resume` uses the first agent tab with a configured
-  `resume_argv`. Other tabs start normally in the configured order. In
-  Option-w, select an unopened worktree and press Ctrl-R to resume or Enter
-  to start fresh.
-- Saved native workspaces always reattach as they are. To resume alongside
-  running programs, use Option-v, highlight the agent, press Ctrl-R and
-  confirm. To restart an exited agent, use Option-o → Restart.
+- Enter on a recent worktree opens its configured tabs and uses the first
+  agent with a `resume_argv` on its first native open. Other worktrees start
+  fresh. Ctrl-R in Option-w requests resume for an unopened worktree.
+- To refresh the order from tmux, detach native views with Option-q and run
+  `st native import`. It preserves other native visits within the history
+  limit and starts no tabs. To copy window settings, see [configuration](#configuration).
+- `--last` requires an available recent worktree. `--resume` requests agent
+  continuation on first open even for a checkout outside your recent list.
+- To resume alongside running programs, use Option-v, highlight the agent,
+  press Ctrl-R and confirm. Option-o → Restart offers manual recovery.
 
 Resume asks the harness for its conversation in that directory. Check which
 session it selects before sending work, especially if another agent is still
@@ -79,7 +78,7 @@ through the same steps as `st new` (trust check, pre-create hook, dependency
 setup and post-create hook) without tmux, then opens it natively. It never
 prompts: an untrusted or changed `.supertree` creates nothing until `st trust`.
 If a setup step fails, the worktree is kept and its path is reported; run
-`st native` there to open it.
+`st native open` there to open it.
 
 Inside the workspace, Option-r (or `+` in the sidebar, or "New worktree..." in
 the buffer picker) walks through repository → branch name → base → starting
@@ -94,7 +93,7 @@ closed; if opening fails after creation, you can retry opening without
 creating again. Failure messages name a log file with the full setup output.
 Detaching while a creation or removal runs asks for a second press; the shell
 command then finishes in the background, but the new worktree is not opened
-(run `st native` there) or the removed one's layout is not forgotten.
+(run `st native open` there) or the removed one's layout is not forgotten.
 
 "Remove this worktree" in the action palette (Option-Space) is guarded across both
 runtimes. It refuses the main checkout and any buffer with a borrowed or lent
@@ -118,7 +117,9 @@ Bare `st` uses the installed runtime. Set `ST_RUNTIME=native` or
 `ST_RUNTIME=legacy` to override it in the shell config
 (`~/.config/supertree/config`). From a source checkout, `./dev native` runs this checkout
 natively in its own namespace (`.dev/native`, `.dev/native.toml`), separate
-from the tmux sandbox and any installed release. Its first run writes
+from your installed release. To use your regular worktrees and native state
+with the source build, run `./dev build` followed by `./bin/st native`.
+The first sandbox run writes
 `.dev/native.toml` by importing `.dev/config`, so it opens the same agent,
 editor and shell tabs as `./dev`. A worktree's tabs are chosen on its first
 open; to start over, run `./dev native daemon stop` and
@@ -131,7 +132,7 @@ other tabs and names the missing one; add it later with Option-v.
 
 | Workspace key | Action |
 |---|---|
-| Option-w | Worktree picker. Recent buffers come first. Use arrows and Enter to switch or open a worktree |
+| Option-w | Worktree picker. Enter switches to the highlighted worktree. Up then Enter creates one |
 | Option-1…9 | Ordered tab slots |
 | Option-j/k / Option-Tab | Next/previous buffer / return to last buffer |
 | Option-B / Option-s | Toggle sidebar / focus sidebar; Escape returns to the pane |
@@ -219,7 +220,7 @@ cwd = "."
 ```
 
 Arguments are literal argv; cwd must resolve inside the owning worktree. A
-worktree's first native open runs `fresh_argv` by default. When a program has
+new worktree outside your recents starts with `fresh_argv`. When a program has
 exited or was lost (for example after a reboot), Option-o → Restart offers the
 recipe's `resume_argv` (continue its conversation), the current `fresh_argv`,
 or the previous command unchanged; the restart keeps the terminal's identity,

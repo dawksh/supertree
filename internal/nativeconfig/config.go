@@ -310,7 +310,7 @@ func (c Config) ResumeAgent() string {
 	return ""
 }
 
-// ResolveResume uses the recipe's resume argv for explicit resume requests.
+// ResolveResume uses the recipe's resume argv to continue an agent.
 func (c Config) ResolveResume(name, workspace, root string) (terminal.Definition, error) {
 	if len(c.Programs[name].ResumeArgv) == 0 {
 		return terminal.Definition{}, fmt.Errorf("program recipe has no resume_argv")
