@@ -19,21 +19,28 @@ func (u *workspaceUI) focusTerminal(id string) bool {
 					u.chooseTab(tab.ID)
 					u.focus = node.ID
 					u.reconcile()
-					result := workflow.TerminalResult{WorkspaceID: u.workspace, TerminalID: id}
-					if u.recordRefs[id] != "" {
-						u.recordAction("terminal.focus", workflow.TerminalArgs{TerminalID: id}, result)
-					} else if recipe := u.recipeFor(id); recipe != "" {
-						u.recordAction("program.focus", workflow.ProgramArgs{Program: recipe}, result)
-					} else if u.recording != nil {
-						u.stopRecording()
-						u.message = "Recording stopped: this terminal has no named recipe or prior result"
-					}
+					u.recordTerminalFocus(id)
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+func (u *workspaceUI) recordTerminalFocus(id string) {
+	if u.recording == nil {
+		return
+	}
+	result := workflow.TerminalResult{WorkspaceID: u.workspace, TerminalID: id}
+	if u.recordRefs[id] != "" {
+		u.recordAction("terminal.focus", workflow.TerminalArgs{TerminalID: id}, result)
+	} else if recipe := u.recipeFor(id); recipe != "" {
+		u.recordAction("program.focus", workflow.ProgramArgs{Program: recipe}, result)
+	} else {
+		u.stopRecording()
+		u.message = "Recording stopped: this terminal has no named recipe or prior result"
+	}
 }
 
 func (u *workspaceUI) retirePicker() {
