@@ -175,6 +175,9 @@ func Call(ctx context.Context, dir string, req Request) (Response, error) {
 			return Response{}, err
 		}
 	}
+	if req.StyledCells && RequireCapabilities(*hello, styledCellsCapability) != nil {
+		req.StyledCells = false
+	}
 	req.Version, req.Namespace = ProtocolVersion, hello.Namespace
 	if err = writeFrame(conn, req); err != nil {
 		return Response{}, failure("delivery_uncertain", "host request delivery is uncertain; reconcile inventory")

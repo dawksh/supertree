@@ -22,7 +22,7 @@ type outer struct {
 	winch      chan os.Signal
 	output     *os.File
 	frame      *terminalFrame
-	selectable []uv.Rectangle // Only content painted in the last frame.
+	selectable []selectionSource // Only content painted in the last frame.
 	drag       *mouseSelection
 }
 

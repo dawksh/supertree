@@ -87,6 +87,7 @@ func dialManagedAttachment(ctx context.Context, dir string, target Target, readO
 		return nil, err
 	}
 	request := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "attach", Target: &target, ReadOnly: readOnly, View: view, Binding: binding}
+	request.StyledCells = RequireCapabilities(*status, styledCellsCapability) == nil
 	request.ScreenRuns = RequireCapabilities(*status, "screen-runs-v1") == nil
 	columns := status.ScreenColumnLimit()
 	request.WideScreen = columns == MaxColumns

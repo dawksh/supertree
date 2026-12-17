@@ -1,8 +1,11 @@
 package muxui
 
 import (
+	"strings"
+	"unicode"
+
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/dawksh/supertree/internal/terminal"
 )
 
@@ -127,17 +130,73 @@ func (p *livePane) paintScroll(screen uv.Screen, live terminal.Screen, x, y, wid
 		return false
 	}
 	start := len(v.history.Lines) - v.frame.Height - v.offset
-	// History is text-only. Preserve the styles of visible rows when the
-	// captured screen and the host's history describe the same frame.
-	plain := height
+	// Older hosts only send text. Reuse the live cells wherever they
+	// overlap a history snapshot of the same frame.
+	rows := height
 	if v.history.Sequence == v.frame.Sequence {
-		plain = min(height, v.offset)
-		paintCells(screen, v.frame, x, y+plain, width, height-plain)
+		rows = min(height, v.offset)
+		paintCells(screen, v.frame, x, y+rows, width, height-rows)
 	}
-	// Empty columns should use the same terminal defaults as the live grid.
-	fillChrome(screen, buffer.Rect{X: x, Y: y, Width: width, Height: plain}, uv.Style{})
-	for row, line := range v.history.Lines[start : start+plain] {
-		putText(screen, x, y+row, width, line)
+	line := make(uv.Line, width)
+	for row := range rows {
+		historyRow(line, v.history, start+row, 0)
+		paintHistoryRow(screen, x, y+row, line)
 	}
 	return true
+}
+
+// Reconstruct a clipped row from plain text and display-column spans.
+// Keep styled padding out of the searchable and copied text.
+func historyRow(line uv.Line, h *terminal.History, row, left int) {
+	for i := range line {
+		line[i] = uv.EmptyCell
+	}
+	text := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, h.Lines[row])
+	for x := -left; len(text) > 0 && x < len(line); {
+		g, w := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+		if len(g) == 0 {
+			break
+		}
+		text = text[len(g):]
+		if w < 1 {
+			continue
+		}
+		if w > 2 || len(g) > 256 {
+			g, w = "?", 1
+		}
+		if x >= 0 && x+w <= len(line) {
+			line[x] = uv.Cell{Content: g, Width: w}
+			if w == 2 {
+				line[x+1] = uv.Cell{}
+			}
+		}
+		x += w
+	}
+	if row >= len(h.Styles) {
+		return
+	}
+	for _, span := range h.Styles[row] {
+		if span.Start < 0 || span.End > terminal.MaxColumns {
+			continue
+		}
+		style := span.Style.Style()
+		for x := max(0, span.Start-left); x < min(len(line), span.End-left); x++ {
+			if line[x].Width > 0 {
+				line[x].Style = style
+			}
+		}
+	}
+}
+
+func paintHistoryRow(screen uv.Screen, x, y int, line uv.Line) {
+	for i := range line {
+		if line[i].Width > 0 {
+			screen.SetCell(x+i, y, &line[i])
+		}
+	}
 }

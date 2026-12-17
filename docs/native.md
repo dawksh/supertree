@@ -393,18 +393,26 @@ writing the file, use **Recover** in the picker to save the draft as a new note.
 
 ## Scrollback and copy
 
-Drag with the left mouse button and release to copy visible text in an agent,
-shell or editor. The selection stays inside the pane where you started, even
-if the program prints more output. Other panes keep updating and keyboard
-focus stays put. This also works in scrolled panes and the Option-c view.
-Paste with your terminal's usual shortcut (Cmd-V on macOS).
+Drag with the left mouse button in an agent, shell or editor. Hold at the
+top edge of the pane to scroll up through retained history. Move back inside
+to pause, or hold at the bottom to scroll back toward where you started.
+Release to copy the selected text and restore the original view. Paste with
+your terminal's usual shortcut (Cmd-V on macOS).
+
+The selection stays inside the pane where you started, even if the program
+prints more output. Other panes keep updating and keyboard focus stays put.
+This also works in scrolled panes and the Option-c view.
 
 For [Kitty's own selection](https://sw.kovidgoyal.net/kitty/conf/#mouse-actions),
 hold Shift while dragging, then press Cmd-C on macOS or Ctrl-Shift-C on Linux.
 This also works when the terminal blocks clipboard requests.
 
-Option-c opens a frozen, text-only view of the focused terminal's retained
-output. Programs keep running and draining output. Arrows (or h/j/k/l) move by
+Option-c opens a frozen view of the focused terminal's retained output.
+Wheel scrolling and Option-c preserve program colours, including prompt
+backgrounds. Copied text stays plain. Older running hosts provide plain
+history until they next start with the updated binary.
+
+Programs keep running and draining output. Arrows (or h/j/k/l) move by
 whole graphemes; Page Up/Down scroll, g/G goes to the beginning/end, and
 Home/End moves within a row. Space or v anchors/cancels a selection; y or Enter
 copies the selection (the current row when no anchor is set). Escape, Ctrl-g

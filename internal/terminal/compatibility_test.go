@@ -128,7 +128,7 @@ func TestOlderLoadedHostNeverReceivesOptionalFocusOrWheelInput(t *testing.T) {
 			return
 		}
 		status := Status{Version: ProtocolVersion, Namespace: namespace(canonical), Epoch: "old-focus-host", Capabilities: []string{"screen-stream-v1", "single-writer-input-v1"}}
-		if writeFrame(conn, Response{Status: &status}) != nil || readFrame(conn, &req, MaxRequest) != nil || req.Op != "attach" {
+		if writeFrame(conn, Response{Status: &status}) != nil || readFrame(conn, &req, MaxRequest) != nil || req.Op != "attach" || req.StyledCells {
 			observed <- "bad attach"
 			return
 		}

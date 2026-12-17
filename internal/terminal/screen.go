@@ -4,6 +4,9 @@ import (
 	"image/color"
 	"strings"
 	"unicode"
+
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type Cell struct {
@@ -14,6 +17,11 @@ type Cell struct {
 	UnderlineColor *color.RGBA `json:"uc,omitempty"`
 	Attrs          uint8       `json:"a,omitempty"`
 	Underline      uint8       `json:"u,omitempty"`
+	// Palette references are one-based so zero can be omitted. Preserve
+	// basic SGR colours separately from explicit 256-colour indices.
+	FGIndex        uint16 `json:"fi,omitempty"`
+	BGIndex        uint16 `json:"bi,omitempty"`
+	UnderlineIndex uint16 `json:"ui,omitempty"`
 }
 
 // CellRun compresses repeated cells in an independently complete screen chunk.
@@ -24,6 +32,7 @@ type CellRun struct {
 }
 
 type Screen struct {
+	ScrollbackPushed  uint64    `json:"scrollback_pushed,omitempty"`
 	Binding           int64     `json:"binding,omitempty"`
 	HostEpoch         string    `json:"host_epoch"`
 	TerminalID        string    `json:"terminal_id"`
@@ -48,12 +57,55 @@ type Screen struct {
 	InputError        string    `json:"input_error,omitempty"`
 }
 
-func rgb(c color.Color) *color.RGBA {
+const (
+	firstBasicColor = 1 + 256
+	lastBasicColor  = firstBasicColor + 15
+)
+
+func encodeColor(c color.Color, styled bool) (*color.RGBA, uint16) {
+	if styled {
+		switch v := c.(type) {
+		case ansi.IndexedColor:
+			return nil, uint16(v) + 1
+		case ansi.BasicColor:
+			return nil, uint16(v) + firstBasicColor
+		}
+	}
 	if c == nil {
-		return nil
+		return nil, 0
 	}
 	r, g, b, a := c.RGBA()
-	return &color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), uint8(a >> 8)}
+	return &color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), uint8(a >> 8)}, 0
+}
+
+func decodeColor(rgb *color.RGBA, index uint16) color.Color {
+	switch {
+	case index >= 1 && index < firstBasicColor:
+		return ansi.IndexedColor(index - 1)
+	case index >= firstBasicColor && index <= lastBasicColor:
+		return ansi.BasicColor(index - firstBasicColor)
+	case rgb != nil:
+		return *rgb
+	}
+	return nil
+}
+
+func encodeStyle(s uv.Style, styled bool) Cell {
+	c := Cell{Attrs: s.Attrs, Underline: uint8(s.Underline)}
+	c.FG, c.FGIndex = encodeColor(s.Fg, styled)
+	c.BG, c.BGIndex = encodeColor(s.Bg, styled)
+	c.UnderlineColor, c.UnderlineIndex = encodeColor(s.UnderlineColor, styled)
+	return c
+}
+
+func (c Cell) Style() uv.Style {
+	return uv.Style{
+		Attrs:          c.Attrs,
+		Underline:      uv.Underline(c.Underline),
+		Fg:             decodeColor(c.FG, c.FGIndex),
+		Bg:             decodeColor(c.BG, c.BGIndex),
+		UnderlineColor: decodeColor(c.UnderlineColor, c.UnderlineIndex),
+	}
 }
 
 func (p *process) screen(info Info, row, rows int) (Screen, error) {
@@ -65,14 +117,17 @@ func (p *process) screen(info Info, row, rows int) (Screen, error) {
 	if rows > 16 {
 		return Screen{}, failure("invalid_arguments", "screen inspection accepts at most 16 rows")
 	}
-	return p.screenLocked(info, row, rows, MaxColumns)
+	return p.screenLocked(info, row, rows, MaxColumns, false)
 }
-func (p *process) screenLocked(info Info, row, rows, columns int) (Screen, error) {
+func (p *process) screenLocked(info Info, row, rows, columns int, styled bool) (Screen, error) {
 	if row < 0 || row >= p.vt.Height() || rows < 1 || rows > MaxRows {
 		return Screen{}, failure("invalid_arguments", "screen inspection accepts 1..16 rows at a valid offset")
 	}
 	rows = min(rows, p.vt.Height()-row)
 	f := Screen{HostEpoch: info.HostEpoch, TerminalID: info.TerminalID, Generation: info.Generation, Sequence: p.sequence, Geometry: p.geometry, Columns: min(p.vt.Width(), columns), Height: p.vt.Height(), Row: row, Rows: rows, CursorX: p.vt.CursorPosition().X, CursorY: p.vt.CursorPosition().Y, CursorHidden: p.vt.CursorHidden(), AltScreen: p.vt.IsAltScreen(), OutputBytes: p.bytes.Load(), GraphemeOverflows: p.vt.GraphemeOverflowCount(), InputError: p.inputError}
+	if styled {
+		f.ScrollbackPushed = p.vt.Scrollback().Pushed()
+	}
 	shape, blink := p.vt.CursorStyle()
 	f.CursorShape, f.CursorBlink = int(shape), blink
 	f.MouseTracking = p.vt.MouseTracking()
@@ -86,7 +141,9 @@ func (p *process) screenLocked(info Info, row, rows, columns int) (Screen, error
 					}
 					return r
 				}, c.Content)
-				f.Cells[(y-row)*f.Columns+x] = Cell{Text: text, Width: c.Width, FG: rgb(c.Style.Fg), BG: rgb(c.Style.Bg), UnderlineColor: rgb(c.Style.UnderlineColor), Attrs: c.Style.Attrs, Underline: uint8(c.Style.Underline)}
+				cell := encodeStyle(c.Style, styled)
+				cell.Text, cell.Width = text, c.Width
+				f.Cells[(y-row)*f.Columns+x] = cell
 			}
 		}
 	}

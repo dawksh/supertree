@@ -214,7 +214,7 @@ func (h *host) status() Status {
 	result.Capabilities = append(result.Capabilities, "screen-runs-v1")
 	result.Capabilities = append(result.Capabilities, "stream-hello-v1")
 	result.Capabilities = append(result.Capabilities, "unattended-stop-v1", "unattended-stop-v2")
-	result.Capabilities = append(result.Capabilities, "wheel-events-v1", "screen-mouse-tracking-v1", wideScreenCapability)
+	result.Capabilities = append(result.Capabilities, "wheel-events-v1", "screen-mouse-tracking-v1", wideScreenCapability, styledCellsCapability)
 	return result
 }
 
@@ -458,7 +458,7 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			if p == nil {
 				return responseError(failure("terminal_lost", "this host has no live history for that receipt")), false
 			}
-			history, err := p.history(r.Info)
+			history, err := p.history(r.Info, req.StyledCells)
 			if err != nil {
 				return responseError(err), false
 			}
