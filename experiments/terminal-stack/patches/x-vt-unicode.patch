@@ -319,3 +319,14 @@
 +	if e.atPhantom {
 +		x = e.scr.Width() - 1
 +	} else {
+--- a/scrollback.go
++++ b/scrollback.go
+@@ -15,0 +16 @@ type Scrollback struct {
++	pushed   uint64
+@@ -17,0 +19,4 @@ type Scrollback struct {
++// Pushed counts rows entering scrollback, even after older rows are evicted.
++// It lets a frozen screen locate its preceding rows in a later history read.
++func (s *Scrollback) Pushed() uint64 { return s.pushed }
++
+@@ -54,0 +60 @@ func (s *Scrollback) Push(line uv.Line) {
++	s.pushed++

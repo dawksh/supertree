@@ -84,7 +84,7 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 			}
 			hideCursor(screen)
 		}
-		o.selectable = append(o.selectable[:0], uv.Rect(0, 0, min(width, latest.Screen.Columns), rows))
+		o.selectable = append(o.selectable[:0], selectionSource{area: uv.Rect(0, 0, min(width, latest.Screen.Columns), rows), frame: &latest.Screen})
 		return o.render()
 	}
 	if err = resize(); err != nil {
@@ -124,6 +124,12 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 			latest = &snapshot
 			if err = paint(); err != nil {
 				return err
+			}
+		case <-o.selectionTick():
+			if o.scrollSelection(dir) {
+				if err = paint(); err != nil {
+					return err
+				}
 			}
 		case event := <-events:
 			if repaint, _ := o.selectionEvent(event); repaint {
@@ -213,16 +219,7 @@ func paintCells(screen uv.Screen, frame terminal.Screen, left, top, width, heigh
 					continue
 				}
 			}
-			out = uv.Cell{Content: content, Width: cell.Width, Style: uv.Style{Attrs: cell.Attrs, Underline: uv.Underline(cell.Underline)}}
-			if cell.FG != nil {
-				out.Style.Fg = *cell.FG
-			}
-			if cell.BG != nil {
-				out.Style.Bg = *cell.BG
-			}
-			if cell.UnderlineColor != nil {
-				out.Style.UnderlineColor = *cell.UnderlineColor
-			}
+			out = uv.Cell{Content: content, Width: cell.Width, Style: cell.Style()}
 			screen.SetCell(left+x, top+y, &out)
 			covered = x + cell.Width
 		}

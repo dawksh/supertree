@@ -2,10 +2,12 @@ package muxui
 
 import (
 	"errors"
+	"image/color"
 	"strings"
 	"testing"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/dawksh/supertree/internal/terminal"
 )
 
@@ -166,5 +168,43 @@ func TestWheelHoldsPositionAcrossOutputAndResumesLatestFrame(t *testing.T) {
 	}
 	if !strings.Contains(screenLine(screen, area.Y), "latest") || !screen.CursorVisible() {
 		t.Fatal("returning to the bottom did not show the most recent output and cursor")
+	}
+}
+
+func TestHistoryKeepsProgramColorsInWheelAndKeyboardViews(t *testing.T) {
+	u, screen, p, wheel := wheelFixture(t)
+	f := p.snapshot.Screen
+	h := &terminal.History{Columns: f.Columns, Sequence: f.Sequence + 1, Lines: make([]string, f.Height+3), Styles: make([][]terminal.HistorySpan, f.Height+3)}
+	h.Lines[0], h.Lines[1], h.Lines[3] = "界You", "answer", "prompt"
+	bg := color.RGBA{31, 43, 59, 255}
+	h.Styles[0] = []terminal.HistorySpan{
+		{Start: 0, End: 2, Style: terminal.Cell{FGIndex: 203 + 1}},
+		{Start: 2, End: f.Columns, Style: terminal.Cell{BG: &bg, Attrs: uv.AttrBold}},
+	}
+	h.Styles[3] = []terminal.HistorySpan{{Start: 0, End: f.Columns, Style: terminal.Cell{BG: &bg}}}
+	check := func(x, y int) {
+		t.Helper()
+		if screen.CellAt(x, y).Style.Fg != ansi.IndexedColor(203) || screen.CellAt(x+2, y).Style.Bg != bg ||
+			screen.CellAt(x+f.Columns-1, y).Style.Bg != bg || screen.CellAt(x, y+1).Style.Bg != nil || screen.CellAt(x, y+3).Style.Bg != bg {
+			t.Fatal("lost palette, RGB background or trailing spaces, or colored an unstyled reply")
+		}
+	}
+	u.scrollPane(wheel)
+	u.finishScroll(&copyReply{paneID: "left", scroll: p.scroll, history: h})
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	check(wheel.X, wheel.Y)
+	u.copy = &copyView{}
+	u.copy.loaded(h)
+	u.copy.query = "You"
+	u.copy.search()
+	u.copy.cursor = copyPoint{row: 1, col: 1}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	check(0, 1)
+	if c := screen.CellAt(2, 1); c.Style.Underline != uv.UnderlineSingle || c.Style.Attrs&uv.AttrBold == 0 {
+		t.Fatal("search lost style or did not underline the result")
 	}
 }

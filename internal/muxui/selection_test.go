@@ -5,8 +5,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/dawksh/supertree/internal/terminal"
 )
 
@@ -125,4 +127,161 @@ func TestDragCopiesFrozenViewWithoutTheHeaderOrFooter(t *testing.T) {
 	u.outer.selectionEvent(uv.MouseClickEvent{Button: uv.MouseLeft, X: 2, Y: 1})
 	u.outer.selectionEvent(uv.MouseReleaseEvent{Button: uv.MouseLeft, X: 5, Y: u.height - 1})
 	check("rst\nsecond")
+}
+
+func TestDragScrollsContinuouslyFromFrozenPaneAndCopiesOffscreenAnchor(t *testing.T) {
+	u, screen, p, wheel := wheelFixture(t)
+	o := u.outer
+	check := selectionClipboard(t, o)
+	u.scrollPane(wheel)
+	f := p.snapshot.Screen
+	h := &terminal.History{Columns: f.Columns, Lines: make([]string, f.Height+6), Styles: make([][]terminal.HistorySpan, f.Height+6)}
+	copy(h.Lines, []string{"a界é", "two", "three", "four", "five"})
+	h.Styles[0] = []terminal.HistorySpan{{Start: 1, End: 3, Style: terminal.Cell{BGIndex: 204}}}
+	u.finishScroll(&copyReply{paneID: "left", scroll: p.scroll, history: h})
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	x, y := wheel.X, wheel.Y
+	o.selectionEvent(uv.MouseClickEvent{Button: uv.MouseLeft, X: x + 2, Y: y + 1})
+	if o.selectionTick() != nil {
+		t.Fatal("click triggered scrolling")
+	}
+	edge := uv.MouseMotionEvent{Button: uv.MouseLeft, X: x + 2, Y: y}
+	o.selectionEvent(edge)
+	for i := 0; i < 3; i++ {
+		select {
+		case <-o.selectionTick():
+			if !o.scrollSelection("") {
+				t.Fatal("stalled at edge")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("held drag did not keep ticking")
+		}
+	}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if o.selectionTick() != nil || screen.CellAt(x+1, y).Content != "界" || screen.CellAt(x+1, y).Style.Bg != ansi.IndexedColor(203) || screen.CellAt(x+1, y).Style.Attrs&uv.AttrReverse == 0 {
+		t.Fatal("did not stop on the first styled grapheme")
+	}
+	check("")
+	o.selectionEvent(uv.MouseReleaseEvent(edge))
+	check("界é\ntwo\nthree\nfour\nfiv")
+	if u.focus != "right" || p.scroll.offset != 3 || o.selectionTick() != nil || len(u.requests) != 1 {
+		t.Fatal("drag changed focus, moved the original viewport, or read history again")
+	}
+}
+
+func TestDragLiveHistorySkipsRowsPrintedDuringGesture(t *testing.T) {
+	u, screen, p, wheel := wheelFixture(t)
+	o := u.outer
+	check := selectionClipboard(t, o)
+	f := &p.snapshot.Screen
+	f.ScrollbackPushed = 12
+	f.Cells[0].Text = "A"
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	x, y := wheel.X, wheel.Y
+	press := uv.MouseClickEvent{Button: uv.MouseLeft, X: x + 4, Y: y + 1}
+	edge := uv.MouseMotionEvent{Button: uv.MouseLeft, X: x, Y: y - 1}
+	o.selectionEvent(press)
+	o.selectionEvent(edge)
+	if o.selectionTick() == nil {
+		t.Fatal("live drag did not schedule an edge read")
+	}
+	h := &terminal.History{
+		Columns: f.Columns, Sequence: f.Sequence + 1, ScrollbackPushed: 13,
+		Lines: make([]string, f.Height+3), Styles: make([][]terminal.HistorySpan, f.Height+3),
+	}
+	copy(h.Lines, []string{"oldest", "previous", "A"})
+	latest := *p.snapshot
+	latest.Screen.Cells = append([]terminal.Cell(nil), f.Cells...)
+	latest.Screen.Cells[0].Text = "!"
+	p.snapshot = &latest
+	o.drag.tick = nil
+	o.selectionEvent(selectionHistory{o.drag, h})
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if screen.CellAt(x, y).Content != "p" || screen.CellAt(x, y+1).Content != "A" {
+		t.Fatal("duplicated or replaced the frozen top row")
+	}
+	o.selectionEvent(uv.MouseMotionEvent{Button: uv.MouseLeft, X: x, Y: y + 2})
+	if o.selectionTick() != nil {
+		t.Fatal("drag kept scrolling inside pane")
+	}
+	o.selectionEvent(edge)
+	if !o.scrollSelection("") {
+		t.Fatal("drag did not resume")
+	}
+	o.selectionEvent(uv.MouseReleaseEvent(edge))
+	check("oldest\nprevious\nA\n  You")
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if screen.CellAt(x, y).Content != "!" || p.scroll != nil || o.selectionTick() != nil {
+		t.Fatal("release did not restore live pane")
+	}
+}
+
+func TestDragCopyViewScrollsPastAnchorAndCanReverse(t *testing.T) {
+	u, screen := visualFixture(t, 120, 32, "dark")
+	o := u.outer
+	check := selectionClipboard(t, o)
+	u.copy = &copyView{}
+	h := &terminal.History{Lines: make([]string, 70)}
+	for i := range h.Lines {
+		h.Lines[i] = "row"
+	}
+	u.copy.loaded(h)
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	o.selectionEvent(uv.MouseClickEvent{Button: uv.MouseLeft, X: 2, Y: 2})
+	edge := uv.MouseMotionEvent{Button: uv.MouseLeft, X: 0, Y: 1}
+	o.selectionEvent(edge)
+	for range 35 {
+		if !o.scrollSelection("") {
+			t.Fatal("stalled before anchor moved offscreen")
+		}
+	}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	if screen.CellAt(0, 1).Content != "r" || screen.CellAt(0, u.height-2).Style.Attrs&uv.AttrReverse == 0 {
+		t.Fatal("lost offscreen anchor")
+	}
+	o.selectionEvent(uv.MouseMotionEvent{Button: uv.MouseLeft, X: 0, Y: u.height - 1})
+	if o.selectionTick() == nil || !o.scrollSelection("") {
+		t.Fatal("could not reverse edge scroll")
+	}
+	o.selectionEvent(edge)
+	o.selectionEvent(uv.MouseReleaseEvent(edge))
+	check(strings.Repeat("row\n", 35) + "row")
+}
+
+func TestDragNeverFetchesAlternateHistoryOrAppliesLateReplies(t *testing.T) {
+	u, _, p, wheel := wheelFixture(t)
+	o := u.outer
+	check := selectionClipboard(t, o)
+	for _, alt := range []bool{true, false} {
+		p.snapshot.Screen.AltScreen = alt
+		if err := u.paint(); err != nil {
+			t.Fatal(err)
+		}
+		o.selectionEvent(uv.MouseClickEvent{Button: uv.MouseLeft, X: wheel.X, Y: wheel.Y + 1})
+		o.selectionEvent(uv.MouseMotionEvent{Button: uv.MouseLeft, X: wheel.X, Y: wheel.Y})
+		if alt && o.selectionTick() != nil {
+			t.Fatal("alternate screen exposed primary history")
+		}
+		old := o.drag
+		o.selectionEvent(uv.BlurEvent{})
+		o.selectionEvent(selectionHistory{old, &terminal.History{Columns: p.snapshot.Screen.Columns, Lines: []string{"late"}}})
+		if o.drag != nil || o.selectionTick() != nil {
+			t.Fatal("history revived cancelled drag")
+		}
+	}
+	check("")
 }

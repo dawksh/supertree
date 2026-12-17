@@ -24,6 +24,9 @@ func TestScreenRunsRoundTripPreservesEveryCellAndSnapshotIdentity(t *testing.T) 
 	frame.Cells[4] = Cell{}
 	frame.Cells[5] = Cell{Text: " ", Width: 1, FG: &color.RGBA{}}
 	frame.Cells[6] = Cell{Text: " ", Width: 1, FG: &color.RGBA{}}
+	frame.Cells[7] = Cell{Text: " ", Width: 1, BGIndex: 1}
+	frame.Cells[8] = Cell{Text: " ", Width: 1, BGIndex: firstBasicColor}
+	frame.Cells[9] = Cell{Text: " ", Width: 1, BGIndex: firstBasicColor, UnderlineIndex: 256}
 	info := Info{TerminalID: frame.TerminalID, Generation: frame.Generation, HostEpoch: frame.HostEpoch}
 	rebuilt := make([]Cell, len(frame.Cells))
 	chunks := 0
@@ -84,6 +87,7 @@ func TestScreenRunsRejectMalformedBeforeChangingDestination(t *testing.T) {
 		{"many", Screen{Runs: []CellRun{{Count: 1}, {Count: 1}, {Count: 1}, {Count: 1}, {Count: 1}}}, true},
 		{"wide", Screen{Runs: []CellRun{{Count: 4, Cell: Cell{Width: 3}}}}, true},
 		{"negative width", Screen{Runs: []CellRun{{Count: 4, Cell: Cell{Width: -1}}}}, true},
+		{"invalid palette index", Screen{Runs: []CellRun{{Count: 4, Cell: Cell{BGIndex: lastBasicColor + 1}}}}, true},
 		{"oversized text", Screen{Runs: []CellRun{{Count: 4, Cell: Cell{Text: strings.Repeat("x", 257)}}}}, true},
 		{"plain count", Screen{Cells: []Cell{valid}}, true},
 		{"plain width", Screen{Cells: []Cell{valid, valid, valid, {Width: 3}}}, true},

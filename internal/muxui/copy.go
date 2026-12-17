@@ -1,6 +1,7 @@
 package muxui
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -58,15 +59,19 @@ func (u *workspaceUI) startCopy() {
 	}
 }
 
+func readHistory(ctx context.Context, dir, epoch string, target terminal.Target) (*terminal.History, error) {
+	r, err := terminal.Call(ctx, dir, terminal.Request{Op: "history", Epoch: epoch, Target: &target, StyledCells: true})
+	if err == nil && (r.History == nil || r.History.HostEpoch != epoch || r.History.TerminalID != target.TerminalID || r.History.Generation != target.Generation) {
+		err = fmt.Errorf("history identity differs; return to live view and retry")
+	}
+	return r.History, err
+}
+
 func (u *workspaceUI) requestHistory(p *livePane, s *terminal.Snapshot, reply *copyReply) bool {
 	target, epoch, dir, ctx := p.target, s.Info.HostEpoch, u.hostDir, u.ctx
 	select {
 	case u.requests <- func() workspaceReply {
-		r, err := terminal.Call(ctx, dir, terminal.Request{Op: "history", Epoch: epoch, Target: &target})
-		if err == nil && (r.History == nil || r.History.HostEpoch != epoch || r.History.TerminalID != target.TerminalID || r.History.Generation != target.Generation) {
-			err = fmt.Errorf("history identity differs; return to live view and retry")
-		}
-		reply.history, reply.err = r.History, err
+		reply.history, reply.err = readHistory(ctx, dir, epoch, target)
 		return workspaceReply{copy: reply}
 	}:
 		return true
@@ -378,13 +383,22 @@ func (u *workspaceUI) paintCopy(screen uv.Screen) {
 		v.left = max(0, column+2-u.width)
 	}
 	a, b := v.bounds()
+	line := make(uv.Line, u.width)
 	for row := v.top; row < min(len(v.history.Lines), v.top+height); row++ {
-		x := 0
+		historyRow(line, v.history, row, v.left)
+		x := -v.left
 		ranges, rangeIndex := v.matchRanges[row], 0
 		for col, g := range v.line(row) {
 			w := ansi.StringWidth(g)
+			if x >= u.width {
+				break
+			}
+			if w < 1 || x < 0 || x+w > u.width {
+				x += w
+				continue
+			}
 			point := copyPoint{row, col}
-			style := u.style("text")
+			style := &line[x].Style
 			for rangeIndex < len(ranges) && col >= ranges[rangeIndex][1] {
 				rangeIndex++
 			}
@@ -392,15 +406,13 @@ func (u *workspaceUI) paintCopy(screen uv.Screen) {
 				style.Underline = uv.UnderlineSingle
 			}
 			if point == v.cursor || v.anchor != nil && !before(point, a) && !before(b, point) {
-				style = u.style("selection")
-			}
-			if w > 0 && x >= v.left && x+w <= v.left+u.width {
-				putStyledText(screen, x-v.left, row-v.top+1, w, g, style)
+				*style = u.style("selection")
 			}
 			x += w
 		}
 		if row == v.cursor.row && len(v.line(row)) == 0 && u.width > 0 {
-			putStyledText(screen, 0, row-v.top+1, 1, " ", u.style("selection"))
+			line[0].Style = u.style("selection")
 		}
+		paintHistoryRow(screen, 0, row-v.top+1, line)
 	}
 }

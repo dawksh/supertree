@@ -210,8 +210,8 @@ when native state exists. A retained client is the rollback/attachment path;
 rollback never downgrades private receipt databases, replaces a loaded host,
 replays launches or restores PTYs after a host crash.
 
-New hosts also advertise `compact-hello-v1`, `attach-size-v1`, `screen-runs-v1`
-and `stream-hello-v1`.
+New hosts also advertise `compact-hello-v1`, `attach-size-v1`, `screen-runs-v1`,
+`stream-hello-v1` and `styled-cells-v1`.
 Clients learn those features through the original full-inventory hello. Compact
 handshakes then avoid transferring every terminal's status for each attachment;
 ordinary hello and inventory still return the complete inventory. A writer can
@@ -220,6 +220,11 @@ checks. Sparse screen chunks encode repeated cells as bounded runs, preserving
 the complete current screen, colors and Unicode; dense chunks retain individual
 cells. Older clients receive the original fields, and older loaded hosts use
 the original attach/resize sequence. No feature requires restarting live programs.
+With `styled-cells-v1`, clients can request ANSI palette references in the
+live grid and colour spans alongside plain history. Up to 8,192 spans are
+saved per snapshot, newest rows first. Rows that exceed the style budget
+retain their text. A scrollback counter keeps drag selection aligned with
+the original screen while the host continues receiving output.
 An already-observed host epoch can negotiate a view or attachment in its first
 request when `stream-hello-v1` is advertised; namespace, epoch and writer/binding
 checks still run before granting it. Launch, stop, input and placement retain
@@ -262,8 +267,9 @@ shows the limit when it affects the focused pane. The host gains wide pane
 support when it is next started with the updated binary.
 Inspection returns at most 16 screen rows per request. The maintained emulator
 under `third_party/x-vt` is exactly the pinned upstream source plus the verified
-Unicode, legacy modifier-key, bounded mode-table, alternate-history and scroll-margin patch; its MIT notice is
-retained. `experiments/terminal-stack/trial verify-source` checks that provenance.
+Unicode, legacy modifier-key, bounded mode-table, alternate-history,
+scrollback counter and scroll-margin changes. Its MIT notice is retained.
+`experiments/terminal-stack/trial verify-source` checks that provenance.
 The core requires Go 1.25 or newer. Its legacy Bubble Tea UI retains v1.3.10,
 with cellbuf v0.0.14 for ANSI compatibility.
 `third_party/bubbletea` contains that release's production source, module files

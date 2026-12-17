@@ -7,18 +7,27 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
-// History is a frozen, text-only read. It neither acquires a writer nor changes
-// the live screen. Keeping only whole recent rows bounds hostile cell content
-// even before JSON encoding (whose worst-case expansion still fits MaxMessage).
+// History is a frozen read with optional style spans in display columns.
+// It neither acquires a writer nor changes the live screen.
 type History struct {
-	HostEpoch  string   `json:"host_epoch"`
-	TerminalID string   `json:"terminal_id"`
-	Generation int64    `json:"generation"`
-	Sequence   uint64   `json:"sequence"`
-	Columns    int      `json:"columns"`
-	AltScreen  bool     `json:"alt_screen"`
-	Omitted    int      `json:"omitted"`
-	Lines      []string `json:"lines"`
+	HostEpoch        string          `json:"host_epoch"`
+	TerminalID       string          `json:"terminal_id"`
+	Generation       int64           `json:"generation"`
+	Sequence         uint64          `json:"sequence"`
+	Columns          int             `json:"columns"`
+	AltScreen        bool            `json:"alt_screen"`
+	Omitted          int             `json:"omitted"`
+	Lines            []string        `json:"lines"`
+	Styles           [][]HistorySpan `json:"styles,omitempty"`
+	ScrollbackPushed uint64          `json:"scrollback_pushed,omitempty"`
+}
+
+// HistorySpan is a half-open range that can extend beyond the trimmed text, for example when
+// a program paints the background of an entire prompt row.
+type HistorySpan struct {
+	Start int  `json:"x"`
+	End   int  `json:"end"`
+	Style Cell `json:"style"`
 }
 
 const MaxHistoryBytes = 1 << 20
@@ -42,7 +51,36 @@ func historyLine(width int, cellAt func(int) *uv.Cell) string {
 	return strings.TrimRight(b.String(), " ")
 }
 
-func (p *process) history(info Info) (History, error) {
+// Allow 6 MiB for worst-case JSON text escaping and less than 2 MiB
+// for spans (under 200 bytes each). Preserve all text if styles run out.
+const maxHistorySpans = 8192
+
+func historyStyles(width int, cellAt func(int) *uv.Cell, budget *int) []HistorySpan {
+	var spans []HistorySpan
+	var previous uv.Style
+	for x := 0; x < width; {
+		c := cellAt(x)
+		if c == nil || c.Width < 1 || c.Style.IsZero() {
+			x++
+			continue
+		}
+		end := x + c.Width
+		if n := len(spans); n > 0 && spans[n-1].End == x && previous == c.Style {
+			spans[n-1].End = end
+		} else {
+			if *budget == 0 {
+				return nil
+			}
+			*budget--
+			previous = c.Style
+			spans = append(spans, HistorySpan{Start: x, End: end, Style: encodeStyle(previous, true)})
+		}
+		x = end
+	}
+	return spans
+}
+
+func (p *process) history(info Info, styled bool) (History, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.disposed {
@@ -56,19 +94,29 @@ func (p *process) history(info Info) (History, error) {
 		back = 0
 	}
 	h.Lines = make([]string, back+p.vt.Height())
-	budget := MaxHistoryBytes
+	if styled {
+		h.Styles = make([][]HistorySpan, len(h.Lines))
+		h.ScrollbackPushed = p.vt.Scrollback().Pushed()
+	}
+	budget, spans := MaxHistoryBytes, maxHistorySpans
 	for y := len(h.Lines) - 1; y >= 0; y-- {
-		var line string
+		width := h.Columns
+		cellAt := func(x int) *uv.Cell { return p.vt.CellAt(x, y-back) }
 		if y < back {
 			cells := p.vt.Scrollback().Line(y)
-			line = historyLine(len(cells), func(x int) *uv.Cell { return &cells[x] })
-		} else {
-			line = historyLine(p.vt.Width(), func(x int) *uv.Cell { return p.vt.CellAt(x, y-back) })
+			width, cellAt = len(cells), cells.At
 		}
+		line := historyLine(width, cellAt)
 		if len(line) > budget {
 			h.Omitted = y + 1
 			h.Lines = h.Lines[y+1:]
+			if styled {
+				h.Styles = h.Styles[y+1:]
+			}
 			break
+		}
+		if styled && spans > 0 {
+			h.Styles[y] = historyStyles(width, cellAt, &spans)
 		}
 		h.Lines[y] = line
 		budget -= len(line)

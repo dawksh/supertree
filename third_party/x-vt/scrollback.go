@@ -13,7 +13,12 @@ const DefaultScrollbackSize = 10000
 type Scrollback struct {
 	lines    []uv.Line
 	maxLines int
+	pushed   uint64
 }
+
+// Pushed counts rows entering scrollback, even after older rows are evicted.
+// It lets a frozen screen locate its preceding rows in a later history read.
+func (s *Scrollback) Pushed() uint64 { return s.pushed }
 
 // NewScrollback creates a new scrollback buffer with the given maximum number of lines.
 func NewScrollback(maxLines int) *Scrollback {
@@ -52,6 +57,7 @@ func (s *Scrollback) Push(line uv.Line) {
 		s.lines = slices.Delete(s.lines, 0, 1)
 	}
 	s.lines = append(s.lines, cloned)
+	s.pushed++
 }
 
 // PushN adds n lines from the buffer starting at line y to the scrollback.

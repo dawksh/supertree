@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/color"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/dawksh/supertree/internal/buffer"
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/rpc"
@@ -44,6 +46,7 @@ func nativeWorkspaceBinary(t *testing.T, base string) string {
 }
 
 func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
 	nvim, err := exec.LookPath("nvim")
 	if err != nil {
 		t.Skip("real Neovim is required")
@@ -158,14 +161,47 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		outer.clipboard = ""
 		return true
 	})
-	send("\x1b[200~for i in $(seq 1 60); do printf 'HISTORY_ROW_%02d 界é\\n' \"$i\"; done\x1b[201~\r")
+	send("\x1b[200~for i in $(seq 1 60); do printf '\\033[36;48;2;23;31;47mHISTORY_ROW_%02d 界é\\033[K\\033[0m\\n' \"$i\"; done\x1b[201~\r")
 	await("history produced", func() bool { return strings.Contains(outer.text(), "HISTORY_ROW_60") })
+	checkHistoryColor := func(label string) {
+		t.Helper()
+		outer.mu.Lock()
+		defer outer.mu.Unlock()
+		before, _, found := strings.Cut(outer.vt.String(), label)
+		y := strings.Count(before, "\n")
+		if !found {
+			t.Fatalf("row %q missing", label)
+		}
+		c := outer.vt.CellAt(29, y)
+		if c.Content != "H" || c.Style.Fg != ansi.Cyan || c.Style.Bg != (color.RGBA{23, 31, 47, 255}) || outer.vt.CellAt(115, y).Style.Bg != c.Style.Bg {
+			t.Fatalf("row %q lost its palette or RGB background: %+v", label, c)
+		}
+	}
+	checkHistoryColor("HISTORY_ROW_60")
+	// Only one motion event. Holding at the top must continue to reveal
+	// earlier rows, retaining the initial endpoint through release.
+	beforeAnchor, _, _ := strings.Cut(outer.text(), "HISTORY_ROW_50")
+	send(fmt.Sprintf("\x1b[<0;44;%dM\x1b[<32;30;1M", strings.Count(beforeAnchor, "\n")+1))
+	await("held drag scrolls past the viewport", func() bool { return strings.Contains(outer.text(), "HISTORY_ROW_32") })
+	send("\x1b[<0;30;1m")
+	await("drag copies across the original viewport", func() bool {
+		outer.mu.Lock()
+		defer outer.mu.Unlock()
+		data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(outer.clipboard, "52;c;"))
+		if err != nil || !bytes.Contains(data, []byte("HISTORY_ROW_32 界é\nHISTORY_ROW_33")) || !bytes.Contains(data, []byte("HISTORY_ROW_50")) {
+			return false
+		}
+		outer.clipboard = ""
+		return true
+	})
+	await("release restores the live viewport", func() bool { return strings.Contains(outer.text(), "HISTORY_ROW_60") })
 	send(strings.Repeat("\x1b[<64;34;7M", 4))
 	await("wheel keeps scrollback in the pane", func() bool {
 		view := outer.text()
 		return strings.Contains(view, "Worktrees") && !strings.Contains(view, "Scroll / copy") &&
 			strings.Contains(view, "HISTORY_ROW_25 界é") && !strings.Contains(view, "HISTORY_ROW_60")
 	})
+	checkHistoryColor("HISTORY_ROW_25")
 	send(strings.Repeat("\x1b[<65;34;7M", 4))
 	await("wheel returns to live output", func() bool {
 		return strings.Contains(outer.text(), "HISTORY_ROW_60")

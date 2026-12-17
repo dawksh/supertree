@@ -782,6 +782,10 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 				default:
 				}
 			}
+		case <-o.selectionTick():
+			if o.scrollSelection(u.hostDir) {
+				dirty()
+			}
 		case e := <-o.events:
 			if repaint, message := o.selectionEvent(e); repaint {
 				if message != "" {
@@ -1871,12 +1875,13 @@ func (u *workspaceUI) help() { u.actionMenu(true) }
 func (u *workspaceUI) paint() error {
 	u.syncFocus()
 	screen := u.outer.screen
+	clear(u.outer.selectable)
 	u.outer.selectable = u.outer.selectable[:0]
 	if u.copy != nil {
 		u.paintCopy(screen)
 		if v := u.copy; v.history != nil && !v.searching {
 			rows := min(u.height-2, len(v.history.Lines)-v.top)
-			u.outer.selectable = append(u.outer.selectable, uv.Rect(0, 1, u.width, rows))
+			u.outer.selectable = append(u.outer.selectable, selectionSource{area: uv.Rect(0, 1, u.width, rows), history: v.history, top: v.top, left: v.left})
 		}
 		return u.outer.render()
 	}
@@ -1919,10 +1924,16 @@ func (u *workspaceUI) paint() error {
 				noticeKind = "error"
 			} else if frame != nil && ready && frame.Screen.Geometry >= want {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
+				scrolled := p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h)
 				if u.menu == nil && u.draft == nil && !u.sidebarFocused {
-					u.outer.selectable = append(u.outer.selectable, uv.Rect(rect.X, rect.Y, w, h))
+					src := selectionSource{area: uv.Rect(rect.X, rect.Y, w, h), frame: &frame.Screen}
+					if scrolled {
+						src.history = p.scroll.history
+						src.top = len(src.history.Lines) - p.scroll.frame.Height - p.scroll.offset
+					}
+					u.outer.selectable = append(u.outer.selectable, src)
 				}
-				if p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h) {
+				if scrolled {
 					continue
 				}
 				// Paint into the already bounded pane rectangle. A second full

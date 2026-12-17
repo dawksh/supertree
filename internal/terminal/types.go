@@ -30,8 +30,9 @@ const (
 	ScrollbackLines  = 256
 	// Admission reserves 64 MiB per retained emulator, including both screens,
 	// bounded graphemes/history and the measured 4 MiB parser. This is not RSS.
-	ReservationBytes     = 64 << 20
-	wideScreenCapability = "wide-screen-v1"
+	ReservationBytes      = 64 << 20
+	styledCellsCapability = "styled-cells-v1"
+	wideScreenCapability  = "wide-screen-v1"
 )
 
 type Definition struct {
@@ -136,6 +137,7 @@ type ViewClaim struct {
 	Token       string `json:"token,omitempty"`
 }
 type Request struct {
+	StyledCells bool       `json:"styled_cells,omitempty"`
 	ScreenRuns  bool       `json:"screen_runs,omitempty"`
 	WideScreen  bool       `json:"wide_screen,omitempty"`
 	InitialSize *Size      `json:"initial_size,omitempty"`

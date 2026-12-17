@@ -40,7 +40,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		_ = writeFrame(conn, responseError(err))
 		return
 	}
-	initial, info, notices, unsubscribe, err := p.subscribeSized(r.Info, req.InitialSize, columns)
+	initial, info, notices, unsubscribe, err := p.subscribeSized(r.Info, req.InitialSize, columns, req.StyledCells)
 	if err != nil {
 		if lease != "" {
 			delete(h.writers, r.Info.TerminalID)
@@ -86,7 +86,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	lastPaint := time.Now()
 	lastSequence, lastGeometry := initial.Sequence, initial.Geometry
 	sendCurrent := func(force bool) bool {
-		frame, current, err := p.capture(r.Info, force, columns)
+		frame, current, err := p.capture(r.Info, force, columns, req.StyledCells)
 		if err != nil {
 			_ = send(responseError(err))
 			return false

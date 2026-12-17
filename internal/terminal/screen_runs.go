@@ -10,7 +10,9 @@ func sameColor(a, b *color.RGBA) bool {
 }
 
 func sameCell(a, b Cell) bool {
-	return a.Text == b.Text && a.Width == b.Width && a.Attrs == b.Attrs && a.Underline == b.Underline && sameColor(a.FG, b.FG) && sameColor(a.BG, b.BG) && sameColor(a.UnderlineColor, b.UnderlineColor)
+	return a.Text == b.Text && a.Width == b.Width && a.Attrs == b.Attrs && a.Underline == b.Underline &&
+		a.FGIndex == b.FGIndex && a.BGIndex == b.BGIndex && a.UnderlineIndex == b.UnderlineIndex &&
+		sameColor(a.FG, b.FG) && sameColor(a.BG, b.BG) && sameColor(a.UnderlineColor, b.UnderlineColor)
 }
 
 // Dense grids keep the original representation. Sparse grids typically collapse
@@ -34,7 +36,8 @@ func encodeCellRuns(cells []Cell) []CellRun {
 }
 
 func validScreenCell(c Cell) bool {
-	return len(c.Text) <= 256 && c.Width >= 0 && c.Width <= 2
+	return len(c.Text) <= 256 && c.Width >= 0 && c.Width <= 2 &&
+		c.FGIndex <= lastBasicColor && c.BGIndex <= lastBasicColor && c.UnderlineIndex <= lastBasicColor
 }
 
 // The caller validates screen dimensions and row bounds first. Validate every
