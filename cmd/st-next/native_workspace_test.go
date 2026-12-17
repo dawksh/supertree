@@ -145,6 +145,19 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 		}
 	}
 	await("shell", func() bool { return strings.Contains(outer.text(), "workspace>") })
+	// Bash can print a platform-specific banner before the first prompt.
+	beforePrompt, _, _ := strings.Cut(outer.text(), "workspace>")
+	row := strings.Count(beforePrompt, "\n") + 1
+	send(fmt.Sprintf("\x1b[<0;30;%dM\x1b[<32;38;%dM\x1b[<0;38;%dm", row, row, row))
+	await("drag copies the prompt", func() bool {
+		outer.mu.Lock()
+		defer outer.mu.Unlock()
+		if outer.clipboard != "52;c;"+base64.StdEncoding.EncodeToString([]byte("workspace")) {
+			return false
+		}
+		outer.clipboard = ""
+		return true
+	})
 	send("\x1b[200~for i in $(seq 1 60); do printf 'HISTORY_ROW_%02d 界é\\n' \"$i\"; done\x1b[201~\r")
 	await("history produced", func() bool { return strings.Contains(outer.text(), "HISTORY_ROW_60") })
 	send(strings.Repeat("\x1b[<64;34;7M", 4))

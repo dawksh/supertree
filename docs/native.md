@@ -393,6 +393,16 @@ writing the file, use **Recover** in the picker to save the draft as a new note.
 
 ## Scrollback and copy
 
+Drag with the left mouse button and release to copy visible text in an agent,
+shell or editor. The selection stays inside the pane where you started, even
+if the program prints more output. Other panes keep updating and keyboard
+focus stays put. This also works in scrolled panes and the Option-c view.
+Paste with your terminal's usual shortcut (Cmd-V on macOS).
+
+For [Kitty's own selection](https://sw.kovidgoyal.net/kitty/conf/#mouse-actions),
+hold Shift while dragging, then press Cmd-C on macOS or Ctrl-Shift-C on Linux.
+This also works when the terminal blocks clipboard requests.
+
 Option-c opens a frozen, text-only view of the focused terminal's retained
 output. Programs keep running and draining output. Arrows (or h/j/k/l) move by
 whole graphemes; Page Up/Down scroll, g/G goes to the beginning/end, and
@@ -410,7 +420,7 @@ Queries are bounded to 256 bytes and 4,096 matches, with pasted queries treated
 as search text. The Terminals action lists visible, hidden, away and stopped
 programs; Enter focuses a placed pane or explicitly restores a hidden one.
 
-Copy explicitly sends an OSC 52 clipboard-write request, limited to 64 KiB, to
+Drag and keyboard copy send an OSC 52 clipboard-write request, limited to 64 KiB, to
 the outer terminal. It works over SSH when that terminal permits clipboard writes;
 it never reads the clipboard. Terminal policy can ignore the request, so the
 status reports that it was sent, rather than claiming the clipboard changed.

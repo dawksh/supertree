@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"os"
 	"os/exec"
@@ -31,6 +32,7 @@ type nativePTY struct {
 	lastOutputRead                  time.Time     // protected by mu; before observer parsing.
 	clipboard                       string        // observed inside the fixture emulator only.
 	focusReporting                  bool
+	dragReporting                   bool
 	mu, writeMu                     sync.Mutex
 	cmd                             *exec.Cmd
 	master, slave                   *os.File
@@ -91,11 +93,15 @@ func startNativeClientPTY(t *testing.T, binary string, args []string, columns, r
 		EnableMode: func(mode ansi.Mode) {
 			if mode == ansi.ModeFocusEvent {
 				p.focusReporting = true
+			} else if mode == ansi.ModeMouseButtonEvent {
+				p.dragReporting = true
 			}
 		},
 		DisableMode: func(mode ansi.Mode) {
 			if mode == ansi.ModeFocusEvent {
 				p.focusReporting = false
+			} else if mode == ansi.ModeMouseButtonEvent {
+				p.dragReporting = false
 			}
 		},
 	})
@@ -284,6 +290,14 @@ func TestNativeClientRealEditorCrashReconnectAndTerminalRestore(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	outer = startNativePTY(t, binary, dir, target, 90, 28)
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "CLIENT_UNSAVED 界 é 👩‍💻") })
+	if err = outer.write([]byte("\x1b[<0;1;1M\x1b[<32;6;1M\x1b[<0;6;1m")); err != nil {
+		t.Fatal(err)
+	}
+	nativeAwait(t, func() bool {
+		outer.mu.Lock()
+		defer outer.mu.Unlock()
+		return outer.dragReporting && outer.clipboard == "52;c;"+base64.StdEncoding.EncodeToString([]byte("CLIENT"))
+	})
 	if err = outer.write([]byte("\x1b[200~-PASTE-\x1bq\x1b[201~")); err != nil {
 		t.Fatal(err)
 	}
@@ -297,11 +311,11 @@ func TestNativeClientRealEditorCrashReconnectAndTerminalRestore(t *testing.T) {
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
 	outer.mu.Lock()
 	alt := outer.vt.IsAltScreen()
-	focusReporting := outer.focusReporting
+	focusReporting, dragReporting := outer.focusReporting, outer.dragReporting
 	outer.mu.Unlock()
 	code, _ := outer.clientCode()
-	if code != 0 || alt || focusReporting {
-		t.Fatalf("detach did not restore outer screen: exit=%d alt=%v focus=%v", code, alt, focusReporting)
+	if code != 0 || alt || focusReporting || dragReporting {
+		t.Fatalf("detach did not restore outer screen: exit=%d alt=%v focus=%v drag=%v", code, alt, focusReporting, dragReporting)
 	}
 	current, err := term.GetState(int(outer.slave.Fd()))
 	if err != nil || !reflect.DeepEqual(current, outer.original) {
