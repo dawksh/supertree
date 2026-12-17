@@ -15,13 +15,15 @@ import (
 )
 
 type outer struct {
-	ctx    context.Context
-	screen *uv.TerminalScreen
-	events chan uv.Event
-	errors chan error
-	winch  chan os.Signal
-	output *os.File
-	frame  *terminalFrame
+	ctx        context.Context
+	screen     *uv.TerminalScreen
+	events     chan uv.Event
+	errors     chan error
+	winch      chan os.Signal
+	output     *os.File
+	frame      *terminalFrame
+	selectable []uv.Rectangle // Only content painted in the last frame.
+	drag       *mouseSelection
 }
 
 type terminalFrame struct {
@@ -50,6 +52,7 @@ func (f *terminalFrame) flush() error {
 }
 
 func (o *outer) render() error {
+	o.paintSelection()
 	if err := o.screen.Display(nil); err != nil || o.frame == nil {
 		return err
 	}
@@ -95,7 +98,7 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 			select {
 			case <-done:
 				reader.Close()
-				_, _ = output.WriteString(ansi.ResetModeMouseNormal + ansi.ResetModeMouseExtSgr + ansi.ResetModeFocusEvent)
+				_, _ = output.WriteString(ansi.ResetModeMouseButtonEvent + ansi.ResetModeMouseExtSgr + ansi.ResetModeFocusEvent)
 				_ = o.screen.Reset()
 				_ = o.screen.Flush()
 				_ = frame.flush()
@@ -116,9 +119,9 @@ func openOuter(parent context.Context, input, output *os.File) (*outer, func(), 
 		err = o.screen.HideCursor()
 	}
 	if err == nil {
-		// Reporting wheel events prevents the outer terminal from converting
-		// alternate-screen scrolling into Up/Down keystrokes.
-		_, err = output.WriteString(ansi.SetModeFocusEvent + ansi.SetModeMouseExtSgr + ansi.SetModeMouseNormal)
+		// Button-event mode reports drags and keeps alternate-screen wheel
+		// gestures from becoming Up/Down keystrokes.
+		_, err = output.WriteString(ansi.SetModeFocusEvent + ansi.SetModeMouseExtSgr + ansi.SetModeMouseButtonEvent)
 	}
 	if err != nil {
 		cleanup()
@@ -149,6 +152,7 @@ func hideCursor(screen *uv.TerminalScreen) {
 // resize confines both outer cell buffers before allocation, even when the
 // terminal reports an oversized geometry. The child has its own smaller limit.
 func (o *outer) resize() (int, int, error) {
+	o.drag, o.selectable = nil, nil
 	w, h, err := term.GetSize(int(o.output.Fd()))
 	if err != nil {
 		return 0, 0, err

@@ -66,7 +66,9 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 			return nil
 		}
 		paintScreen(screen, latest.Screen, width, height)
+		rows := min(height, latest.Screen.Height)
 		if latest.Info.State == "exited" && height > 0 {
+			rows = min(rows, height-1)
 			label := "exited | M-q detach"
 			if latest.Info.Signal != 0 {
 				label = fmt.Sprintf("exited (signal %d) | M-q detach", latest.Info.Signal)
@@ -82,6 +84,7 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 			}
 			hideCursor(screen)
 		}
+		o.selectable = append(o.selectable[:0], uv.Rect(0, 0, min(width, latest.Screen.Columns), rows))
 		return o.render()
 	}
 	if err = resize(); err != nil {
@@ -123,6 +126,11 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 				return err
 			}
 		case event := <-events:
+			if repaint, _ := o.selectionEvent(event); repaint {
+				if err = paint(); err != nil {
+					return err
+				}
+			}
 			switch event := event.(type) {
 			case uv.FocusEvent:
 				if err = attachment.SendFocus(ctx, true); err != nil {

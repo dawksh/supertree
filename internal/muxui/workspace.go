@@ -783,6 +783,16 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 				}
 			}
 		case e := <-o.events:
+			if repaint, message := o.selectionEvent(e); repaint {
+				if message != "" {
+					if u.copy != nil {
+						u.copy.message = message
+					} else {
+						u.message = message
+					}
+				}
+				dirty()
+			}
 			switch e := e.(type) {
 			case uv.KeyPressEvent:
 				motionCleared := u.motion.kind != 0 || u.placementNotice != ""
@@ -1861,8 +1871,13 @@ func (u *workspaceUI) help() { u.actionMenu(true) }
 func (u *workspaceUI) paint() error {
 	u.syncFocus()
 	screen := u.outer.screen
+	u.outer.selectable = u.outer.selectable[:0]
 	if u.copy != nil {
 		u.paintCopy(screen)
+		if v := u.copy; v.history != nil && !v.searching {
+			rows := min(u.height-2, len(v.history.Lines)-v.top)
+			u.outer.selectable = append(u.outer.selectable, uv.Rect(0, 1, u.width, rows))
+		}
 		return u.outer.render()
 	}
 	defaults := u.style("canvas")
@@ -1904,6 +1919,9 @@ func (u *workspaceUI) paint() error {
 				noticeKind = "error"
 			} else if frame != nil && ready && frame.Screen.Geometry >= want {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
+				if u.menu == nil && u.draft == nil && !u.sidebarFocused {
+					u.outer.selectable = append(u.outer.selectable, uv.Rect(rect.X, rect.Y, w, h))
+				}
 				if p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h) {
 					continue
 				}
