@@ -348,7 +348,7 @@ func (u *workspaceUI) isAgentTerminal(id string) bool {
 		return recipe.Role == "agent"
 	}
 	switch u.programLabel(id) {
-	case "Codex", "Claude", "opencode":
+	case "Codex", "Claude", "OpenCode":
 		return true
 	}
 	return false

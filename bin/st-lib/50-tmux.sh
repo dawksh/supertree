@@ -312,42 +312,58 @@ cmd_split() {
   local sess tty
   sess=$(tmux display-message -p -t "$pane" '#S')
   is_tree_session "$sess" || { ui_toast "not a supertree session"; return 0; }
-  # With other trees open, ask whether to copy this tab or bring one of theirs beside it.
-  if [ -n "$(split_trees "$sess")" ] && command -v fzf >/dev/null 2>&1; then
+  if command -v fzf >/dev/null 2>&1; then
     tty=$(tmux display-message -p -t "$pane" '#{client_tty}')
-    if [ -n "$tty" ]; then
+    if [ -n "$tty" ] && { [ -n "$(split_agents "$pane")" ] || [ -n "$(split_trees "$sess")" ]; }; then
       tmux display-popup -c "$tty" -E -w 64 -h 16 -T ' Split ' "${UI_POPUP[@]}" \
-        "$(printf '%q _split-pick %q %q' "$self" "$pane" "$split_flag")"
+        "$(printf '%s _split-pick %q %q' "$(tmux_cmd_word "$self")" "$pane" "$split_flag")"
       return 0
     fi
   fi
-  split_copy "$pane" "$split_flag"
+  split_local "$pane" "$split_flag"
 }
 
-split_copy() {
-  local pane=$1 split_flag=$2 sess win dir self tab
+split_agents() {
+  local win agent bin
+  win=$(tmux display-message -p -t "$1" '#W')
+  for agent in codex claude openrouter; do
+    # Copy already starts the configured harness in the agent tab.
+    if [ "$win" = "$ST_HARNESS" ] && [ "$agent" = "$ST_HARNESS" ]; then continue; fi
+    bin=$(ST_HARNESS=$agent harness_bin)
+    command -v "$bin" >/dev/null 2>&1 || continue
+    printf 'Start %s\t+agent:%s\n' "$(ST_HARNESS=$agent harness_label)" "$agent"
+  done
+  case $ST_HARNESS in codex|claude|openrouter|"$win") return 0;; esac
+  printf 'Start %s\t+agent:configured\n' "$(harness_label)"
+}
+
+split_local() {
+  local pane=$1 split_flag=$2 agent=${3:-} sess win dir self tab
   local cmd=()
   self=$(st_self)
   sess=$(tmux display-message -p -t "$pane" '#S')
   session_environment "$sess"
-  win=$(tmux display-message -p -t "$pane" '#W')
   dir=$(tmux display-message -p -t "$pane" '#{pane_current_path}')
-  case $win in
-    "$(harness_window)")
-      # A fresh session, not the resume command: two panes continuing one conversation would collide.
-      case $ST_HARNESS in
-        codex) cmd=("$self" _run codex --no-daemon);;
-        claude|openrouter) cmd=("$self" _run "$(harness_bin)");;
-        *) cmd=("$self" _run /bin/sh -c "$ST_HARNESS_COMMAND");;
-      esac;;
-    nvim) cmd=("$self" _run nvim);;
-    shell) ;;
-    *) tab=$(tab_command "$win" 2>/dev/null || true)
-       [ -z "$tab" ] || cmd=("$self" _run /bin/sh -c "$tab");;
+  if [ -z "$agent" ]; then
+    win=$(tmux display-message -p -t "$pane" '#W')
+    case $win in
+      "$(harness_window)") agent=$ST_HARNESS;;
+      nvim) cmd=("$self" _run nvim);;
+      shell) ;;
+      *) tab=$(tab_command "$win" 2>/dev/null || true)
+         [ -z "$tab" ] || cmd=("$self" _run /bin/sh -c "$tab");;
+    esac
+  fi
+  # Always start fresh. Two panes continuing one conversation would collide.
+  case $agent in
+    '') ;;
+    codex) cmd=("$self" _run codex --no-daemon);;
+    claude|openrouter) cmd=("$self" _run "$(ST_HARNESS=$agent harness_bin)");;
+    *) cmd=("$self" _run /bin/sh -c "$ST_HARNESS_COMMAND");;
   esac
   if declare -F sidebar_poll_start >/dev/null; then sidebar_poll_start; fi
   # Pin the sidebar first so the split halves the program pane evenly.
-  if declare -F sidebar_fit >/dev/null; then sidebar_fit "$(tmux display-message -p -t "$pane" '#S')"; fi
+  if declare -F sidebar_fit >/dev/null; then sidebar_fit "$sess"; fi
   tmux split-window "$split_flag" -t "$pane" -c "$dir" ${cmd[@]+"${cmd[@]}"}
 }
 
@@ -387,9 +403,17 @@ cmd_split_pick() {
   local pane=${1:-} flag=${2:-} sess choice target label tabs
   [ -n "$pane" ] && [ -n "$flag" ] || die "usage: st _split-pick <pane> <-h|-v>"
   sess=$(tmux display-message -p -t "$pane" '#S') || return 0
-  choice=$({ printf 'this tab (another copy)\t+copy\n'; split_trees "$sess"; } | split_fzf 'Split with') || return 0
+  choice=$({
+    printf 'this tab (another copy)\t+copy\n'
+    split_agents "$pane"
+    split_trees "$sess"
+  } | split_fzf 'Split with') || return 0
   target=${choice##*$'\t'}
-  if [ "$target" = +copy ]; then split_copy "$pane" "$flag"; return 0; fi
+  case $target in
+    +copy) split_local "$pane" "$flag"; return;;
+    +agent:codex|+agent:claude|+agent:openrouter) split_local "$pane" "$flag" "${target#+agent:}"; return;;
+    +agent:configured) split_local "$pane" "$flag" "$ST_HARNESS"; return;;
+  esac
   label=${choice%%$'\t'*}
   tabs=$(split_tabs "$target")
   [ -n "$tabs" ] || { ui_toast "$label has no tab left to show"; return 0; }
@@ -848,7 +872,7 @@ st_register_command 'toggle' cmd_toggle ''
 st_register_command 'window' cmd_window ''
 st_register_command 'last' cmd_last 'switch to the previous tree'
 st_register_command 'agent' cmd_agent ''
-st_register_command 'split' cmd_split 'copy this tab, or show another tree beside it' 'split [--horizontal|--vertical]'
+st_register_command 'split' cmd_split 'copy this tab, start an agent or show another tree' 'split [--horizontal|--vertical]'
 st_register_command 'leave' cmd_leave ''
 st_register_command '_split-pick' cmd_split_pick ''
 st_register_command '_split-return' cmd_split_return ''

@@ -145,12 +145,18 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-Shift-r | Resize: arrows adjust the nearest split, Enter saves, Escape cancels |
 | Option-o | Pane actions, including merge, return, hide, restore, restart, move, and confirmed close |
 | Option-x | Confirm stopping the focused program and removing its pane |
-| Option-v | Start or borrow a program beside the current pane. Ctrl-R on an agent offers resume |
+| Option-v | Start or borrow a program beside the current pane. Ctrl-R offers resume for configured agents with a resume command |
 | Option-m | Merge a program from another tab or worktree beside the focused pane |
 | Option-Shift-v | Pick a program from another worktree directly |
 | Option-u / Enter on a source holder | Return a merged or borrowed terminal |
 | Option-/ / Option-Space | Current key bindings and actions / searchable action palette |
 | Option-q | Detach |
+
+Option-v lists configured programs, then any additional Codex, Claude and
+OpenCode executables on your PATH. For example, type `claude` and press Enter
+to start Claude alongside Codex. These extra choices start fresh in the
+current worktree root and leave startup tabs unchanged. Configure a recipe
+to supply custom arguments, enable resume or record the launch in a workflow.
 
 The merge picker lists tabs in the current worktree first, followed by programs
 from other open worktrees. Search by program, worktree, or branch. Use Option-u
@@ -193,7 +199,7 @@ available for unmanaged terminals; use workspace attachment for managed panes.
 
 ## Configuration
 
-Fresh programs use trusted user recipes, read when the client starts, from
+The client reads your trusted program recipes at startup from
 `$XDG_CONFIG_HOME/supertree/config.toml` (default `~/.config/supertree/config.toml`).
 The v1 installer creates a starter file with theme settings.
 `--native-config` wins over `ST_NATIVE_CONFIG`, which wins over that file; only
@@ -223,9 +229,9 @@ Arguments are literal argv; cwd must resolve inside the owning worktree. A
 new worktree outside your recents starts with `fresh_argv`. When a program has
 exited or was lost (for example after a reboot), Option-o → Restart offers the
 recipe's `resume_argv` (continue its conversation), the current `fresh_argv`,
-or the previous command unchanged; the restart keeps the terminal's identity,
+or the previous command unchanged. The restart keeps the terminal's identity,
 worktree and directory as the next generation. The recipe is remembered for
-each program started by an open or by Option-v, even after its pane moves; a
+each configured program started by an open or by Option-v, even after its pane moves. A
 borrowed pane restarts in the worktree that owns it. Resuming runs the trusted
 recipe's command: the built-in Codex `resume --last` and imported harness
 continue commands select their most recent conversation for that directory.

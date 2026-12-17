@@ -536,6 +536,46 @@ func TestRemovalConfirmationRejectsNewPrograms(t *testing.T) {
 	t.Fatal("added terminal disappeared")
 }
 
+func TestSplitPickerStartsInstalledAgentWithoutConfigChanges(t *testing.T) {
+	u := lifecycleFixture(t)
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	bin := filepath.Join(dir, "claude")
+	install := func() {
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pick := func() {
+		press(u, 'v', uv.ModAlt)
+		u.pickerQuery("claude")
+		rows := u.menu.visible()
+		if len(rows) != 1 || u.menu.items[rows[0]].label != "Start Claude" || u.menu.items[rows[0]].resume != nil {
+			t.Fatal("expected a fresh Claude choice")
+		}
+	}
+	install()
+	pick()
+	press(u, uv.KeyEscape, 0)
+	if len(u.requests) != 0 {
+		t.Fatal("cancelled split submitted a launch")
+	}
+	pick()
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	press(u, uv.KeyEnter, 0)
+	if len(u.requests) != 0 || !strings.Contains(u.message, "unavailable") {
+		t.Fatalf("missing executable did not prevent launch: %s", u.message)
+	}
+	install()
+	pick()
+	press(u, uv.KeyEnter, 0)
+	if !u.pending || len(u.requests) != 1 || len(u.config.Programs) != 2 {
+		t.Fatalf("expected one split and unchanged config: %s", u.message)
+	}
+}
+
 func TestSplitResumeRequiresConfirmationAndWritableView(t *testing.T) {
 	u := lifecycleFixture(t)
 	u.splitMenu(splitPrograms)

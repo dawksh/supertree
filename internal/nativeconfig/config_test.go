@@ -61,6 +61,50 @@ func TestStrictNativeRecipes(t *testing.T) {
 	}
 }
 
+func TestExtraSplitAgentsUseFreshCommandsAndRespectConfiguredPrograms(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	c, err := Decode(strings.NewReader("version=1\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agents := c.ExtraSplitAgents(); len(agents) != 0 {
+		t.Fatalf("offered missing agents: %v", agents)
+	}
+	for _, bin := range []string{"codex", "claude", "opencode"} {
+		if err := os.WriteFile(filepath.Join(dir, bin), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agents := c.ExtraSplitAgents()
+	if len(agents) != 2 || agents[0].FreshArgv[0] != "claude" || agents[1].FreshArgv[0] != "opencode" {
+		t.Fatalf("expected alternatives to default Codex, got %v", agents)
+	}
+	if len(c.Programs) != 3 || strings.Join(c.TabOrder(), ",") != "agent,editor,shell" {
+		t.Fatal("agent discovery changed startup programs")
+	}
+	c.Programs["agent"] = Program{Role: "agent", FreshArgv: []string{filepath.Join(dir, "claude"), "--custom"}, Cwd: "."}
+	c.Programs["OpenCode"] = Program{Role: "custom", FreshArgv: []string{"wrapper"}, Cwd: "."}
+	alternatives := c.ExtraSplitAgents()
+	if len(alternatives) != 1 {
+		t.Fatalf("configured agents duplicated: %v", alternatives)
+	}
+	root := t.TempDir()
+	for _, p := range append(agents, alternatives...) {
+		def, err := p.Resolve("ws", root, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantArgs := ""
+		if p.FreshArgv[0] == "codex" {
+			wantArgs = "--no-daemon"
+		}
+		if def.Directory != root || def.Executable != filepath.Join(dir, p.FreshArgv[0]) || strings.Join(def.Args, " ") != wantArgs || len(p.ResumeArgv) != 0 {
+			t.Fatalf("unexpected split command %q %q in %q", def.Executable, def.Args, def.Directory)
+		}
+	}
+}
+
 func TestBindingsOnlyConfigInheritsRecipesAndRejectsUnknownKeyboardFields(t *testing.T) {
 	c, err := Decode(strings.NewReader("version=1\n[bindings]\n'buffer.pick'='ctrl+b'\n[keyboard]\nprefix='ctrl+x'\n"))
 	if err != nil {
