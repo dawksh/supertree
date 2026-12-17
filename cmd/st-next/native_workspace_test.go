@@ -261,6 +261,18 @@ func TestNativeWorkspaceKeyboardCompositionAndRecovery(t *testing.T) {
 	send("\x1bl")
 	send("_SAME_EDITOR")
 	await("right input", func() bool { return strings.Contains(outer.text(), "_SAME_EDITOR") })
+	// Send the next input in the same write as the click so routing
+	// cannot depend on another paint between release and typing.
+	send("\x1b[<0;38;7M\x1b[<0;38;7mprintf '__CLICK_%s__\\n' LEFT\r")
+	await("mouse focuses shell", func() bool {
+		text := outer.text()
+		return strings.Contains(text, "● Shell") && strings.Contains(text, "__CLICK_LEFT__")
+	})
+	send("\x1b[<0;95;7M\x1b[<0;95;7m_OK")
+	await("mouse focuses editor without moving its cursor", func() bool {
+		text := outer.text()
+		return strings.Contains(text, "● Nvim") && strings.Contains(text, "_SAME_EDITOR_OK")
+	})
 	for _, move := range []struct{ key, first, second string }{
 		{"\x1bH", "● Nvim", "○ Shell"},
 		{"\x1bL", "○ Shell", "● Nvim"},

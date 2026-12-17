@@ -12,6 +12,7 @@ import (
 // A source describes the last painted viewport. A scrolled pane or
 // copy view already owns the frozen history above its first visible row.
 type selectionSource struct {
+	pane      *livePane
 	area      uv.Rectangle
 	frame     *terminal.Screen
 	history   *terminal.History
@@ -20,7 +21,7 @@ type selectionSource struct {
 
 func (src selectionSource) samePane(other selectionSource) bool {
 	a, b := src.frame, other.frame
-	if src.area != other.area {
+	if src.area != other.area || src.pane != other.pane {
 		return false
 	}
 	if a == nil || b == nil {

@@ -285,3 +285,86 @@ func TestDragNeverFetchesAlternateHistoryOrAppliesLateReplies(t *testing.T) {
 	}
 	check("")
 }
+
+func TestClickFocusesSplitBeforeNextKey(t *testing.T) {
+	u, _, left, wheel := wheelFixture(t)
+	right := u.panes["right"]
+	check := selectionClipboard(t, u.outer)
+	left.queue, right.queue = make(chan paneInput, 4), make(chan paneInput, 4)
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	<-left.queue
+	<-right.queue
+	click := func(x, y int, want string) {
+		t.Helper()
+		press := uv.MouseClickEvent{Button: uv.MouseLeft, X: x, Y: y}
+		if u.paneClickEvent(press) || u.focus == want {
+			t.Fatal("press stole focus before release")
+		}
+		u.outer.selectionEvent(press)
+		release := uv.MouseReleaseEvent(press)
+		if !u.paneClickEvent(release) || u.focus != want {
+			t.Fatalf("click focused %q instead of %q", u.focus, want)
+		}
+		u.outer.selectionEvent(release)
+		check("")
+	}
+	click(wheel.X+2, wheel.Y+1, "left")
+	u.key(uv.Key{Code: 'x'})
+	if len(left.queue) != 2 || len(right.queue) != 1 || !*(<-left.queue).focused || *(<-right.queue).focused || (<-left.queue).key.Code != 'x' {
+		t.Fatal("focus must precede typing without forwarding any mouse input")
+	}
+	r := right.placement.Rect
+	click(r.X+3, r.Y, "right")
+	if len(left.queue) != 1 || len(right.queue) != 1 || *(<-left.queue).focused || !*(<-right.queue).focused {
+		t.Fatal("heading click did not switch focus back")
+	}
+}
+
+func TestPaneFocusIgnoresDragsInterruptionsAndChrome(t *testing.T) {
+	u, _, p, wheel := wheelFixture(t)
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	x, y := wheel.X+1, wheel.Y+1
+	press := uv.MouseClickEvent{Button: uv.MouseLeft, X: x, Y: y}
+	release := uv.MouseReleaseEvent(press)
+	for _, event := range []uv.Event{
+		uv.MouseMotionEvent{Button: uv.MouseLeft, X: x + 1, Y: y},
+		uv.BlurEvent{}, uv.KeyPressEvent{Code: 'x'}, uv.PasteEvent{Content: "x"}, wheel,
+	} {
+		u.paneClickEvent(press)
+		u.paneClickEvent(event)
+		if u.paneClickEvent(release) || u.focus != "right" {
+			t.Fatalf("%T left a click pending", event)
+		}
+	}
+	for _, click := range []uv.MouseClickEvent{
+		{Button: uv.MouseRight, X: x, Y: y},
+		{Button: uv.MouseLeft, X: x, Y: y, Mod: uv.ModShift},
+		{Button: uv.MouseLeft, X: 0, Y: y},
+		{Button: uv.MouseLeft, X: p.placement.Rect.X + p.placement.Rect.Width, Y: y},
+		{Button: uv.MouseLeft, X: x, Y: 0},
+	} {
+		u.paneClickEvent(click)
+		if u.paneClickEvent(uv.MouseReleaseEvent(click)) || u.focus != "right" {
+			t.Fatalf("unexpected focus for %+v", click)
+		}
+	}
+	u.paneClickEvent(press)
+	if u.paneClickEvent(uv.MouseReleaseEvent{Button: uv.MouseLeft, X: x + 1, Y: y}) {
+		t.Fatal("fast drag changed focus")
+	}
+	u.paneClickEvent(press)
+	u.menu = &picker{}
+	if u.paneClickEvent(release) {
+		t.Fatal("click passed through menu")
+	}
+	u.menu = nil
+	u.paneClickEvent(press)
+	u.panes["left"] = &livePane{placement: p.placement}
+	if u.paneClickEvent(release) || u.focus != "right" {
+		t.Fatal("stale click focused a replacement pane")
+	}
+}

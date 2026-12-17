@@ -345,6 +345,7 @@ type viewReply struct {
 	err   error
 }
 type workspaceUI struct {
+	press                          panePress
 	recents                        *recentWriter
 	recording                      *workflow.Definition
 	lastWorkflow                   workflow.Definition
@@ -787,6 +788,9 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 				dirty()
 			}
 		case e := <-o.events:
+			if u.paneClickEvent(e) {
+				dirty()
+			}
 			if repaint, message := o.selectionEvent(e); repaint {
 				if message != "" {
 					if u.copy != nil {
@@ -1040,6 +1044,7 @@ func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 	}()
 }
 func (u *workspaceUI) resize() error {
+	u.press = panePress{}
 	w, h, err := u.outer.resize()
 	if err != nil {
 		return err
@@ -1926,7 +1931,7 @@ func (u *workspaceUI) paint() error {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
 				scrolled := p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h)
 				if u.menu == nil && u.draft == nil && !u.sidebarFocused {
-					src := selectionSource{area: uv.Rect(rect.X, rect.Y, w, h), frame: &frame.Screen}
+					src := selectionSource{pane: p, area: uv.Rect(rect.X, rect.Y, w, h), frame: &frame.Screen}
 					if scrolled {
 						src.history = p.scroll.history
 						src.top = len(src.history.Lines) - p.scroll.frame.Height - p.scroll.offset

@@ -152,6 +152,10 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-/ / Option-Space | Current key bindings and actions / searchable action palette |
 | Option-q | Detach |
 
+In a split, left-click a pane or its heading to focus it. Your next keystroke
+goes to that pane. Dragging to copy and scrolling with the wheel keep
+keyboard focus where it was.
+
 Option-v lists configured programs, then any additional Codex, Claude and
 OpenCode executables on your PATH. For example, type `claude` and press Enter
 to start Claude alongside Codex. These extra choices start fresh in the
