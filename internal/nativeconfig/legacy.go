@@ -76,11 +76,11 @@ func legacyAgent(settings map[string]string) (Program, string, error) {
 	p := Program{Role: "agent", Cwd: "."}
 	switch harness := settings["ST_HARNESS"]; harness {
 	case "", "claude":
-		p.FreshArgv, p.ResumeArgv = []string{"claude"}, []string{"claude", "--continue"}
+		p = builtinAgent("claude")
 	case "codex":
-		p.FreshArgv, p.ResumeArgv = []string{"codex", "--no-daemon"}, []string{"codex", "--no-daemon", "resume", "--last"}
+		p = builtinAgent("codex")
 	case "openrouter":
-		p.FreshArgv, p.ResumeArgv = []string{"opencode"}, []string{"opencode", "--continue"}
+		p = builtinAgent("opencode")
 	default:
 		command := settings["ST_HARNESS_COMMAND"]
 		if command == "" {

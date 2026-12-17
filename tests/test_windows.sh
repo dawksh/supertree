@@ -146,6 +146,50 @@ assert_log_contains 'split-window -h -t %5'
 ST_TEST_SPLIT=1 ST_TEST_PANES='%5 %7' ST_TEST_FOCUSED_SIDEBAR=1 TMUX_PANE=%2 "$ROOT/bin/st" split
 assert_log_contains 'split-window -h -t %7'
 
+# An attached client can choose a different agent with just one tree open.
+for program in codex claude opencode; do
+  printf '#!/bin/sh\nexit 0\n' > "$HOME/.local/bin/$program"
+  chmod +x "$HOME/.local/bin/$program"
+done
+cat > "$HOME/.local/bin/fzf" <<'STUB'
+#!/usr/bin/env bash
+cat > "$HOME/choices"
+[ -n "${ST_TEST_PICK:-}" ] || exit 130
+awk -F '\t' -v label="$ST_TEST_PICK" '$1 == label' "$HOME/choices"
+STUB
+chmod +x "$HOME/.local/bin/fzf"
+: > "$ST_TMUX_LOG"
+ST_TEST_TTY=/dev/ttys001 TMUX_PANE=%5 "$ROOT/bin/st" split --vertical
+assert_log_contains 'display-popup -c /dev/ttys001'
+assert_log_contains '_split-pick %5 -v'
+assert_log_excludes 'split-window'
+
+pick_split() {
+  : > "$ST_TMUX_LOG"
+  ST_SIDEBAR=0 ST_TEST_PICK="$1" ST_TEST_CURRENT_WINDOW="$2" "$ROOT/bin/st" _split-pick %5 "$3"
+}
+pick_split 'Start Claude Code' codex -v
+[ "$(head -1 "$HOME/choices" | cut -f1)" = 'this tab (another copy)' ] || fail 'copy lost first place'
+if grep -q 'Start Codex' "$HOME/choices"; then fail 'duplicate Codex copy'; fi
+assert_log_contains "split-window -v -t %5 -c $ST_TEST_PATH"
+assert_log_contains '_run claude'
+assert_log_excludes '--continue'
+assert_log_excludes 'ST_HARNESS claude'
+pick_split 'Start Codex' shell -h
+assert_log_contains '_run codex --no-daemon'
+assert_log_excludes 'resume --last'
+pick_split 'Start OpenRouter via OpenCode' nvim -h
+assert_log_contains '_run opencode'
+assert_log_excludes '--continue'
+pick_split 'this tab (another copy)' codex -h
+assert_log_contains '_run codex --no-daemon'
+ST_HARNESS=aider ST_HARNESS_COMMAND='aider --model custom' pick_split 'Start aider' shell -v
+assert_log_contains '_run /bin/sh -c aider --model custom'
+ST_TEST_LIVE="$main_session other/feature" pick_split '' shell -h
+grep -q 'other/feature' "$HOME/choices" || fail 'missing other tree'
+assert_log_excludes 'split-window'
+rm "$HOME/.local/bin/"{fzf,codex,claude,opencode}
+
 # Disabled tools are not reported as dependencies.
 printf 'ST_HARNESS=codex\nST_WINDOWS=shell\n' > "$ST_CONFIG"
 doctor_output=$("$ROOT/bin/st" doctor 2>&1 || true)

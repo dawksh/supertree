@@ -135,10 +135,45 @@ func defaultConfig() (Config, error) {
 		shell = "/bin/sh"
 	}
 	return Config{Version: 1, Defaulted: []string{"programs", "tabs"}, Programs: map[string]Program{
-		"agent":  {Role: "agent", FreshArgv: []string{"codex", "--no-daemon"}, ResumeArgv: []string{"codex", "--no-daemon", "resume", "--last"}, Cwd: "."},
+		"agent":  builtinAgent("codex"),
 		"editor": {Role: "editor", FreshArgv: []string{"nvim"}, Cwd: "."},
 		"shell":  {Role: "shell", FreshArgv: []string{shell, "-l"}, Cwd: "."},
 	}}, nil
+}
+
+func builtinAgent(bin string) Program {
+	p := Program{Role: "agent", FreshArgv: []string{bin}, Cwd: "."}
+	if bin == "codex" {
+		p.FreshArgv = []string{bin, "--no-daemon"}
+		p.ResumeArgv = []string{bin, "--no-daemon", "resume", "--last"}
+	} else {
+		p.ResumeArgv = []string{bin, "--continue"}
+	}
+	return p
+}
+
+// ExtraSplitAgents finds fresh, interactive choices without making them startup
+// tabs or granting workflows access to programs outside the user's config.
+func (c Config) ExtraSplitAgents() []Program {
+	seen := map[string]bool{}
+	for name, p := range c.Programs {
+		seen[strings.ToLower(name)] = true
+		if len(p.FreshArgv) > 0 {
+			seen[filepath.Base(p.FreshArgv[0])] = true
+		}
+	}
+	var agents []Program
+	for _, bin := range []string{"codex", "claude", "opencode"} {
+		if seen[bin] {
+			continue
+		}
+		if _, err := exec.LookPath(bin); err == nil {
+			p := builtinAgent(bin)
+			p.ResumeArgv = nil
+			agents = append(agents, p)
+		}
+	}
+	return agents
 }
 
 func Decode(r io.Reader) (Config, error) {
@@ -296,7 +331,11 @@ func (c Config) ThemeName() string {
 func (c Config) SidebarVisible() bool { return c.Sidebar.Visible == nil || *c.Sidebar.Visible }
 
 func (c Config) Resolve(name, workspace, root string) (terminal.Definition, error) {
-	return c.resolve(name, workspace, root, false)
+	p, ok := c.Programs[name]
+	if !ok {
+		return terminal.Definition{}, fmt.Errorf("program recipe not found")
+	}
+	return p.Resolve(workspace, root, false)
 }
 
 // ResumeAgent selects one agent in tab order. Two agents resuming the same
@@ -312,20 +351,21 @@ func (c Config) ResumeAgent() string {
 
 // ResolveResume uses the recipe's resume argv to continue an agent.
 func (c Config) ResolveResume(name, workspace, root string) (terminal.Definition, error) {
-	if len(c.Programs[name].ResumeArgv) == 0 {
-		return terminal.Definition{}, fmt.Errorf("program recipe has no resume_argv")
-	}
-	return c.resolve(name, workspace, root, true)
+	return c.Programs[name].Resolve(workspace, root, true)
 }
 
-func (c Config) resolve(name, workspace, root string, resume bool) (terminal.Definition, error) {
-	p, ok := c.Programs[name]
-	if !ok {
-		return terminal.Definition{}, fmt.Errorf("program recipe not found")
-	}
+// Resolve checks the executable again at launch, even for an installed agent
+// discovered when the split picker opened.
+func (p Program) Resolve(workspace, root string, resume bool) (terminal.Definition, error) {
 	argv := p.FreshArgv
 	if resume {
 		argv = p.ResumeArgv
+		if len(argv) == 0 {
+			return terminal.Definition{}, fmt.Errorf("program recipe has no resume_argv")
+		}
+	}
+	if len(argv) == 0 {
+		return terminal.Definition{}, fmt.Errorf("program recipe has no fresh_argv")
 	}
 	executable, err := exec.LookPath(argv[0])
 	if err != nil {

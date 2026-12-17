@@ -1556,17 +1556,13 @@ const (
 	borrowPrograms
 )
 
-func (u *workspaceUI) splitRecipe(name string, resume bool) {
+func (u *workspaceUI) splitRecipe(name string, program nativeconfig.Program, resume bool) {
 	w, ok := u.workspaces[u.workspace]
 	if !ok {
 		u.message = "Workspace directory unavailable"
 		return
 	}
-	resolve := u.config.Resolve
-	if resume {
-		resolve = u.config.ResolveResume
-	}
-	definition, err := resolve(name, u.workspace, w.Path)
+	definition, err := program.Resolve(u.workspace, w.Path, resume)
 	if err != nil {
 		u.message = err.Error()
 		return
@@ -1584,15 +1580,9 @@ func (u *workspaceUI) splitMenu(mode programPicker) {
 	if mode == splitPrograms {
 		focused := placementByID(u.geometry, u.focus)
 		preferred := u.recipeFor(focused.TerminalID)
-		for _, name := range u.config.Names() {
-			name := name
-			if name == preferred {
-				selected = len(items)
-			}
-			program := u.config.Programs[name]
-			label := u.configuredProgramLabel(name)
+		addProgram := func(name, label string, program nativeconfig.Program) {
 			item := menuItem{label: "Start " + label, detail: program.FreshArgv[0], search: name, run: func() {
-				u.splitRecipe(name, false)
+				u.splitRecipe(name, program, false)
 			}}
 			if program.Role == "agent" && len(program.ResumeArgv) > 0 && !u.readOnly && u.view != nil {
 				item.resume = func() {
@@ -1600,11 +1590,25 @@ func (u *workspaceUI) splitMenu(mode programPicker) {
 						summary: []string{"Another agent may be using the same conversation."},
 						items: []menuItem{
 							{label: "Cancel"},
-							{label: "Resume " + label, run: func() { u.splitRecipe(name, true) }},
+							{label: "Resume " + label, run: func() { u.splitRecipe(name, program, true) }},
 						}}
 				}
 			}
 			items = append(items, item)
+		}
+		for _, name := range u.config.Names() {
+			if name == preferred {
+				selected = len(items)
+			}
+			addProgram(name, u.configuredProgramLabel(name), u.config.Programs[name])
+		}
+		for _, program := range u.config.ExtraSplitAgents() {
+			// Only configured programs have a recipe to persist and replay.
+			label := programName(program.FreshArgv[0])
+			if preferred == "" && label == u.programLabel(focused.TerminalID) {
+				selected = len(items)
+			}
+			addProgram("", label, program)
 		}
 	}
 	var otherWorktrees []menuItem

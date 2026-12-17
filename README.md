@@ -67,12 +67,16 @@ use option/alt for these shortcuts (`M` in the full reference):
 | option-r | create a worktree |
 | option-1…9 | select a tab |
 | option-e | switch between the first two tabs |
-| option-v | split beside the current program |
+| option-v | split the pane and choose an agent or another program |
 | option-q | detach; programs keep running |
 | option-/ | show all shortcuts |
 
 on macos, set your terminal's option key to send meta/alt.
 [all commands, shortcuts and troubleshooting →](docs/commands.md)
+
+to run claude alongside codex, press option-v, type `claude` and press enter.
+the split picker finds installed agents even with just one worktree open.
+the new agent starts fresh and your default stays the same.
 
 ## make it yours
 

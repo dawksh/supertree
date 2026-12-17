@@ -167,6 +167,8 @@ func programName(label string) string {
 		return "Codex"
 	case "claude":
 		return "Claude"
+	case "opencode":
+		return "OpenCode"
 	case "nvim":
 		return "Nvim"
 	case "vim":

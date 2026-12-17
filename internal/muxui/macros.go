@@ -162,6 +162,9 @@ func (u *workspaceUI) recordSubmission(method string, a core.PaneArgs) func(erro
 	var result any = workflow.LocalResult{WorkspaceID: a.WorkspaceID}
 	switch method {
 	case "pane.split":
+		if a.Recipe == "" {
+			break // Interactive agent choice without a configured workflow recipe.
+		}
 		name = "program.start"
 		args = workflow.ProgramArgs{Program: a.Recipe, Axis: a.Change.Axis}
 		result = workflow.TerminalResult{WorkspaceID: a.WorkspaceID, TerminalID: "term_" + fmt.Sprintf("%x", shaRequest(a.RequestID))}

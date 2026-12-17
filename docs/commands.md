@@ -32,7 +32,7 @@ st rm feat-otp         # remove after confirmation; deletes the branch if merged
 | `st resume [query]` | Same as `go`. Named for the case where you closed a tree earlier and want it back. |
 | `st roots` | Create a tree in any known repository: pick the repo, then a branch (what `M-r` runs). |
 | `st last` | Switch to the tree you were in before (what `M-Tab` runs). |
-| `st split [--horizontal\|--vertical]` | Split side by side or stacked (`M-v` / `M-V`). With other trees open, a picker asks for another copy of this tab, or one tab of another open tree. |
+| `st split [--horizontal\|--vertical]` | Split side by side or stacked (`M-v` / `M-V`). Copy this tab, start a fresh agent or borrow a tab from another open tree. |
 | `st down [branch]` | Close a tree's tmux session. Worktree, branch and agent history stay. No branch = the tree you are in. |
 | `st down --all` | Close every tree session. Lists them and asks first. |
 | `st down --subtrees` | Close linked worktree sessions and keep main sessions open. Lists them and asks first. |
@@ -79,13 +79,19 @@ the `st _split-*` commands and the `st _sidebar*` commands are called by the tmu
 | `M-j` / `M-k` | next / previous open tree, in sidebar order |
 | `M-h` / `M-l` | move to the pane on the left / right (the sidebar is leftmost) |
 | `M-x` | close the focused pane after a y/n prompt (does nothing on the sidebar); a pane shown from another tree goes back to it instead |
-| `M-v` | split side by side. With no other tree open, opens another copy of this tab's program (a fresh agent session in the agent tab). Otherwise a picker offers that copy first, then each open tree; picking a tree asks which of its tabs to show |
+| `M-v` | split side by side. Press Enter to copy the tab's program, choose **Start** for a fresh agent in the focused pane's directory, or pick another open tree to borrow one of its tabs |
 | `M-V` (Option-Shift-V) | same as `M-v`, above or below the current pane |
 | `M-s` | focus the tree sidebar with the cursor on the tree you are in; Escape goes back to the tab |
 | `M-B` (Option-Shift-B) | hide or show the sidebar in every tree window; showing it also focuses it |
 | `M-q` | detach from tmux; keep the current tree running |
 | `M-Q` (Option-Shift-Q) | leave tmux; keep the current tree session running |
 | `M-/` | popup listing every key (`st keys` prints the same list) |
+
+The split picker offers installed Codex, Claude Code and OpenCode agents, plus
+your configured custom harness. In the agent tab, **this tab (another copy)**
+already starts a fresh session of that agent. Choosing another agent leaves
+your default and the running conversation alone. If copy is the only choice,
+or there is no attached client or fzf, the split opens a copy immediately.
 
 To change a key, set its variable in `~/.config/supertree/config` and re-run
 the installer, which writes the keys into the installed tmux fragment:

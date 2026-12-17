@@ -230,7 +230,7 @@ keys (inside tmux; defaults, rebind with ST_KEY_* in the config)
   M-1 … M-9   select configured window (tab) by position
   M-n / M-p   next / previous tab
   M-j / M-k   next / previous open tree
-  M-v         split side by side: copy this tab or show another tree's tabs
+  M-v         split side by side, copy this tab, start an agent or borrow a tab
   M-V         same, top and bottom
   M-h / M-l   move to the pane on the left / right
   M-x         close the focused pane (asks first); another tree's pane goes back

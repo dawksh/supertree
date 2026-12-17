@@ -39,6 +39,14 @@ func TestRecordingOnlyCapturesSemanticActionsAndNamedRecipes(t *testing.T) {
 	if len(u.lastWorkflow.Steps) != 2 || u.lastWorkflow.Steps[0].Action != "tab.2" || u.lastWorkflow.Steps[1].Action != "program.start" {
 		t.Fatal("lost semantic recording", string(raw))
 	}
+
+	u.startRecording()
+	u.dispatch("tab.1")
+	a.Recipe = ""
+	u.recordSubmission("pane.split", a)(nil)
+	if u.recording != nil || len(u.lastWorkflow.Steps) != 1 || u.lastWorkflow.Steps[0].Action != "tab.1" {
+		t.Fatal("recording should stop before an agent launch without a configured recipe")
+	}
 }
 func TestStopRecordingWaitsForAcknowledgedOperation(t *testing.T) {
 	u := navigationFixture()
