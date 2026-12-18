@@ -105,6 +105,61 @@ func TestTerminalProfileQueriesAndUnsupportedNegotiation(t *testing.T) {
 	}
 }
 
+func TestWindowTitleDoesNotLeakIntoPrompt(t *testing.T) {
+	// Claude Code sets the title with the cursor in the prompt. The middle
+	// byte of ✳ (E2 9C B3) is also the standalone string terminator (ST).
+	for _, end := range []string{"\a", "\x1b\\", "\x9c"} {
+		t.Run(fmt.Sprintf("%q", end), func(t *testing.T) {
+			e := vt.NewEmulator(40, 1)
+			defer e.Close()
+			e.RegisterOscHandler(0, func([]byte) bool { return true })
+			_, _ = e.WriteString("❯ old request\r\x1b[2C\x1b[K")
+			title := "\x1b]0;✳ old request" + end
+			for i := range len(title) {
+				_, _ = e.WriteString(title[i : i+1])
+			}
+			_, _ = e.WriteString("new")
+			if got := e.String(); got != "❯ new" {
+				t.Fatalf("prompt after title update = %q", got)
+			}
+		})
+	}
+}
+
+func TestAgentQuestionAndCommandPartialRedraws(t *testing.T) {
+	// Claude redraws only changed cells. It skips the space before the option
+	// number and leaves the rest of the command line untouched after /model.
+	dir, _, launch, _ := attachFixture(t, `stty -echo
+		printf '\033[?1049h\033[?25l\033[20;3H\033]0;✳ Claude Code\007'
+		printf '\033[17;3HAsk \033[1;7m Layout \033[0m Colors'
+		printf '\033[20;1H   \033[5G4. Type something else\033[21;3Henter to select'
+		read -r answer
+		printf '\033[20;1H\033[2K❯ \033]0;✳ Claude Code\007\033[20;3H/model'
+		printf '\033[21;3HSelect model\033[K'
+		exec sleep 30`)
+	a := attachWriter(t, dir, Target{launch.TerminalID, launch.Generation})
+	waitForMenu := func(hint string) Screen {
+		t.Helper()
+		return nextSnapshot(t, a, func(s Snapshot) bool {
+			return strings.Contains(screenText(s.Screen), hint)
+		}).Screen
+	}
+	menu := waitForMenu("enter to select")
+	if got := strings.TrimRight(strings.Split(screenText(menu), "\n")[19], " "); got != "    4. Type something else" {
+		t.Fatalf("question option = %q", got)
+	}
+	if !menu.AltScreen || !menu.CursorHidden || menu.Cells[16*menu.Columns+7].Attrs&uv.AttrReverse == 0 {
+		t.Fatal("lost question tab highlight or cursor visibility")
+	}
+	if err := a.SendInput(context.Background(), nil, "\r", false); err != nil {
+		t.Fatal(err)
+	}
+	command := waitForMenu("Select model")
+	if got := strings.TrimRight(strings.Split(screenText(command), "\n")[19], " "); got != "❯ /model" {
+		t.Fatalf("command prompt = %q", got)
+	}
+}
+
 func TestOversizeAndTruncatedChildControlsRecoverWithoutOuterEffects(t *testing.T) {
 	for _, start := range []string{"\x1b]52;c;", "\x1bP", "\x1b_", "\x1b^", "\x1bX"} {
 		t.Run(fmt.Sprintf("%q", start), func(t *testing.T) {
