@@ -193,7 +193,7 @@ func (p *livePane) run(dir, view string, readOnly bool, notify, retryResize chan
 			} else {
 				p.mu.Lock()
 				exited := p.snapshot != nil && p.snapshot.Info.State == "exited"
-				if !exited && in.wheel == nil && p.snapshot != nil {
+				if !exited && in.wheel == nil && !in.paste && p.snapshot != nil {
 					p.echoAfter = p.snapshot.Screen.Sequence
 					p.echoUntil = time.Now().Add(50 * time.Millisecond)
 				}
@@ -503,9 +503,7 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 		u.workspaces[w.ID] = w
 	}
 	u.keys = keys
-	if config.Host.MaxTerminals != 0 {
-		u.message = u.hostLimitNotice()
-	}
+	u.message = u.hostLimitNotice()
 	u.initWorkflows()
 	theme := uitheme.Named(config.ThemeName())
 	u.theme = &theme

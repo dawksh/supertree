@@ -100,7 +100,7 @@ func TestRapidTypingPublishesEachEcho(t *testing.T) {
 	for i := range 20 {
 		text := fmt.Sprintf("line-%02d", i)
 		start := time.Now()
-		if err := writer.SendInput(context.Background(), nil, text+"\r", true); err != nil {
+		if err := writer.SendInput(context.Background(), nil, text+"\r", false); err != nil {
 			t.Fatal(err)
 		}
 		nextSnapshot(t, writer, func(s Snapshot) bool { return strings.Contains(screenText(s.Screen), "ECHO:"+text) })

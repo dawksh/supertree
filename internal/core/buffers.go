@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -259,6 +260,15 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 		id := intentID(args.WorkspaceID, intent.request(tab.Name))
 		launch := terminal.Launch{RequestID: id, TerminalID: "term_" + strings.TrimPrefix(id, "launch_"), Generation: 1, Definition: tab.Definition}
 		if _, err := c.ensureTerminal(ctx, id, launch, "ensure", ""); err != nil {
+			// The host refuses admission before it records a request, so this
+			// intent never ran. Left behind, it would report the tab as lost
+			// once the host restarts with room for it.
+			var coded *command.Error
+			if errors.As(err, &coded) && (coded.Code == "resource_limit" || coded.Code == "host_draining") {
+				if deleteErr := c.store.DeleteDocuments(ctx, []store.DocumentUpdate{{Kind: terminalIntentKind, ID: id}}); deleteErr != nil {
+					err = fmt.Errorf("%w; refused launch was not cleared: %v", err, deleteErr)
+				}
+			}
 			failed = append(failed, tab.Name+": "+err.Error())
 			if firstErr == nil {
 				firstErr = err

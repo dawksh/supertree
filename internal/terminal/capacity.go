@@ -162,7 +162,7 @@ func checkInventory(dir string, c Capacity) error {
 		}
 	}
 	if len(retained) > c.Terminals || int64(len(retained))*ReservationBytes > c.MemoryMiB<<20 {
-		return failure("resource_limit", fmt.Sprintf("host capacity cannot fit %d retained terminal IDs; restore host.max_terminals to at least %d and check the memory budget", len(retained), len(retained)))
+		return failure("resource_limit", fmt.Sprintf("host capacity cannot fit %d retained terminal IDs; raise the terminal limit to at least %d and check the memory budget", len(retained), len(retained)))
 	}
 	// For indexed journals connectLedger already checked the entire history.
 	// Legacy journals hold the full history in memory.

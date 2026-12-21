@@ -202,8 +202,10 @@ stability guarantees. The native path remains opt-in.
 Navigation paints the first current screen as soon as it arrives. It keeps the
 previous frame for up to 50 ms before showing a connecting placeholder, avoiding
 an extra empty-pane repaint while a fast connection finishes. Output still
-coalesces at 60 Hz. Distinct worktree terminals can gain focus while the old
-terminals' ordered input queues drain. A shared terminal replacement waits for
+coalesces at 60 Hz, except that one frame following a typed key is shown
+immediately. Pastes, wheel scrolling and focus reports stay coalesced. Distinct
+worktree terminals can gain focus while the old terminals' ordered input queues
+drain. A shared terminal replacement waits for
 the old readers to finish; all retirement workers are joined at shutdown.
 Recent-picker order writes run off the input loop with one pending update;
 graceful detach flushes the latest order. A hard client kill can lose an unflushed
