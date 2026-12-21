@@ -327,17 +327,18 @@ type picker struct {
 	inspectScroll int
 }
 type workspaceReply struct {
-	restoreEpoch   uint64
-	copy           *copyReply
-	picker         *picker
-	data           core.NativeSession
-	err            error
-	mutation       bool
-	quiet          bool
-	then           func(error)
-	focus          string
-	workspace, tab string
-	motion         paneMotionKind
+	removalProgress string
+	restoreEpoch    uint64
+	copy            *copyReply
+	picker          *picker
+	data            core.NativeSession
+	err             error
+	mutation        bool
+	quiet           bool
+	then            func(error)
+	focus           string
+	workspace, tab  string
+	motion          paneMotionKind
 }
 type viewReply struct {
 	epoch uint64
@@ -405,6 +406,8 @@ type workspaceUI struct {
 	resizeChange                   buffer.Change
 	create                         *createAnswers
 	longTask                       string
+	checkingRemoval                bool
+	removingID, removalStatus      string
 	viewError                      bool
 	detachAnyway                   bool
 }
@@ -675,6 +678,11 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 			u.reconcile()
 			dirty()
 		case r := <-u.replies:
+			if r.removalProgress != "" {
+				u.removalStatus = r.removalProgress
+				dirty()
+				continue
+			}
 			if r.picker != nil {
 				if r.workspace == u.workspace && r.picker == u.menu {
 					u.menu = nil
@@ -700,10 +708,10 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 			if r.restoreEpoch != 0 && (r.restoreEpoch != u.viewEpoch || u.view == nil || u.pending || r.err != nil) {
 				continue
 			}
-			if r.restoreEpoch == 0 && !r.mutation && r.err == nil && reflect.DeepEqual(u.data, r.data) {
+			if r.then == nil && r.restoreEpoch == 0 && !r.mutation && r.err == nil && reflect.DeepEqual(u.data, r.data) {
 				continue
 			}
-			if !r.mutation && r.err != nil && u.message == r.err.Error() {
+			if r.then == nil && !r.mutation && r.err != nil && u.message == r.err.Error() {
 				continue
 			}
 			if r.mutation {
@@ -1057,6 +1065,11 @@ func (u *workspaceUI) resize() error {
 	return nil
 }
 func (u *workspaceUI) reconcile() {
+	if (u.removingID != "" && u.workspace == u.removingID) || (u.saved() == nil && u.draft == nil) {
+		u.closePanes()
+		u.geometry = buffer.Geometry{}
+		return
+	}
 	tab := u.currentTab()
 	focus := u.focus
 	if !slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.ID == focus && n.Kind != "split" }) {
@@ -1217,6 +1230,10 @@ func (u *workspaceUI) args() core.PaneArgs {
 	return a
 }
 func (u *workspaceUI) submit(method string, args core.PaneArgs, focus string) {
+	if _, affected := args.ExpectedRevisions[u.removingID]; u.removingID != "" && (affected || u.workspace == u.removingID) {
+		u.message = "Worktree removal in progress"
+		return
+	}
 	if u.readOnly || u.view == nil {
 		u.message = "Writable view required"
 		return
@@ -1636,7 +1653,7 @@ func (u *workspaceUI) splitMenu(mode programPicker) {
 	var otherWorktrees []menuItem
 	for _, saved := range u.data.Buffers.Buffers {
 		wid := saved.Buffer.WorkspaceID
-		if mode == borrowPrograms && wid == u.workspace {
+		if wid == u.removingID || mode == borrowPrograms && wid == u.workspace {
 			continue
 		}
 		for i, tab := range saved.Buffer.Tabs {
@@ -1968,7 +1985,11 @@ func (u *workspaceUI) paint() error {
 	}
 	if len(u.geometry.Panes) == 0 {
 		title, detail := "Empty tab", u.keyHint("pane.split")+" start · "+u.keyHint("pane.actions")+" restore"
-		if u.readOnly {
+		if u.removingID != "" && u.workspace == u.removingID {
+			title, detail = "Worktree removal in progress", u.keyHint("buffer.pick")+" switch worktrees"
+		} else if u.saved() == nil {
+			title, detail = "No open buffer", u.keyHint("buffer.pick")+" switch worktrees"
+		} else if u.readOnly {
 			title = "No panes in this tab · read only"
 			detail = u.keyHint("buffer.pick") + " switch buffers · " + u.keyHint("detach") + " detach"
 		}
@@ -2019,6 +2040,9 @@ func (u *workspaceUI) paint() error {
 		if u.recordStopPending {
 			footer = "Finishing recording after the current action"
 		}
+	}
+	if u.removalStatus != "" && !u.detachAnyway {
+		footer = strings.TrimSuffix(u.removalStatus+" · "+footer, " · ")
 	}
 	if u.readOnly {
 		footer = strings.TrimSuffix("READ ONLY · "+footer, " · ")

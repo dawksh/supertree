@@ -49,7 +49,7 @@ type stoppedTab struct {
 // to run a command again.
 func (u *workspaceUI) stoppedTabs() []stoppedTab {
 	saved := u.saved()
-	if saved == nil || u.readOnly || u.view == nil || u.view.Claim.WorkspaceID != u.workspace || u.workspaces[u.workspace].State != "available" {
+	if saved == nil || u.workspace == u.removingID || u.readOnly || u.view == nil || u.view.Claim.WorkspaceID != u.workspace || u.workspaces[u.workspace].State != "available" {
 		return nil
 	}
 	var tabs []stoppedTab

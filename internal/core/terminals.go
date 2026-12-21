@@ -128,19 +128,35 @@ func (c *Core) launchTerminal(ctx context.Context, args TerminalLaunchArgs) (ter
 
 // Runs with refresh held, immediately before an operation may launch a child.
 func (c *Core) validateTerminalDirectory(ctx context.Context, definition terminal.Definition) error {
-	// A move/removal can precede the background discovery poll. Refresh before
-	// authorizing execution rather than trusting an otherwise valid cached path.
-	if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
-		return err
-	}
-	w, err := c.workspace(definition.WorkspaceID)
+	w, err := c.launchWorkspace(ctx, definition.WorkspaceID)
 	if err != nil {
 		return err
 	}
-	if w.State != "available" {
-		return &command.Error{Code: "workspace_unavailable", Message: "owning worktree is unavailable"}
+	return validateTerminalCWD(w, definition.Directory)
+}
+
+func (c *Core) launchWorkspace(ctx context.Context, id string) (workspace.Workspace, error) {
+	w, err := c.workspace(id)
+	if err == nil && workspace.RegistrationMatches(ctx, w) {
+		return w, nil
 	}
-	dir := workspace.CanonicalPath(definition.Directory)
+	// A move or removal can precede the background poll. Only a complete
+	// reconciliation can recover a changed path's durable workspace ID.
+	if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
+		return workspace.Workspace{}, err
+	}
+	w, err = c.workspace(id)
+	if err != nil {
+		return workspace.Workspace{}, err
+	}
+	if w.State != "available" || w.IdentityKey == "" || w.RepositoryKey == "" {
+		return workspace.Workspace{}, &command.Error{Code: "workspace_unavailable", Message: "owning worktree is unavailable"}
+	}
+	return w, nil
+}
+
+func validateTerminalCWD(w workspace.Workspace, directory string) error {
+	dir := workspace.CanonicalPath(directory)
 	root := workspace.CanonicalPath(w.Path)
 	rel, err := filepath.Rel(root, dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {

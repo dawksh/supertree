@@ -39,6 +39,9 @@ func (u *workspaceUI) bufferEntries() []bufferEntry {
 	result := []bufferEntry{}
 	for _, saved := range u.data.Buffers.Buffers {
 		id := saved.Buffer.WorkspaceID
+		if id == u.removingID {
+			continue
+		}
 		e := bufferEntry{ID: id, Label: id, State: "unknown"}
 		if w, ok := u.workspaces[id]; ok {
 			e = worktreeEntry(w)
@@ -65,7 +68,7 @@ func (u *workspaceUI) worktreeEntries() []bufferEntry {
 		saved[e.ID] = true
 	}
 	for id, w := range u.workspaces {
-		if !saved[id] && w.Managed && w.State == "available" && w.Kind != "bare" {
+		if id != u.removingID && !saved[id] && w.Managed && w.State == "available" && w.Kind != "bare" {
 			e := worktreeEntry(w)
 			e.Unopened = true
 			entries = append(entries, e)
@@ -87,6 +90,10 @@ func (u *workspaceUI) openWorktree(entry bufferEntry) {
 }
 
 func (u *workspaceUI) openWorktreeWithAgent(entry bufferEntry, resume bool) {
+	if entry.ID == u.removingID {
+		u.message = "Worktree removal in progress"
+		return
+	}
 	// An explicit selection may initialize an unopened tree. The cycling
 	// shortcuts and MRU continue to switch only between cached buffers.
 	for _, saved := range u.data.Buffers.Buffers {
@@ -154,6 +161,10 @@ func (u *workspaceUI) selectBuffer(id string) {
 }
 
 func (u *workspaceUI) switchBuffer(id string, restore bool) {
+	if id == u.removingID {
+		u.message = "Worktree removal in progress"
+		return
+	}
 	if u.pending {
 		u.message = "Finish the pending operation before switching buffers"
 		return
@@ -208,6 +219,9 @@ func (u *workspaceUI) cycleBuffer(delta int) {
 func (u *workspaceUI) lastBuffer() {
 	for i := len(u.history) - 1; i >= 0; i-- {
 		id := u.history[i]
+		if id == u.removingID {
+			continue
+		}
 		for _, b := range u.data.Buffers.Buffers {
 			if b.Buffer.WorkspaceID == id {
 				u.selectBuffer(id)

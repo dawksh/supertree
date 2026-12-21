@@ -2,6 +2,7 @@ package terminal
 
 import (
 	"context"
+	"maps"
 	"slices"
 )
 
@@ -18,4 +19,46 @@ func Active(ctx context.Context, dir string) ([]Info, error) {
 	}
 	reply, err := Call(ctx, dir, Request{Op: "activity", Epoch: hello.Status.Epoch})
 	return reply.Active, err
+}
+
+// activity enters and leaves with h.mu held. Pin unreaped leaders in a
+// consistent order across concurrent scans. Release every pin before taking
+// h.mu again, since restart and retirement take these locks in reverse.
+func (h *host) activity(scan func(func(member)) error) Response {
+	processes := maps.Clone(h.processes)
+	h.mu.Unlock()
+	ids := slices.Sorted(maps.Keys(processes))
+	sessions := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		p := processes[id]
+		p.sessionMu.Lock()
+		if !p.reaped {
+			sessions[p.cmd.Process.Pid] = false
+		}
+	}
+	var err error
+	if len(sessions) > 0 {
+		err = scan(func(m member) {
+			if _, owned := sessions[m.session]; owned {
+				sessions[m.session] = true
+			}
+		})
+	}
+	var activeIDs []string
+	for _, id := range ids {
+		p := processes[id]
+		if !p.reaped && sessions[p.cmd.Process.Pid] {
+			activeIDs = append(activeIDs, id)
+		}
+		p.sessionMu.Unlock()
+	}
+	h.mu.Lock()
+	if err != nil || !maps.Equal(processes, h.processes) {
+		return responseError(failure("programs_unknown", "cannot verify terminal session activity"))
+	}
+	active := make([]Info, 0, len(activeIDs))
+	for _, id := range activeIDs {
+		active = append(active, h.info(h.journal.Receipts[h.current[id]]))
+	}
+	return Response{Active: active}
 }

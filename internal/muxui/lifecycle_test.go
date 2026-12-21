@@ -371,7 +371,7 @@ func TestRemovalRechecksGuardsBeforeStoppingAnything(t *testing.T) {
 		t.Fatal(err)
 	}
 	// No daemon socket: had it tried to stop programs first, the error would differ.
-	_, err = removeNative(context.Background(), filepath.Join(base, "none.sock"), workspace.Workspace{ID: "w", Branch: "feat", RepositoryPath: base}, false, out, nil)
+	_, err = removeNative(context.Background(), filepath.Join(base, "none.sock"), workspace.Workspace{ID: "w", Branch: "feat", RepositoryPath: base}, false, out, nil, func(string) {})
 	data, _ := os.ReadFile(out.Name())
 	calls, _ := os.ReadFile(log)
 	if err == nil || !strings.Contains(string(data), "refused before any program was stopped") || strings.TrimSpace(string(calls)) != "rm feat --repo "+base+" --yes --native --check" {
@@ -517,10 +517,20 @@ func TestRemovalConfirmationRejectsNewPrograms(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.menu.items[1].run()
-	if len(u.requests) != 1 {
-		t.Fatal("no removal queued")
+	if u.pending || u.removingID != w.ID {
+		t.Fatal("removal did not reserve just the confirmed worktree")
 	}
-	result := (<-u.requests)()
+	var result workspaceReply
+	select {
+	case refresh := <-u.requests:
+		result = refresh()
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	result.then(result.err)
+	if u.removingID != "" || !strings.Contains(u.message, "running programs changed") {
+		t.Fatalf("removal did not report the conflict: %s", u.message)
+	}
 	host, err := terminal.Call(ctx, filepath.Join(state, "native-host"), terminal.Request{Op: "hello"})
 	if err != nil {
 		t.Fatal(err)
@@ -633,5 +643,56 @@ func TestReloadReportsPendingHostLimit(t *testing.T) {
 		if !strings.Contains(u.message, tc.notice) {
 			t.Fatalf("%q: %q", tc.toml, u.message)
 		}
+	}
+}
+
+func TestBackgroundRemovalKeepsNavigationAndOtherEditsIndependent(t *testing.T) {
+	u := lifecycleFixture(t)
+	// Fail the second guard before any RPC can stop a program. Defer
+	// applying its reply until the user has navigated and started an edit.
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	if err := os.WriteFile(entry, []byte("#!/bin/sh\nexit 3\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", entry)
+	t.Setenv("TMPDIR", base)
+	w := workspace.Workspace{ID: "a", Branch: "topic", Label: "repo/topic", RepositoryPath: base, Path: filepath.Join(base, "topic"), State: "available", Managed: true}
+	u.workspaces["a"] = w
+	for _, id := range []string{"b", "c"} {
+		u.workspaces[id] = workspace.Workspace{ID: id, Path: filepath.Join(base, id), State: "available", Managed: true}
+	}
+	u.data.Buffers.Buffers = append(u.data.Buffers.Buffers, core.SavedBuffer{Revision: 1, Buffer: buffer.Document{WorkspaceID: "c"}})
+	u.history = []string{"b", "c"}
+	u.beginRemoval(w, false, nil)
+	if u.pending || u.workspace != "c" || len(u.worktreeEntries()) != 2 || u.removalStatus == "" {
+		t.Fatalf("unexpected fallback or pending state: %q %t %q", u.workspace, u.pending, u.removalStatus)
+	}
+	u.selectBuffer("a")
+	if u.workspace != "c" {
+		t.Fatal("switched back to a worktree being removed")
+	}
+	u.lastBuffer()
+	if u.workspace != "b" {
+		t.Fatal("last buffer did not skip the worktree being removed")
+	}
+	u.dispatch("detach")
+	if u.wantDetach || !strings.Contains(u.message, "Press detach again") {
+		t.Fatal("removal lost detach warning")
+	}
+	u.dispatch("detach")
+	if !u.wantDetach {
+		t.Fatal("explicit second detach was refused")
+	}
+	u.pending = true
+	select {
+	case refresh := <-u.requests:
+		r := refresh()
+		r.then(r.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no completion received")
+	}
+	if !u.pending || u.workspace != "b" || u.removingID != "" || len(u.worktreeEntries()) != 3 || !strings.Contains(u.message, "Could not remove topic") {
+		t.Fatalf("failed removal disrupted another buffer or edit: %q %t %q", u.workspace, u.pending, u.message)
 	}
 }

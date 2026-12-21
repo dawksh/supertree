@@ -308,6 +308,12 @@ func (c *Core) openIntent(ctx context.Context, args BufferOpen) (openIntent, int
 		}
 		return intent, doc.Revision, nil
 	}
+	// Share registration only for preflight. ensureTerminal rechecks the
+	// owning checkout and cwd separately for each possible spawn.
+	w, err := c.launchWorkspace(ctx, args.WorkspaceID)
+	if err != nil {
+		return openIntent{}, 0, err
+	}
 	names := map[string]bool{}
 	for _, tab := range args.Tabs {
 		if tab.Name == "" || len(tab.Name) > 64 || names[tab.Name] || tab.Definition.WorkspaceID != args.WorkspaceID {
@@ -316,7 +322,7 @@ func (c *Core) openIntent(ctx context.Context, args BufferOpen) (openIntent, int
 		if err := tab.Definition.Validate(); err != nil {
 			return openIntent{}, 0, err
 		}
-		if err := c.validateTerminalDirectory(ctx, tab.Definition); err != nil {
+		if err := validateTerminalCWD(w, tab.Definition.Directory); err != nil {
 			return openIntent{}, 0, err
 		}
 		names[tab.Name] = true

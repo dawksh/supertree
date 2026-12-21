@@ -138,21 +138,14 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 		}
 		// Ask the repository we actually scanned rather than trusting the main
 		// checkout's .git entry: that checkout may itself have been replaced.
-		gitCtx, cancel = context.WithTimeout(ctx, 5*time.Second)
-		common, err := exec.CommandContext(gitCtx, "git", "-C", path, "rev-parse", "--git-common-dir").Output()
-		cancel()
+		repoDir := gitCommonDirectory(ctx, path)
 		if ctx.Err() != nil {
 			return snapshot, ctx.Err()
 		}
-		if err != nil || len(common) == 0 {
+		if repoDir == "" {
 			snapshot.Warnings = append(snapshot.Warnings, Warning{"repository_scan_failed", path, "cannot verify Git administrative directory"})
 			continue
 		}
-		repoDir := strings.TrimSuffix(string(common), "\n")
-		if !filepath.IsAbs(repoDir) {
-			repoDir = filepath.Join(path, repoDir)
-		}
-		repoDir = canonical(repoDir)
 		seenRepos[repoPath] = true
 		for j, tree := range trees {
 			tree.path = canonical(tree.path)
@@ -193,6 +186,51 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 	}
 	sort.Slice(snapshot.Workspaces, func(i, j int) bool { return snapshot.Workspaces[i].Path < snapshot.Workspaces[j].Path })
 	return snapshot, nil
+}
+
+func gitCommonDirectory(ctx context.Context, path string) string {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	common, err := exec.CommandContext(ctx, "git", "-C", path, "rev-parse", "--git-common-dir").Output()
+	if err != nil || len(common) == 0 {
+		return ""
+	}
+	dir := strings.TrimSuffix(string(common), "\n")
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(path, dir)
+	}
+	return canonical(dir)
+}
+
+// RegistrationMatches verifies a previously reconciled checkout without
+// publishing a partial discovery snapshot. Git must still list this path and
+// both administrative identities must match, including the linked backlink.
+func RegistrationMatches(ctx context.Context, w Workspace) bool {
+	if w.State != "available" || w.IdentityKey == "" || w.RepositoryKey == "" || canonical(w.Path) != w.Path {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", w.Path, "worktree", "list", "--porcelain", "-z").Output()
+	if err != nil {
+		return false
+	}
+	trees, err := parseWorktrees(out)
+	if err != nil || canonical(trees[0].path) != w.RepositoryPath {
+		return false
+	}
+	for i, tree := range trees {
+		if filepath.Clean(tree.path) != w.Path {
+			continue
+		}
+		repo := gitCommonDirectory(ctx, w.Path)
+		if fileIdentity(repo) != w.RepositoryKey {
+			return false
+		}
+		dir := registeredGitDirectory(w.Path, repo, i == 0, tree.bare)
+		return fileIdentity(dir) == w.IdentityKey
+	}
+	return false
 }
 
 // registeredGitDirectory verifies the checkout side and administrative side of

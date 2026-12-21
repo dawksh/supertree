@@ -28,7 +28,7 @@ func (h *host) placementPending(id string) bool {
 }
 
 func (h *host) allowAttachment(req Request, id string) error {
-	if h.unattendedStops[id] {
+	if h.stoppingTerminals[id] {
 		return failure("stop_pending", "terminal is still stopping")
 	}
 	if h.placementPending(id) {
@@ -174,7 +174,7 @@ func (h *host) placement(ctx context.Context, req Request) Response {
 			seen := map[string]bool{}
 			for i, b := range op.Before {
 				a := op.After[i]
-				if h.unattendedStops[b.TerminalID] {
+				if h.stoppingTerminals[b.TerminalID] {
 					return fail("stop_pending", "terminal is still stopping")
 				}
 				if seen[b.TerminalID] || h.bindings[b.TerminalID] != b || a.TerminalID != b.TerminalID || b.Version == int64(1<<63-1) || a.Version != b.Version+1 {
@@ -254,6 +254,11 @@ func (h *host) placement(ctx context.Context, req Request) Response {
 	}
 	if !reflect.DeepEqual(pending, op) {
 		return fail("conflict", "prepared operation differs")
+	}
+	for _, b := range pending.Before {
+		if h.stoppingTerminals[b.TerminalID] {
+			return fail("stop_pending", "terminal is still stopping")
+		}
 	}
 	select {
 	case <-h.fences[op.OperationID]:

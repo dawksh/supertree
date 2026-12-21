@@ -767,7 +767,7 @@ func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	// "ghost" is not installed: the other tabs must still open, naming it.
-	if err := os.WriteFile(config, []byte("version=1\ntabs=['shell','ghost']\n[programs.ghost]\nrole='custom'\nfresh_argv=['st-test-not-installed']\ncwd='.'\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh','-c','printf \"TREE_%s\\\\n\" \"$(basename \"$PWD\")\"; exec sleep 600']\ncwd='.'\n"), 0600); err != nil {
+	if err := os.WriteFile(config, []byte("version=1\ntabs=['shell','ghost']\n[programs.ghost]\nrole='custom'\nfresh_argv=['st-test-not-installed']\ncwd='.'\n[programs.shell]\nrole='shell'\nfresh_argv=['/bin/sh','-c','printf \"TREE_%s\\\\n\" \"$(basename \"$PWD\")\"; while IFS= read -r line; do echo \"REPLY_$line\"; done']\ncwd='.'\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(base, "native")
@@ -780,7 +780,29 @@ func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
 	t.Setenv("ST_NATIVE_CONFIG", config)
 	t.Setenv("ST_AGENT_TOOLS", "0")
 	entry := filepath.Join(checkout, "st")
-	t.Setenv("ST_ENTRYPOINT", entry)
+	// Hold the real, confirmed shell removal open until the other buffer
+	// has processed input. The read-only guards still run normally.
+	gate := filepath.Join(base, "remove-gate")
+	t.Setenv("ST_TEST_GATE", gate)
+	t.Setenv("ST_TEST_ENTRY", entry)
+	wrapper := filepath.Join(base, "entry")
+	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+case "$*" in
+  "rm feat "*"--native")
+    touch "$ST_TEST_GATE.started"
+    i=0
+    while [ ! -f "$ST_TEST_GATE" ] && [ "$i" -lt 300 ]; do
+      sleep .05
+      i=$((i+1))
+    done
+    [ -f "$ST_TEST_GATE" ] || exit 1
+    ;;
+esac
+exec "$ST_TEST_ENTRY" "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ST_ENTRYPOINT", wrapper)
 	ctx := context.Background()
 	defer func() {
 		_, _ = exec.Command(binary, "native", "daemon", "stop").CombinedOutput()
@@ -834,8 +856,23 @@ func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Confirm removal") })
 	send("\x1b[B")
 	send("\r")
-	nativeAwait(t, func() bool { _, err := os.Stat(tree); return os.IsNotExist(err) })
-	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_repo") })
+	nativeAwait(t, func() bool {
+		_, err := os.Stat(gate + ".started")
+		screen := outer.text()
+		return err == nil && strings.Contains(screen, "TREE_repo") && strings.Contains(screen, "Removing feat")
+	})
+	send("background\r")
+	nativeAwait(t, func() bool {
+		screen := outer.text()
+		return strings.Contains(screen, "REPLY_background") && strings.Contains(screen, "Removing feat")
+	})
+	if err := os.WriteFile(gate, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	nativeAwait(t, func() bool {
+		_, err := os.Stat(tree)
+		return os.IsNotExist(err) && strings.Contains(outer.text(), "Removed repo/feat")
+	})
 	status, err := terminal.Call(ctx, filepath.Join(root, "native-host"), terminal.Request{Op: "hello"})
 	if err != nil {
 		t.Fatal(err)

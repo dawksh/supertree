@@ -540,3 +540,43 @@ func TestNativePartialOpenSavesStartedTabsAndCloseFreesSlots(t *testing.T) {
 		t.Fatal("host admitted more than its bound")
 	}
 }
+
+func TestNativeLaunchChecksOnlyOwningWorktree(t *testing.T) {
+	options, repo := fixture(t)
+	tree := filepath.Join(options.WorktreeRoot, "my checkout")
+	git(t, repo, "worktree", "add", "-q", "-b", "feature", tree)
+	other := workspace.CanonicalPath(t.TempDir())
+	git(t, other, "init", "-q", "-b", "main")
+	if err := os.MkdirAll(options.StateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(options.StateDir, "repos"), []byte(other+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	c, err := core.OpenNative(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	snapshot, _ := c.Snapshot("")
+	if len(snapshot.Workspaces) != 3 {
+		t.Fatalf("expected both repositories and linked worktree: %v", snapshot.Workspaces)
+	}
+	trace := filepath.Join(t.TempDir(), "git-trace")
+	t.Setenv("GIT_TRACE_SETUP", trace)
+	def := terminal.Definition{WorkspaceID: workspace.IDForPath(tree), Executable: "/bin/sh", Args: []string{}, Directory: tree, Environment: map[string]string{}, Columns: 80, Rows: 24}
+	args := core.BufferOpen{WorkspaceID: def.WorkspaceID, Tabs: []core.OpenTab{{Name: "one", Definition: def}, {Name: "two", Definition: def}}}
+	args.Tabs[1].Definition.Directory = other
+	if _, err := callNative(ctx, nativeRegistry(t, c), "buffer.open", args); err == nil || !strings.Contains(err.Error(), "cwd") {
+		t.Fatalf("unsafe second tab not rejected before host contact: %v", err)
+	}
+	data, err := os.ReadFile(trace)
+	if err != nil || !strings.Contains(string(data), tree) || strings.Contains(string(data), other) {
+		t.Fatalf("launch must only scan its repo: %v\n%s", err, data)
+	}
+	after, _ := c.Snapshot("")
+	if len(after.Workspaces) != 3 || after.Sequence != snapshot.Sequence {
+		t.Fatal("preflight changed the reconciled workspace inventory")
+	}
+}

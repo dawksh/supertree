@@ -40,21 +40,21 @@ func processIdentity(pid int) (member, error) {
 	}
 	return member{pid, group, session, f[19]}, nil
 }
-func sessionMembers(session int) ([]member, error) {
+
+func visitProcesses(visit func(member)) error {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var result []member
 	for _, entry := range entries {
 		pid, e := strconv.Atoi(entry.Name())
 		if e != nil {
 			continue
 		}
 		m, e := processIdentity(pid)
-		if e == nil && m.session == session {
-			result = append(result, m)
+		if e == nil {
+			visit(m)
 		}
 	}
-	return result, nil
+	return nil
 }

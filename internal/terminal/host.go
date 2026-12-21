@@ -30,23 +30,23 @@ type journal struct {
 }
 
 type host struct {
-	mu              sync.Mutex // journal/launch serialization; never used by PTY readers.
-	dir             string
-	journal         journal
-	current         map[string]string // terminal ID -> most recent request ID
-	processes       map[string]*process
-	stopping        bool
-	draining        bool
-	unattendedStops map[string]bool // prevents a new writer or mutation of the stopping PTY
-	workers         sync.WaitGroup
-	bindings        map[string]Binding
-	prepared        map[string]Placement
-	fences          map[string]chan struct{}
-	viewClaims      map[string]ViewClaim
-	viewHandles     map[string]net.Conn
-	viewChanges     map[string]bool
-	writerHandles   map[string]*writerHandle
-	writers         map[string]string
+	mu                sync.Mutex // journal/launch serialization; never used by PTY readers.
+	dir               string
+	journal           journal
+	current           map[string]string // terminal ID -> most recent request ID
+	processes         map[string]*process
+	stopping          bool
+	draining          bool
+	stoppingTerminals map[string]bool // prevents a new writer or mutation of the stopping PTY
+	workers           sync.WaitGroup
+	bindings          map[string]Binding
+	prepared          map[string]Placement
+	fences            map[string]chan struct{}
+	viewClaims        map[string]ViewClaim
+	viewHandles       map[string]net.Conn
+	viewChanges       map[string]bool
+	writerHandles     map[string]*writerHandle
+	writers           map[string]string
 	// Private failure-injection seam; production commits the indexed ledger.
 	save     func(string, journal) error
 	ledger   *receiptLedger
@@ -293,7 +293,7 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 	}
 	var retired *process
 	if previous, ok := h.current[l.TerminalID]; ok {
-		if h.unattendedStops[l.TerminalID] {
+		if h.stoppingTerminals[l.TerminalID] {
 			return Info{}, failure("stop_pending", "terminal is still stopping")
 		}
 		r := h.journal.Receipts[previous]
@@ -426,22 +426,7 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 		d := h.diagnostics()
 		return Response{Diagnostics: &d}, false
 	case "activity":
-		active := []Info{}
-		for id, request := range h.current {
-			p := h.processes[id]
-			if p == nil {
-				continue
-			}
-			members, err := p.members()
-			if err != nil {
-				return responseError(failure("programs_unknown", "cannot verify terminal session activity")), false
-			}
-			if len(members) > 0 {
-				active = append(active, h.info(h.journal.Receipts[request]))
-			}
-		}
-		sort.Slice(active, func(i, j int) bool { return active[i].TerminalID < active[j].TerminalID })
-		return Response{Active: active}, false
+		return h.activity(visitProcesses), false
 	case "view.check":
 		if req.Claim == nil || h.viewClaims[req.Claim.Token].WorkspaceID != req.Claim.WorkspaceID || req.Claim.Token == "" {
 			return responseError(failure("stale_view", "writable view claim is required")), false
@@ -456,9 +441,9 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			return responseError(err), false
 		}
 		return Response{Info: &info}, false
-	case "stop.unattended":
-		return h.stopUnattended(req), false
-	case "inspect", "screen", "history", "stop":
+	case "stop", "stop.unattended":
+		return h.stopTerminal(ctx, req), false
+	case "inspect", "screen", "history":
 		r, p, err := h.target(req.Target)
 		if err != nil {
 			return responseError(err), false
@@ -483,18 +468,6 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			}
 			return Response{Screen: &screen}, false
 		}
-		if req.Op == "stop" && p != nil {
-			if h.unattendedStops[r.Info.TerminalID] {
-				return responseError(failure("stop_pending", "terminal is still stopping")), false
-			}
-			if err = p.stop(req.Force); err != nil {
-				return responseError(err), false
-			}
-			r.Info = p.info(r.Info)
-			if err = h.persist(r); err != nil {
-				return responseError(err), false
-			}
-		}
 		info := h.info(r)
 		return Response{Info: &info}, false
 	case "retire":
@@ -518,41 +491,61 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 	}
 }
 
-// stopUnattended starts and returns with h.mu held. Reserve this generation
-// before waiting on signals or PTY output so other writers remain responsive.
-func (h *host) stopUnattended(req Request) Response {
+// stopTerminal starts and returns with h.mu held. Reserve this generation
+// before draining its writer and waiting for signals or final PTY output.
+func (h *host) stopTerminal(ctx context.Context, req Request) Response {
 	r, p, err := h.target(req.Target)
 	if err != nil {
 		return responseError(err)
 	}
 	id := r.Info.TerminalID
-	if h.unattendedStops[id] {
+	if h.stoppingTerminals[id] {
 		return responseError(failure("stop_pending", "terminal is still stopping"))
 	}
-	if h.writers[id] != "" || h.writerHandles[id] != nil || h.placementPending(id) {
-		return responseError(failure("writer_busy", "a human owns this terminal or is moving it"))
-	}
-	location := h.bindings[id].Location.WorkspaceID
-	for _, view := range h.viewClaims {
-		if view.WorkspaceID == location || view.WorkspaceID == r.Info.WorkspaceID {
-			return responseError(failure("writer_busy", "a human owns the terminal's workspace view"))
+	unattended := req.Op == "stop.unattended"
+	if unattended {
+		if h.writers[id] != "" || h.writerHandles[id] != nil || h.placementPending(id) {
+			return responseError(failure("writer_busy", "a human owns this terminal or is moving it"))
+		}
+		location := h.bindings[id].Location.WorkspaceID
+		for _, view := range h.viewClaims {
+			if view.WorkspaceID == location || view.WorkspaceID == r.Info.WorkspaceID {
+				return responseError(failure("writer_busy", "a human owns the terminal's workspace view"))
+			}
 		}
 	}
 	if p == nil {
 		info := h.info(r)
 		return Response{Info: &info}
 	}
-	if h.unattendedStops == nil {
-		h.unattendedStops = make(map[string]bool)
+	if h.stoppingTerminals == nil {
+		h.stoppingTerminals = make(map[string]bool)
 	}
-	h.unattendedStops[id] = true
+	h.stoppingTerminals[id] = true
+	var waits []<-chan struct{}
+	if writer := h.writerHandles[id]; writer != nil {
+		delete(h.writers, id)
+		writer.conn.Close()
+		waits = append(waits, writer.done)
+	}
 	h.mu.Unlock()
-	err = p.stop(false)
+	if err = waitReaders(ctx, waits); err == nil {
+		err = p.stop(req.Force && !unattended)
+	}
 	h.mu.Lock()
-	delete(h.unattendedStops, id)
+	delete(h.stoppingTerminals, id)
 	if err != nil {
 		return responseError(err)
 	}
+	// An exit notification may already have updated the durable receipt.
+	latest, current, err := h.target(req.Target)
+	if err != nil {
+		return responseError(err)
+	}
+	if current != p || latest.Info.RequestID != r.Info.RequestID {
+		return responseError(failure("stale_generation", "terminal changed while stopping"))
+	}
+	r = latest
 	r.Info = p.info(r.Info)
 	if err := h.persist(r); err != nil {
 		return responseError(err)
@@ -577,7 +570,7 @@ func (h *host) retire(t *Target) error {
 		return err
 	}
 	id := r.Info.TerminalID
-	if h.unattendedStops[id] {
+	if h.stoppingTerminals[id] {
 		return failure("stop_pending", "terminal is still stopping")
 	}
 	if p != nil {

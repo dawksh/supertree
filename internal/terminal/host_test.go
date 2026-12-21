@@ -650,3 +650,68 @@ func TestHostControlAvailableWithFullStreamPool(t *testing.T) {
 		return true
 	})
 }
+
+func activityHost(n int) *host {
+	h := &host{current: map[string]string{}, processes: map[string]*process{}, journal: journal{Receipts: map[string]receipt{}}}
+	for i := 1; i <= n; i++ {
+		id := fmt.Sprintf("terminal_%d", i)
+		h.current[id] = id
+		h.journal.Receipts[id] = receipt{Info: Info{TerminalID: id, RequestID: id}}
+		h.processes[id] = &process{cmd: &exec.Cmd{Process: &os.Process{Pid: i}}}
+	}
+	return h
+}
+
+func TestActivitySharesScanAndPinsLeaders(t *testing.T) {
+	h := activityHost(4)
+	h.processes["terminal_3"].reaped = true
+	scans := 0
+	h.mu.Lock()
+	r := h.activity(func(visit func(member)) error {
+		scans++
+		if !h.mu.TryLock() {
+			t.Error("activity blocked unrelated writers")
+		} else {
+			h.mu.Unlock()
+		}
+		for id, p := range h.processes {
+			if !p.reaped && p.sessionMu.TryLock() {
+				p.sessionMu.Unlock()
+				t.Errorf("%s leader not pinned", id)
+			}
+		}
+		for _, sid := range []int{4, 1, 1, 3, 99} {
+			visit(member{session: sid})
+		}
+		return nil
+	})
+	h.mu.Unlock()
+	if scans != 1 || r.Error != nil || len(r.Active) != 2 || r.Active[0].TerminalID != "terminal_1" || r.Active[1].TerminalID != "terminal_4" {
+		t.Fatalf("%d scans, activity %+v, error %v", scans, r.Active, r.Error)
+	}
+	h.mu.Lock()
+	r = h.activity(func(visit func(member)) error {
+		h.mu.Lock()
+		delete(h.processes, "terminal_1")
+		h.mu.Unlock()
+		return nil
+	})
+	h.mu.Unlock()
+	if r.Error == nil || r.Error.Code != "programs_unknown" {
+		t.Fatalf("inventory changed during scan: %+v", r)
+	}
+}
+
+func BenchmarkActivity(b *testing.B) {
+	for _, count := range []int{1, 16} {
+		b.Run(fmt.Sprintf("%d-terminals", count), func(b *testing.B) {
+			h := activityHost(count)
+			for b.Loop() {
+				reply, _ := h.handle(context.Background(), Request{Op: "activity"})
+				if reply.Error != nil {
+					b.Fatal(reply.Error)
+				}
+			}
+		})
+	}
+}

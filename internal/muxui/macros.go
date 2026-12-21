@@ -544,7 +544,7 @@ func (u *workspaceUI) executeWorkflow(req *workflowRequest) error {
 		var a workflow.OpenArgs
 		_ = json.Unmarshal(req.call.Args, &a)
 		w, ok := u.workspaces[a.WorkspaceID]
-		if !ok || w.State == "missing" {
+		if !ok || w.State == "missing" || w.ID == u.removingID {
 			return fmt.Errorf("workspace is unavailable")
 		}
 		req.result = workflow.TreeResult{WorkspaceID: w.ID, Path: w.Path}
