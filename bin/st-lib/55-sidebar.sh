@@ -344,7 +344,8 @@ sidebar_poll_start() {
 }
 
 # One refresher per tmux server. The tree list (git) is slow, so it reloads only
-# when the session list changes or every 30s; agent states refresh every 2s.
+# when the session list changes or every 30s. Agent states refresh every 2s,
+# slowing to at most 8s while no client is attached and no agent is active.
 cmd_sidebar_poll() {
   local lock="$ST_SIDEBAR_DIR/poll.lock" pid trees='' live last_live='' idle=0 rows='' old='' tmp code
   local self format panes plan kind target arg rest active known last_active='' attached managed
@@ -390,6 +391,9 @@ cmd_sidebar_poll() {
       esac
     done <<< "$plan"
     if [ "$live" != "$last_live" ] || [ "$SECONDS" -ge "$next_trees" ] || [ -e "$ST_SIDEBAR_DIR/stale" ]; then
+      # A scan that was running when a tree was removed can publish that tree
+      # after the removal cleared the snapshot. Drop it before unmasking.
+      [ ! -e "$ST_SIDEBAR_DIR/stale" ] || rm -f "$ST_SIDEBAR_DIR/trees-v1"
       rm -f "$ST_SIDEBAR_DIR/stale"
       if trees=$(list_trees --live-sessions "$live"); then
         sidebar_cache_trees "$trees"

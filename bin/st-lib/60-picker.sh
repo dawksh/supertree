@@ -390,7 +390,8 @@ cmd_go() {
   dir=$(printf '%s' "$sel" | cut -f2)
   [ "$dir" != +new ] || { pick_new; return; }
   sess=$(printf '%s' "$sel" | cut -f3)
-  if [ -n "$cached" ]; then
+  # A later refresh can read a snapshot that was missing when the picker opened.
+  if [ "${ST_PICKER_ROWS+x}" != x ] && [ -z "$query" ]; then
     picker_check_selection "$cached" "$sess" "$dir" || die "tree changed while the picker was open; reopen the picker"
   fi
   build_session "$sess" "$dir"
