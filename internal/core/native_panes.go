@@ -523,7 +523,7 @@ func (c *Core) paneOperation(ctx context.Context, kind string, args PaneArgs) (B
 }
 
 func (c *Core) checkNativeLaunchCapacity(ctx context.Context, host terminal.Status) error {
-	limit := terminal.MaxTerminals
+	limits := terminal.DefaultCapacity()
 	if slices.Contains(host.Capabilities, "host-capacity-v1") {
 		capacity, err := terminal.Call(ctx, c.terminalDir(), terminal.Request{Op: "capacity", Epoch: host.Epoch})
 		if err != nil {
@@ -532,12 +532,9 @@ func (c *Core) checkNativeLaunchCapacity(ctx context.Context, host terminal.Stat
 		if capacity.Capacity == nil {
 			return &command.Error{Code: "invalid_state", Message: "host returned no capacity"}
 		}
-		limit = capacity.Capacity.Terminals
+		limits = *capacity.Capacity
 	}
-	if len(host.Terminals) >= limit {
-		return &command.Error{Code: "resource_limit", Message: fmt.Sprintf("host retains %d terminal IDs; explicitly retire a hidden stopped terminal to release a slot", limit)}
-	}
-	return nil
+	return limits.CheckNewTerminal(len(host.Terminals))
 }
 
 func (c *Core) applyPlacement(ctx context.Context, id string, op placementOperation, revision int64, epoch string) (Buffers, error) {

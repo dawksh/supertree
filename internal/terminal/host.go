@@ -54,8 +54,12 @@ type host struct {
 }
 
 func loadHost(dir string) (*host, error) {
+	return loadHostWithLimit(dir, 0)
+}
+
+func loadHostWithLimit(dir string, limit int) (*host, error) {
 	h := &host{dir: dir, current: map[string]string{}, processes: map[string]*process{}, writers: map[string]string{}, bindings: map[string]Binding{}, prepared: map[string]Placement{}, fences: map[string]chan struct{}{}, viewClaims: map[string]ViewClaim{}, viewHandles: map[string]net.Conn{}, viewChanges: map[string]bool{}, writerHandles: map[string]*writerHandle{}}
-	capacity, err := readCapacity(dir)
+	capacity, err := StartupCapacity(dir, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -230,6 +234,11 @@ func (h *host) inventory() Status {
 func (h *host) persist(r receipt) error {
 	h.journal.Receipts[r.Launch.RequestID] = r
 	if err := h.save(h.dir, h.journal); err != nil {
+		// The ledger checks disk usage before commit. Only the initial reservation
+		// can be reported as a definitive refusal, before any child could start.
+		if r.Info.State == "starting" && responseError(err).Error.Code == "resource_limit" {
+			return err
+		}
 		return failure("receipt_uncertain", "could not persist terminal outcome; inspect inventory before retrying")
 	}
 	return nil
@@ -319,8 +328,8 @@ func (h *host) ensure(ctx context.Context, l Launch, restart bool) (Info, error)
 		}
 	} else if restart || l.Generation != 1 {
 		return Info{}, failure("conflict", "new terminals start at generation 1")
-	} else if len(h.current) >= h.capacity.Terminals || int64(len(h.current)+1)*ReservationBytes > h.capacity.MemoryMiB<<20 {
-		return Info{}, failure("resource_limit", "terminal namespace reservation budget reached")
+	} else if err := h.capacity.CheckNewTerminal(len(h.current)); err != nil {
+		return Info{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return Info{}, err

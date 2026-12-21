@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
+
+const TerminalCeiling = 128
 
 // Capacity is frozen when a host starts. Reservations bound admission, not OS
 // RSS or child memory. Existing loaded hosts retain their original capacity.
@@ -49,7 +52,7 @@ func HostCapacity(ctx context.Context, dir string) (Capacity, error) {
 }
 
 func (c Capacity) validate() error {
-	if c.Version != 1 || c.Terminals < 1 || c.Terminals > 128 || c.MemoryMiB < 64 || c.MemoryMiB > 8192 || c.Receipts < 128 || c.Receipts > MaxReceipts || c.LedgerMiB < 8 || c.LedgerMiB > 512 {
+	if c.Version != 1 || c.Terminals < 1 || c.Terminals > TerminalCeiling || c.MemoryMiB < 64 || c.MemoryMiB > 8192 || c.Receipts < 128 || c.Receipts > MaxReceipts || c.LedgerMiB < 8 || c.LedgerMiB > 512 {
 		return failure("invalid_arguments", "capacity requires version 1, 1..128 terminals, 64..8192 memory MiB, 128..4096 receipts and 8..512 ledger MiB")
 	}
 	return nil
@@ -69,6 +72,43 @@ func readCapacity(dir string) (Capacity, error) {
 		return c, failure("invalid_state", "invalid host capacity file")
 	}
 	return c, c.validate()
+}
+
+// StartupCapacity applies a native client's optional override only for this
+// startup. Low-level host commands continue to use the saved namespace quotas.
+func StartupCapacity(dir string, limit int) (Capacity, error) {
+	dir, err := privateDir(dir, false)
+	if err != nil {
+		return Capacity{}, err
+	}
+	if err = testScope(dir); err != nil {
+		return Capacity{}, err
+	}
+	c, err := readCapacity(dir)
+	if err != nil {
+		return Capacity{}, err
+	}
+	if limit != 0 {
+		c.Terminals = limit
+		c.MemoryMiB = int64(limit) * ReservationBytes >> 20
+	}
+	return c, c.validate()
+}
+
+// CheckNewTerminal is shared by client preflight and authoritative admission.
+// Restarts reuse an existing reservation.
+func (c Capacity) CheckNewTerminal(retained int) error {
+	if retained >= c.Terminals {
+		msg := fmt.Sprintf("host retains %d terminal IDs; release a hidden stopped terminal", c.Terminals)
+		if c.Terminals < TerminalCeiling {
+			msg += " or raise host.max_terminals (host restart required)"
+		}
+		return failure("resource_limit", msg)
+	}
+	if int64(retained+1)*ReservationBytes > c.MemoryMiB<<20 {
+		return failure("resource_limit", fmt.Sprintf("terminal memory reservation limit reached (%d MiB); release a hidden stopped terminal or increase the host memory budget", c.MemoryMiB))
+	}
+	return nil
 }
 
 // ConfigureCapacity never changes a loaded host or stops programs. Both host
@@ -100,6 +140,17 @@ func ConfigureCapacity(ctx context.Context, dir string, c Capacity) error {
 			return failure("host_busy", "capacity changes require a stopped host; drain and stop its programs explicitly first")
 		}
 	}
+	if err = checkInventory(dir, c); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(c)
+	return atomicPrivateFile(dir, "capacity.json", b)
+}
+
+func checkInventory(dir string, c Capacity) error {
 	j, err := readJournalFor(dir, &c)
 	if err != nil {
 		return err
@@ -111,16 +162,12 @@ func ConfigureCapacity(ctx context.Context, dir string, c Capacity) error {
 		}
 	}
 	if len(retained) > c.Terminals || int64(len(retained))*ReservationBytes > c.MemoryMiB<<20 {
-		return failure("resource_limit", "capacity is smaller than the retained inventory")
+		return failure("resource_limit", fmt.Sprintf("host capacity cannot fit %d retained terminal IDs; restore host.max_terminals to at least %d and check the memory budget", len(retained), len(retained)))
 	}
-	if count, err := receiptCountFor(dir, &c); err != nil {
-		return err
-	} else if count > c.Receipts {
+	// For indexed journals connectLedger already checked the entire history.
+	// Legacy journals hold the full history in memory.
+	if len(j.Receipts) > c.Receipts {
 		return failure("resource_limit", "receipt quota is smaller than existing replay history")
 	}
-	if err = ctx.Err(); err != nil {
-		return err
-	}
-	b, _ := json.Marshal(c)
-	return atomicPrivateFile(dir, "capacity.json", b)
+	return nil
 }

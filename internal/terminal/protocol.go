@@ -63,6 +63,11 @@ func responseError(err error) Response {
 // context is unrelated to this process. Explicit shutdown/context cancellation
 // stops this host's own terminal sessions before releasing its namespace lock.
 func ServeReady(ctx context.Context, dir string, ready func()) error {
+	return ServeReadyWithLimit(ctx, dir, 0, ready)
+}
+
+// ServeReadyWithLimit accepts an optional per-epoch terminal limit.
+func ServeReadyWithLimit(ctx context.Context, dir string, limit int, ready func()) error {
 	dir, err := privateDir(dir, true)
 	if err != nil {
 		return err
@@ -75,7 +80,7 @@ func ServeReady(ctx context.Context, dir string, ready func()) error {
 		return err
 	}
 	defer endpoint.Close()
-	h, err := loadHost(dir)
+	h, err := loadHostWithLimit(dir, limit)
 	if err != nil {
 		return err
 	}
@@ -84,7 +89,10 @@ func ServeReady(ctx context.Context, dir string, ready func()) error {
 	defer cancel()
 	var clients sync.WaitGroup
 	// Limit active connections even when a peer stops before sending hello.
-	slots := make(chan struct{}, 32)
+	// Allow a pane and a view per terminal. Keep separate headroom for
+	// control calls even when every stream slot is occupied.
+	streams := make(chan struct{}, max(32, 2*h.capacity.Terminals))
+	slots := make(chan struct{}, cap(streams)+8)
 	go func() { <-ctx.Done(); _ = endpoint.Listener.Close() }()
 	defer func() { cancel(); clients.Wait() }()
 	if ready != nil {
@@ -124,6 +132,15 @@ func ServeReady(ctx context.Context, dir string, ready func()) error {
 					return
 				}
 				hello = true
+				if req.Op == "view" || req.Op == "attach" {
+					select {
+					case streams <- struct{}{}:
+						defer func() { <-streams }()
+					default:
+						_ = writeFrame(conn, responseError(failure("resource_limit", "terminal stream limit reached; detach an unused view")))
+						return
+					}
+				}
 				if req.Op == "view" {
 					h.serveView(ctx, conn, req)
 					return

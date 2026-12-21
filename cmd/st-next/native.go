@@ -292,15 +292,26 @@ type nativeOpenOptions struct {
 	readOnly, takeover, last, resume, bare bool
 }
 
+// Native opens and launch-capable grants use the same trusted config path.
+// The host receives only the limit, never the recipe file or its contents.
+func startNativeHost(ctx context.Context, dir, configPath string) (terminal.Status, nativeconfig.Config, error) {
+	config, err := nativeconfig.Load(configPath)
+	if err != nil {
+		return terminal.Status{}, config, err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return terminal.Status{}, config, err
+	}
+	host, err := terminal.StartHostWithLimit(ctx, dir, executable, int(config.Host.MaxTerminals))
+	return host, config, err
+}
+
 // nativeOpen starts the host, starts the configured tabs the first time a
 // worktree is opened, and attaches. Reopening never launches a second set.
 func nativeOpen(ctx context.Context, options workspace.Options, socket string, open nativeOpenOptions) error {
-	executable, err := os.Executable()
-	if err != nil {
-		return err
-	}
 	hostDir := filepath.Join(options.StateDir, "native-host")
-	host, err := terminal.StartHost(ctx, hostDir, executable)
+	host, config, err := startNativeHost(ctx, hostDir, open.config)
 	if err != nil {
 		return err
 	}
@@ -334,7 +345,7 @@ func nativeOpen(ctx context.Context, options workspace.Options, socket string, o
 	if !open.readOnly {
 		// A partial open saved the tabs that started; attach so they stay
 		// reachable, and leave the reason in the scrollback after detaching.
-		if saved, err = ensureNativeBuffer(ctx, options, socket, target, open.config, open.resume); muxui.IsPartialOpen(err) {
+		if saved, err = ensureNativeBuffer(ctx, options, socket, target, config, open.resume); muxui.IsPartialOpen(err) {
 			fmt.Fprintf(os.Stderr, "st native: %v\n", err)
 		} else if err != nil {
 			return err
@@ -366,11 +377,7 @@ func openTarget(workspaces []workspace.Workspace, id, directory string) (workspa
 	return best, best.ID != ""
 }
 
-func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, configPath string, resume bool) (bool, error) {
-	config, err := nativeconfig.Load(configPath)
-	if err != nil {
-		return false, err
-	}
+func ensureNativeBuffer(ctx context.Context, options workspace.Options, socket string, target workspace.Workspace, config nativeconfig.Config, resume bool) (bool, error) {
 	if !resume && config.ResumeAgent() != "" {
 		resume = muxui.WasRecent(options.StateDir, target.ID)
 	}

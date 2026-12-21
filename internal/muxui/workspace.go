@@ -474,6 +474,9 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 		u.workspaces[w.ID] = w
 	}
 	u.keys = keys
+	if config.Host.MaxTerminals != 0 {
+		u.message = u.hostLimitNotice()
+	}
 	u.initWorkflows()
 	theme := uitheme.Named(config.ThemeName())
 	u.theme = &theme

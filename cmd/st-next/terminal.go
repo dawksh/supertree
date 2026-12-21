@@ -7,6 +7,7 @@ import (
 	"flag"
 	"io"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/dawksh/supertree/internal/command"
@@ -24,13 +25,20 @@ func decodeTerminalJSON(b []byte, value any) error {
 }
 
 func terminalHostRole(ctx context.Context, args []string) error {
-	if len(args) != 1 {
+	limit := 0
+	if len(args) == 2 {
+		var err error
+		limit, err = strconv.Atoi(args[1])
+		if err != nil || limit < 1 || limit > terminal.TerminalCeiling {
+			return &command.Error{Code: "invalid_arguments", Message: "invalid terminal host limit"}
+		}
+	} else if len(args) != 1 {
 		return &command.Error{Code: "invalid_arguments", Message: "terminal host requires one private namespace"}
 	}
 	unix.CloseOnExec(3)
 	lock := os.NewFile(3, "terminal-startup.lock")
 	defer lock.Close()
-	return terminal.ServeReady(ctx, args[0], func() { lock.Close() })
+	return terminal.ServeReadyWithLimit(ctx, args[0], limit, func() { lock.Close() })
 }
 
 func terminalCommand(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {

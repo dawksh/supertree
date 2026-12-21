@@ -311,10 +311,33 @@ Chrome uses the shared Supertree theme and textual focus/status cues;
 immediately. Optional pane motion briefly highlights a pane outline, shared
 divider or heading after its screen is ready. Typing, another action or resizing
 clears the cue.
-Plain and `NO_COLOR` modes use immediate feedback. By default the host retains at most
+Plain and `NO_COLOR` modes use immediate feedback.
+
+### Terminal capacity
+
+By default the host retains at most
 24 terminal IDs, including stopped programs, and 4,096 historical launch receipts.
-A stopped host can be configured for up to 128 retained terminals; admission also
-requires sufficient memory reservation (see [host capacity](native-runtime.md#capacity-and-dependencies)).
+To change the terminal limit, add this section to your native TOML configuration.
+
+```toml
+[host]
+max_terminals = 48
+```
+
+Choose an integer from 1 through 128. The next native open, new worktree
+open or launch-capable agent grant that starts the host reserves 64 MiB per
+terminal. This overrides the saved terminal and memory limits for that run.
+The saved receipt and disk quotas still apply. Removing the key restores the
+saved namespace settings on the next start, or the defaults on a fresh host.
+Low-level `terminal host start` uses the saved settings directly.
+
+Reload reports a pending change. Reopening, reloading and restarting the
+control daemon leave a running terminal host and its programs alone. To apply
+a change, finish your programs, explicitly stop the [terminal host](native-runtime.md#capacity-and-dependencies)
+and reopen natively. A limit below the retained inventory blocks startup.
+Restore a sufficient limit, then release unused stopped terminals before
+lowering it. Remove the key before using a client that predates this option.
+
 Removing a worktree frees its terminals' live slots and screens; receipts remain
 to reject delayed duplicate launches. Exhausting the receipt bound fails closed
 for new starts while existing programs remain usable. Placement

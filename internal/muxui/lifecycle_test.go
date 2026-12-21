@@ -594,3 +594,44 @@ func TestSplitResumeRequiresConfirmationAndWritableView(t *testing.T) {
 		t.Fatal("read-only client could start a resume")
 	}
 }
+
+func TestReloadReportsPendingHostLimit(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.hostDir = filepath.Join(t.TempDir(), "host")
+	u.configPath = filepath.Join(t.TempDir(), "settings.toml")
+	ctx, cancel := context.WithCancel(context.Background())
+	u.ctx = ctx
+	done := make(chan error, 1)
+	ready := make(chan struct{})
+	go func() { done <- terminal.ServeReadyWithLimit(ctx, u.hostDir, 40, func() { close(ready) }) }()
+	select {
+	case err := <-done:
+		cancel()
+		t.Fatal(err)
+	case <-ready:
+	}
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	hello, err := terminal.Call(ctx, u.hostDir, terminal.Request{Op: "hello"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.data.Host = *hello.Status
+	for _, tc := range []struct{ toml, notice string }{
+		{"[host]\nmax_terminals=40", "Config reloaded"},
+		{"[host]\nmax_terminals=64", "restart required for host.max_terminals 64 (live 40)"},
+		{"", "restart required for host.max_terminals 24 (live 40)"},
+	} {
+		if err := os.WriteFile(u.configPath, []byte("version=1\n"+tc.toml), 0600); err != nil {
+			t.Fatal(err)
+		}
+		u.dispatch("config.reload")
+		if !strings.Contains(u.message, tc.notice) {
+			t.Fatalf("%q: %q", tc.toml, u.message)
+		}
+	}
+}

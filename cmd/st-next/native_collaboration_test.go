@@ -39,6 +39,8 @@ func TestNativeCollaborationThroughMCPAndHumanWorkspace(t *testing.T) {
 	write(legacy, "")
 	write(config, `version = 1
 tabs = ["shell"]
+[host]
+max_terminals = 40
 [programs.shell]
 role = "shell"
 fresh_argv = ["/bin/sh", "-c", "printf 'HUMAN_SHELL_READY\\n'; exec sleep 600"]
@@ -105,6 +107,9 @@ ST_POST_CREATE='
 	}
 	credential := filepath.Join(base, "grant")
 	grantRaw := run(binary, repo, "native", "agent", "grant", "--grant-file", credential, "--allow", "inspect,create,launch,handoff,cancel,output,scratchpad-read,activity", "--recipes", "worker")
+	if capacity, err := terminal.HostCapacity(ctx, dir); err != nil || capacity.Terminals != 40 {
+		t.Fatalf("launch grant host capacity = %+v, %v", capacity, err)
+	}
 	var grant struct {
 		ID          string
 		WorkspaceID string `json:"workspace_id"`

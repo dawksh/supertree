@@ -231,7 +231,7 @@ func openReceiptLedger(dir string, c Capacity) (*receiptLedger, error) {
 	}
 	_ = json.Unmarshal(marker, &header)
 	if header.Version == 2 {
-		if _, err = readJournal(dir); err != nil {
+		if _, err = readJournalFor(dir, &c); err != nil {
 			return nil, err
 		}
 		return connectLedger(dir, true, c)
@@ -453,7 +453,9 @@ func (l *receiptLedger) current() (journal, error) {
 		}
 		copy(r.Fingerprint[:], fp)
 		r.Launch.RequestID, r.Launch.TerminalID, r.Launch.Generation = id, r.Info.TerminalID, r.Info.Generation
-		if r.Launch.Definition.Validate() != nil || fingerprint(r.Launch) != r.Fingerprint || len(j.Receipts) >= l.capacity.Terminals {
+		// A prior native override may exceed the saved namespace capacity.
+		// Inspect up to the hard bound so diagnostics and shrink checks still work.
+		if r.Launch.Definition.Validate() != nil || fingerprint(r.Launch) != r.Fingerprint || len(j.Receipts) >= TerminalCeiling {
 			return j, failure("invalid_state", "current receipt definition or inventory differs")
 		}
 		j.Receipts[id] = r
@@ -461,9 +463,7 @@ func (l *receiptLedger) current() (journal, error) {
 	return j, rows.Err()
 }
 
-func receiptCount(dir string) (int, error) { return receiptCountFor(dir, nil) }
-
-func receiptCountFor(dir string, proposed *Capacity) (int, error) {
+func receiptCount(dir string) (int, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "receipts.json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
@@ -479,14 +479,9 @@ func receiptCountFor(dir string, proposed *Capacity) (int, error) {
 		j, err := readLegacyJournal(dir)
 		return len(j.Receipts), err
 	}
-	c := DefaultCapacity()
-	if proposed != nil {
-		c = *proposed
-	} else {
-		c, err = readCapacity(dir)
-		if err != nil {
-			return 0, err
-		}
+	c, err := readCapacity(dir)
+	if err != nil {
+		return 0, err
 	}
 	l, err := connectLedger(dir, false, c)
 	if err != nil {

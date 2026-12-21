@@ -130,6 +130,9 @@ func TestReservationBudgetRejectsNewLaunchButKeepsExistingProgram(t *testing.T) 
 	extra := testLaunch(dir, "over-budget", "exit 0")
 	_, err = h.ensure(context.Background(), extra, false)
 	assertCode(t, err, "resource_limit")
+	if !strings.Contains(err.Error(), "64 MiB") || strings.Contains(err.Error(), "max_terminals") {
+		t.Fatalf("wrong quota reported: %v", err)
+	}
 	if h.processes["preserved"].cmd.Process.Pid != info.PID {
 		t.Fatal("budget denial replaced existing program")
 	}

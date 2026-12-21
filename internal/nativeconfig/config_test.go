@@ -264,3 +264,29 @@ func TestFromLegacyKeepsOrderAndShellStrings(t *testing.T) {
 		t.Fatal("imported a window without its ST_TAB command")
 	}
 }
+
+func TestHostTerminalLimit(t *testing.T) {
+	for _, value := range []string{"0", "-1", "129", "1.5", "'24'", "false"} {
+		_, err := Decode(strings.NewReader("version=1\n[host]\nmax_terminals=" + value + "\n"))
+		if err == nil || !strings.Contains(err.Error(), "line 3") || !strings.Contains(err.Error(), "host.max_terminals") {
+			t.Errorf("%s: %v", value, err)
+		}
+	}
+	for _, suffix := range []string{"", "[host]\nmax_terminals=1", "host.max_terminals=128"} {
+		cfg, err := Decode(strings.NewReader("version=1\n" + suffix))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, err := cfg.Effective()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if suffix == "" && strings.Contains(text, "[host]") {
+			t.Fatal("unset host settings emitted for older clients")
+		}
+		parsed, err := Decode(strings.NewReader(text))
+		if err != nil || parsed.Host != cfg.Host || (suffix != "") != (cfg.Host.MaxTerminals != 0) {
+			t.Fatalf("limit did not round trip: %s %v", text, err)
+		}
+	}
+}

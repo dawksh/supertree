@@ -288,6 +288,39 @@ func (u *workspaceUI) shellTask(message string, task func() (core.NativeSession,
 	}
 }
 
+// A config change must never stop or replace a loaded host. Compare the
+// desired reservation too, since a namespace can have a lower memory budget.
+func (u *workspaceUI) hostLimitNotice() string {
+	if u.hostDir == "" {
+		return ""
+	}
+	limit := int(u.config.Host.MaxTerminals)
+	if !slices.Contains(u.data.Host.Capabilities, "host-capacity-v1") {
+		if limit != 0 {
+			return "Host restart required to apply host.max_terminals with this version"
+		}
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(u.ctx, 250*time.Millisecond)
+	defer cancel()
+	response, err := terminal.Call(ctx, u.hostDir, terminal.Request{Op: "capacity", Epoch: u.data.Host.Epoch})
+	if err != nil || response.Capacity == nil {
+		return "Could not verify the live host limit. Changes apply at next host start"
+	}
+	desired, err := terminal.StartupCapacity(u.hostDir, limit)
+	if err != nil {
+		return "Cannot read saved host capacity. Live host unchanged"
+	}
+	live := response.Capacity
+	if desired.Terminals != live.Terminals || desired.MemoryMiB != live.MemoryMiB {
+		if desired.Terminals == live.Terminals {
+			return "Host restart required to apply the terminal memory reservation"
+		}
+		return fmt.Sprintf("Host restart required for host.max_terminals %d (live %d)", desired.Terminals, live.Terminals)
+	}
+	return ""
+}
+
 func (u *workspaceUI) reloadConfig() {
 	config, err := nativeconfig.Load(u.configPath)
 	if err == nil {
@@ -300,6 +333,9 @@ func (u *workspaceUI) reloadConfig() {
 				u.sidebarFocused = u.sidebarFocused && u.sidebarVisible
 			}
 			u.message = "Config reloaded; recipe changes apply to future starts"
+			if notice := u.hostLimitNotice(); notice != "" {
+				u.message = notice + " · config reloaded"
+			}
 			u.reconcile()
 			return
 		}

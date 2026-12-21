@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -39,6 +40,12 @@ func Running(dir string) (bool, error) {
 // StartHost is explicit. A startup lock is inherited by the host so killing the
 // initiating CLI cannot cause a second contender to launch a competing host.
 func StartHost(ctx context.Context, dir, executable string) (Status, error) {
+	return StartHostWithLimit(ctx, dir, executable, 0)
+}
+
+// StartHostWithLimit never resizes a live host. The first starter holding the
+// namespace lock chooses the limit for this epoch.
+func StartHostWithLimit(ctx context.Context, dir, executable string, limit int) (Status, error) {
 	dir, err := privateDir(dir, true)
 	if err != nil {
 		return Status{}, err
@@ -75,12 +82,25 @@ func StartHost(ctx context.Context, dir, executable string) (Status, error) {
 	} else if live {
 		return Status{}, failure("host_busy", "a host owns the namespace but is not answering; inspect it without replacing programs")
 	}
+	capacity, err := StartupCapacity(dir, limit)
+	if err != nil {
+		return Status{}, err
+	}
+	if err = checkInventory(dir, capacity); err != nil {
+		return Status{}, err
+	}
+	if err = ctx.Err(); err != nil {
+		return Status{}, err
+	}
 	log, err := openPrivate(filepath.Join(dir, "host.log"), unix.O_CREAT|unix.O_APPEND|unix.O_WRONLY)
 	if err != nil {
 		return Status{}, err
 	}
 	defer log.Close()
 	child := exec.Command(executable, "_terminal-host", dir)
+	if limit != 0 {
+		child.Args = append(child.Args, strconv.Itoa(limit))
+	}
 	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	child.ExtraFiles = []*os.File{lock}
 	child.Stdout, child.Stderr = log, log
