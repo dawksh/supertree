@@ -62,7 +62,11 @@ const (
 	lastBasicColor  = firstBasicColor + 15
 )
 
-func encodeColor(c color.Color, styled bool) (*color.RGBA, uint16) {
+// Store true colours in frame-owned arrays. A plane is allocated only
+// when a cell needs RGB, never for default or negotiated palette colours.
+type colorPlane []color.RGBA
+
+func (plane *colorPlane) put(i, size int, c color.Color, styled bool) (*color.RGBA, uint16) {
 	if styled {
 		switch v := c.(type) {
 		case ansi.IndexedColor:
@@ -74,37 +78,62 @@ func encodeColor(c color.Color, styled bool) (*color.RGBA, uint16) {
 	if c == nil {
 		return nil, 0
 	}
+	if *plane == nil {
+		*plane = make(colorPlane, size)
+	}
 	r, g, b, a := c.RGBA()
-	return &color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), uint8(a >> 8)}, 0
+	value := &(*plane)[i]
+	*value = color.RGBA{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8), uint8(a >> 8)}
+	return value, 0
 }
 
-func decodeColor(rgb *color.RGBA, index uint16) color.Color {
+func decodeColor(rgb *color.RGBA, index uint16, live bool) color.Color {
 	switch {
 	case index >= 1 && index < firstBasicColor:
 		return ansi.IndexedColor(index - 1)
 	case index >= firstBasicColor && index <= lastBasicColor:
 		return ansi.BasicColor(index - firstBasicColor)
+	case rgb != nil && live:
+		return rgb
 	case rgb != nil:
 		return *rgb
 	}
 	return nil
 }
 
+type styleEncoder struct {
+	fg, bg, underline colorPlane
+	size              int
+	styled            bool
+}
+
 func encodeStyle(s uv.Style, styled bool) Cell {
+	// A history span owns its own colours independently of live frames.
+	encoder := styleEncoder{size: 1, styled: styled}
+	return encoder.cell(0, s)
+}
+
+func (e *styleEncoder) cell(i int, s uv.Style) Cell {
 	c := Cell{Attrs: s.Attrs, Underline: uint8(s.Underline)}
-	c.FG, c.FGIndex = encodeColor(s.Fg, styled)
-	c.BG, c.BGIndex = encodeColor(s.Bg, styled)
-	c.UnderlineColor, c.UnderlineIndex = encodeColor(s.UnderlineColor, styled)
+	c.FG, c.FGIndex = e.fg.put(i, e.size, s.Fg, e.styled)
+	c.BG, c.BGIndex = e.bg.put(i, e.size, s.Bg, e.styled)
+	c.UnderlineColor, c.UnderlineIndex = e.underline.put(i, e.size, s.UnderlineColor, e.styled)
 	return c
 }
 
-func (c Cell) Style() uv.Style {
+func (c Cell) Style() uv.Style { return c.style(false) }
+
+// LiveStyle borrows immutable RGB pointers to avoid boxing a colour per
+// painted cell. History uses Style so equal spans compare by colour value.
+func (c Cell) LiveStyle() uv.Style { return c.style(true) }
+
+func (c Cell) style(live bool) uv.Style {
 	return uv.Style{
 		Attrs:          c.Attrs,
 		Underline:      uv.Underline(c.Underline),
-		Fg:             decodeColor(c.FG, c.FGIndex),
-		Bg:             decodeColor(c.BG, c.BGIndex),
-		UnderlineColor: decodeColor(c.UnderlineColor, c.UnderlineIndex),
+		Fg:             decodeColor(c.FG, c.FGIndex, live),
+		Bg:             decodeColor(c.BG, c.BGIndex, live),
+		UnderlineColor: decodeColor(c.UnderlineColor, c.UnderlineIndex, live),
 	}
 }
 
@@ -132,6 +161,7 @@ func (p *process) screenLocked(info Info, row, rows, columns int, styled bool) (
 	f.CursorShape, f.CursorBlink = int(shape), blink
 	f.MouseTracking = p.vt.MouseTracking()
 	f.Cells = make([]Cell, f.Columns*rows)
+	encoder := styleEncoder{size: len(f.Cells), styled: styled}
 	for y := row; y < row+rows; y++ {
 		for x := 0; x < f.Columns; x++ {
 			if c := p.vt.CellAt(x, y); c != nil && c.Width <= f.Columns-x {
@@ -141,9 +171,10 @@ func (p *process) screenLocked(info Info, row, rows, columns int, styled bool) (
 					}
 					return r
 				}, c.Content)
-				cell := encodeStyle(c.Style, styled)
+				i := (y-row)*f.Columns + x
+				cell := encoder.cell(i, c.Style)
 				cell.Text, cell.Width = text, c.Width
-				f.Cells[(y-row)*f.Columns+x] = cell
+				f.Cells[i] = cell
 			}
 		}
 	}

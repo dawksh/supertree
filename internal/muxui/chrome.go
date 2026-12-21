@@ -30,7 +30,19 @@ func (u *workspaceUI) style(kind string) uv.Style {
 		t := uitheme.Named(u.config.ThemeName())
 		u.theme = &t
 	}
-	t := u.theme
+	// Config reload installs a new theme. Resolve each role lazily once.
+	if u.styleTheme != u.theme {
+		u.styleTheme, u.styles = u.theme, make(map[string]uv.Style)
+	}
+	if style, ok := u.styles[kind]; ok {
+		return style
+	}
+	style := chromeStyle(u.theme, kind)
+	u.styles[kind] = style
+	return style
+}
+
+func chromeStyle(t *uitheme.Theme, kind string) uv.Style {
 	p := t.Workspace
 	fg, bg := p.Text, p.Canvas
 	switch kind {
@@ -131,7 +143,7 @@ func (u *workspaceUI) chrome(screen uv.Screen, x, y, width int, text, kind strin
 	putStyledText(screen, x, y, width, u.ownedText(text), style)
 }
 func (u *workspaceUI) chromeRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
-	u.chrome(screen, rect.X, rect.Y, rect.Width, "", kind)
+	fillChrome(screen, buffer.Rect{X: rect.X, Y: rect.Y, Width: rect.Width, Height: 1}, u.style(kind))
 	u.writeChromeRow(screen, rect, left, right, kind)
 }
 func (u *workspaceUI) writeChromeRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
@@ -250,23 +262,52 @@ func (u *workspaceUI) headerRows() int {
 }
 func (u *workspaceUI) tabRow() int { return u.headerRows() / 2 }
 
-func (u *workspaceUI) compactBar() bool {
-	saved := u.saved()
-	if saved == nil || len(saved.Buffer.Tabs) == 0 {
-		return true
+// Only valid during paint. Layout queries outside a paint see current data.
+type chromeLayout struct {
+	bar   tabBar
+	loans map[string]buffer.Location
+}
+
+type tabBar struct {
+	labels               []tabCell
+	start, active, total int
+}
+
+func (u *workspaceUI) tabBar() tabBar {
+	if u.layout != nil {
+		return u.layout.bar
 	}
-	remaining := u.width - u.workspaceLeft() - u.tabStart()
-	for i, tab := range saved.Buffer.Tabs {
-		remaining -= u.tabCell(tab, i).width
-		if remaining < 0 {
-			return false
+	bar := tabBar{start: ansi.StringWidth(u.ownedText(u.breadcrumb())) + 3}
+	if saved := u.saved(); saved != nil {
+		bar.labels = make([]tabCell, len(saved.Buffer.Tabs))
+		for i, tab := range saved.Buffer.Tabs {
+			bar.labels[i] = u.tabCell(tab, i)
+			bar.total += bar.labels[i].width
+			if tab.ID == u.tab {
+				bar.active = i
+			}
+		}
+	}
+	return bar
+}
+
+func (u *workspaceUI) compactBar() bool {
+	if u.layout != nil {
+		bar := u.layout.bar
+		return len(bar.labels) == 0 || bar.start+bar.total <= u.width-u.workspaceLeft()
+	}
+	// During resize and navigation only the fit matters. Stop at the first
+	// overflowing tab without allocating a layout that will never be drawn.
+	if saved := u.saved(); saved != nil {
+		room := u.width - u.workspaceLeft() - ansi.StringWidth(u.ownedText(u.breadcrumb())) - 3
+		for i, tab := range saved.Buffer.Tabs {
+			room -= u.tabCell(tab, i).width
+			if room < 0 {
+				return false
+			}
 		}
 	}
 	return true
-}
-
-func (u *workspaceUI) tabStart() int {
-	return ansi.StringWidth(u.ownedText(u.breadcrumb())) + 3
 }
 
 func (u *workspaceUI) breadcrumb() string {
@@ -313,7 +354,7 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 	tabY := rows / 2
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: rows}, u.style("surface"))
 	if rows != 2 && u.height >= 6 {
-		start := min(width, u.tabStart())
+		start := min(width, u.tabBar().start)
 		u.paintBreadcrumb(screen, buffer.Rect{X: x, Y: tabY, Width: start})
 		u.paintTabs(screen, buffer.Rect{X: x + start, Width: width - start}, tabY)
 	} else {
@@ -358,18 +399,10 @@ func (u *workspaceUI) tabCell(tab buffer.Tab, index int) tabCell {
 }
 
 func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
-	saved := u.saved()
-	if saved == nil || len(saved.Buffer.Tabs) == 0 || area.Width == 0 {
+	bar := u.tabBar()
+	labels, active, total := bar.labels, bar.active, bar.total
+	if len(labels) == 0 || area.Width == 0 {
 		return
-	}
-	labels := make([]tabCell, len(saved.Buffer.Tabs))
-	active, total := 0, 0
-	for i, t := range saved.Buffer.Tabs {
-		labels[i] = u.tabCell(t, i)
-		total += labels[i].width
-		if t.ID == u.tab {
-			active = i
-		}
 	}
 	start := 0
 	for start < active {
@@ -575,6 +608,22 @@ func (u *workspaceUI) terminalInfo(id string) terminal.Info {
 	}
 	return terminal.Info{}
 }
+func (u *workspaceUI) loanSources() map[string]buffer.Location {
+	if u.layout != nil {
+		return u.layout.loans
+	}
+	var sources map[string]buffer.Location
+	for _, b := range u.data.Buffers.Buffers {
+		for _, loan := range b.Buffer.Loans {
+			if sources == nil {
+				sources = make(map[string]buffer.Location)
+			}
+			sources[loan.TerminalID] = loan.Source
+		}
+	}
+	return sources
+}
+
 func (u *workspaceUI) paneHeading(place buffer.Placement) (label, state, origin string) {
 	name := u.programLabel(place.TerminalID)
 	if name == "" {
@@ -592,25 +641,19 @@ func (u *workspaceUI) paneHeading(place buffer.Placement) (label, state, origin 
 			info = frame.Info
 		}
 	}
-	for _, b := range u.data.Buffers.Buffers {
-		for _, loan := range b.Buffer.Loans {
-			if loan.TerminalID == place.TerminalID && !place.Placeholder {
-				if loan.Source.WorkspaceID == u.workspace {
-					if saved := u.saved(); saved != nil {
-						for i, tab := range saved.Buffer.Tabs {
-							if tab.ID == loan.Source.TabID {
-								origin = fmt.Sprintf("tab %d", i+1)
-								break
-							}
-						}
+	if source, ok := u.loanSources()[place.TerminalID]; ok && !place.Placeholder {
+		if source.WorkspaceID == u.workspace {
+			origin = "same worktree"
+			if saved := u.saved(); saved != nil {
+				for i, tab := range saved.Buffer.Tabs {
+					if tab.ID == source.TabID {
+						origin = fmt.Sprintf("tab %d", i+1)
+						break
 					}
-					if origin == "" {
-						origin = "same worktree"
-					}
-				} else {
-					origin = u.workspaceLabel(loan.Source.WorkspaceID)
 				}
 			}
+		} else {
+			origin = u.workspaceLabel(source.WorkspaceID)
 		}
 	}
 	state = info.State
@@ -789,13 +832,16 @@ func (u *workspaceUI) placeholderText(id string) (string, string) {
 	return "This program is beside another pane", "Enter returns it here"
 }
 
+var chromeWhitespace = strings.NewReplacer("\n", " ", "\t", " ")
+var chromeASCII = strings.NewReplacer("·", "|", "↑", "^", "↓", "v", "…", "~", "–", "-", "›", ">", "‹", "<", "▸", ">", "✳", "*", "│", "|", "─", "-", "╭", "+", "╮", "+", "╰", "+", "╯", "+", "┬", "+", "┼", "+", "×", "x", "←", "<", "↗", ">", "↳", ">", "⑂", "-", "▱", "+", "○", "o", "●", "*")
+
 func (u *workspaceUI) ownedText(text string) string {
 	if u.theme == nil {
 		u.style("muted")
 	}
-	text = strings.NewReplacer("\n", " ", "\t", " ").Replace(uitheme.Clean(text))
+	text = chromeWhitespace.Replace(uitheme.Clean(text))
 	if u.theme.ASCII {
-		return strings.NewReplacer("·", "|", "↑", "^", "↓", "v", "…", "~", "–", "-", "›", ">", "‹", "<", "▸", ">", "✳", "*", "│", "|", "─", "-", "╭", "+", "╮", "+", "╰", "+", "╯", "+", "┬", "+", "┼", "+", "×", "x", "←", "<", "↗", ">", "↳", ">", "⑂", "-", "▱", "+", "○", "o", "●", "*").Replace(text)
+		return chromeASCII.Replace(text)
 	}
 	return text
 }

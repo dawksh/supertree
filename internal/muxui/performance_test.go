@@ -57,3 +57,15 @@ func nativeBenchmark(b *testing.B, action func(int)) {
 	slices.Sort(samples)
 	b.ReportMetric(float64(samples[(len(samples)*95+99)/100-1].Nanoseconds())/1e6, "p95-ms")
 }
+
+func BenchmarkPickerVisible(b *testing.B) {
+	p := picker{query: "repo feature"}
+	for range 200 {
+		p.items = append(p.items, menuItem{label: "feature", search: "/projects/repo", meta: "running"})
+	}
+	for b.Loop() {
+		if len(p.visible()) != len(p.items) {
+			b.Fatal("unexpected picker result")
+		}
+	}
+}

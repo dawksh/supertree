@@ -15,19 +15,36 @@ import (
 	"github.com/dawksh/supertree/internal/command"
 )
 
+// Only the temporary framing bytes are pooled. Decoded values and snapshots
+// belong to their recipients, including after a subsequent read on this socket.
+var frameBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func releaseFrame(b *bytes.Buffer) {
+	if b.Cap() <= 512<<10 {
+		b.Reset()
+		frameBuffers.Put(b)
+	}
+}
+
 func writeFrame(w io.Writer, v any) error {
-	b, err := json.Marshal(v)
-	if err != nil {
+	b := frameBuffers.Get().(*bytes.Buffer)
+	defer releaseFrame(b)
+	b.Write([]byte{0, 0, 0, 0})
+	if err := json.NewEncoder(b).Encode(v); err != nil {
 		return err
 	}
-	if len(b) > MaxMessage {
+	// Encode terminates with a newline. Keep the exact Marshal framing used
+	// by older hosts, with the length prefix and payload in a single write.
+	b.Truncate(b.Len() - 1)
+	n := b.Len() - 4
+	if n > MaxMessage {
 		return failure("resource_limit", "terminal frame exceeds bound")
 	}
-	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(b)))
-	_, err = io.Copy(w, io.MultiReader(bytes.NewReader(header[:]), bytes.NewReader(b)))
+	binary.BigEndian.PutUint32(b.Bytes(), uint32(n))
+	_, err := b.WriteTo(w)
 	return err
 }
+
 func readFrame(r io.Reader, v any, limit uint32) error {
 	var header [4]byte
 	if _, err := io.ReadFull(r, header[:]); err != nil {
@@ -37,11 +54,14 @@ func readFrame(r io.Reader, v any, limit uint32) error {
 	if n == 0 || n > limit {
 		return failure("invalid_frame", "terminal frame length is invalid")
 	}
-	b := make([]byte, n)
-	if _, err := io.ReadFull(r, b); err != nil {
+	b := frameBuffers.Get().(*bytes.Buffer)
+	defer releaseFrame(b)
+	b.Grow(int(n))
+	payload := b.AvailableBuffer()[:n]
+	if _, err := io.ReadFull(r, payload); err != nil {
 		return err
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
+	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return failure("invalid_frame", "terminal frame schema is invalid")

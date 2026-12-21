@@ -6,6 +6,12 @@ import (
 	"time"
 )
 
+// echoAfter is local scheduling metadata. Only the response goes on the wire.
+type streamReply struct {
+	response  Response
+	echoAfter uint64
+}
+
 // serveAttachment uses one frame writer and one request reader. No socket write
 // holds the host/emulator locks; slow screens coalesce to a fresh full snapshot.
 func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Request) {
@@ -63,7 +69,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	_ = conn.SetDeadline(time.Time{})
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
-	control := make(chan Response, 16)
+	control := make(chan streamReply, 16)
 	go h.readAttachment(ctx, conn, req, r.Info, p, lease, control, readerDone)
 	defer func() {
 		cancel()
@@ -85,6 +91,8 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 	p.snapshots.Add(1)
 	lastPaint := time.Now()
 	lastSequence, lastGeometry := initial.Sequence, initial.Geometry
+	var echoAfter uint64
+	var echoUntil time.Time
 	sendCurrent := func(force bool) bool {
 		frame, current, err := p.capture(r.Info, force, columns, req.StyledCells)
 		if err != nil {
@@ -97,6 +105,9 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 			}
 			p.snapshots.Add(1)
 			lastPaint = time.Now()
+			if frame.Sequence > echoAfter {
+				echoUntil = time.Time{}
+			}
 			lastSequence, lastGeometry = frame.Sequence, frame.Geometry
 		}
 		return true
@@ -109,10 +120,11 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		select {
 		case <-ctx.Done():
 			return
-		case message, ok := <-control:
+		case reply, ok := <-control:
 			if !ok {
 				return
 			}
+			message := reply.response
 			if message.Event == "resnapshot" {
 				if !sendCurrent(true) {
 					return
@@ -120,6 +132,14 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 			} else {
 				if send(message) != nil {
 					return
+				}
+				// Bypass the throttle once for the first output after typing.
+				// A notice may already be waiting when its input ack arrives.
+				if reply.echoAfter != 0 && lastSequence <= reply.echoAfter {
+					echoAfter, echoUntil = reply.echoAfter, time.Now().Add(50*time.Millisecond)
+					if paint != nil {
+						timer.Reset(0)
+					}
 				}
 				if message.Ack != nil && message.Ack.Error == nil && message.Ack.Geometry > lastGeometry {
 					// A resize invalidates the old grid. Deliver its current frame
@@ -134,7 +154,11 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 			// A paint timer never delays acknowledgements. Idle attachments have
 			// no paint tick; notices only coalesce output that already occurred.
 			if paint == nil {
-				timer.Reset(max(0, time.Until(lastPaint.Add(time.Second/60))))
+				delay := max(0, time.Until(lastPaint.Add(time.Second/60)))
+				if time.Now().Before(echoUntil) {
+					delay = 0
+				}
+				timer.Reset(delay)
 				paint = timer.C
 			}
 		case <-paint:
@@ -220,7 +244,7 @@ func (h *host) checkWriter(info Info, p *process, lease string) error {
 	return nil
 }
 
-func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Request, info Info, p *process, lease string, control chan<- Response, done chan<- struct{}) {
+func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Request, info Info, p *process, lease string, control chan<- streamReply, done chan<- struct{}) {
 	defer close(done)
 	defer close(control)
 	var last uint64
@@ -238,6 +262,7 @@ func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Reque
 			return
 		}
 		var response Response
+		var echoAfter uint64
 		switch req.Op {
 		case "ping":
 			response.Event = "pong"
@@ -280,7 +305,14 @@ func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Reque
 			if err == nil {
 				last = ack.Number
 				if req.Op == "input" {
-					err = p.input(req.Input)
+					// Input was validated above. Pin its sequence until the PTY
+					// write completes, before the output reader can advance it.
+					p.mu.Lock()
+					err = p.inputLocked(req.Input)
+					if err == nil && req.Input.Focus == nil && req.Input.Wheel == nil {
+						echoAfter = p.sequence
+					}
+					p.mu.Unlock()
 				} else {
 					ack.Geometry, err = p.resize(req.Resize.Columns, req.Resize.Rows)
 				}
@@ -293,7 +325,7 @@ func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Reque
 			return
 		}
 		select {
-		case control <- response:
+		case control <- streamReply{response: response, echoAfter: echoAfter}:
 		case <-ctx.Done():
 			return
 		default:

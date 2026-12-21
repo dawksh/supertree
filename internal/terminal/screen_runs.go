@@ -18,19 +18,32 @@ func sameCell(a, b Cell) bool {
 // Dense grids keep the original representation. Sparse grids typically collapse
 // a row of default or styled blanks into a single run without losing cell data.
 func encodeCellRuns(cells []Cell) []CellRun {
-	if len(cells) < 3 {
+	if len(cells) < 4 {
 		return nil
 	}
-	runs := make([]CellRun, 0, min(64, len(cells)/2))
-	for _, cell := range cells {
-		if len(runs) > 0 && sameCell(runs[len(runs)-1].Cell, cell) {
+	// Count boundaries before allocating. A dense chunk reaches the cutoff
+	// early and goes out as cells without building a discarded run array.
+	count := 1
+	for i := 1; i < len(cells); i++ {
+		if !sameCell(cells[i-1], cells[i]) {
+			count++
+			if count >= len(cells)/2 {
+				return nil
+			}
+		}
+	}
+	runs := make([]CellRun, 1, count)
+	runs[0] = CellRun{Count: 1, Cell: cells[0]}
+	if count == 1 {
+		runs[0].Count = len(cells)
+		return runs
+	}
+	for _, cell := range cells[1:] {
+		if sameCell(runs[len(runs)-1].Cell, cell) {
 			runs[len(runs)-1].Count++
-			continue
+		} else {
+			runs = append(runs, CellRun{Count: 1, Cell: cell})
 		}
-		if len(runs)+1 >= len(cells)/2 {
-			return nil
-		}
-		runs = append(runs, CellRun{Count: 1, Cell: cell})
 	}
 	return runs
 }
