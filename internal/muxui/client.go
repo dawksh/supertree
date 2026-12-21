@@ -219,7 +219,7 @@ func paintCells(screen uv.Screen, frame terminal.Screen, left, top, width, heigh
 					continue
 				}
 			}
-			out = uv.Cell{Content: content, Width: cell.Width, Style: cell.Style()}
+			out = uv.Cell{Content: content, Width: cell.Width, Style: cell.LiveStyle()}
 			screen.SetCell(left+x, top+y, &out)
 			covered = x + cell.Width
 		}

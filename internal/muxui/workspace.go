@@ -54,6 +54,8 @@ type livePane struct {
 	done                       chan struct{}
 	mu                         sync.Mutex
 	snapshot                   *terminal.Snapshot
+	echoAfter                  uint64
+	echoUntil                  time.Time
 	geometry                   uint64
 	desiredResize, ackedResize uint64
 	resizeRetry                atomic.Bool // Notify reconciliation when a blocked resize can enqueue.
@@ -191,6 +193,10 @@ func (p *livePane) run(dir, view string, readOnly bool, notify, retryResize chan
 			} else {
 				p.mu.Lock()
 				exited := p.snapshot != nil && p.snapshot.Info.State == "exited"
+				if !exited && in.wheel == nil && p.snapshot != nil {
+					p.echoAfter = p.snapshot.Screen.Sequence
+					p.echoUntil = time.Now().Add(50 * time.Millisecond)
+				}
 				p.mu.Unlock()
 				if exited {
 					continue
@@ -214,6 +220,19 @@ func (p *livePane) run(dir, view string, readOnly bool, notify, retryResize chan
 			}
 		}
 	}
+}
+
+// takeEcho consumes one urgent paint for new authoritative output. A focus,
+// resize, or unrelated pane notification cannot spend the pending echo.
+func (p *livePane) takeEcho() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.echoUntil.IsZero() || p.snapshot == nil || p.snapshot.Screen.Sequence <= p.echoAfter {
+		return false
+	}
+	urgent := time.Now().Before(p.echoUntil)
+	p.echoUntil = time.Time{}
+	return urgent
 }
 
 // Input acknowledgments can wait for PTY delivery. Screen delivery must remain
@@ -303,6 +322,7 @@ type menuItem struct {
 	resumeHint string
 }
 type picker struct {
+	filter      pickerFilter
 	query       string
 	title       string
 	items       []menuItem
@@ -364,6 +384,12 @@ type workspaceUI struct {
 	lastOutcome                    workflow.Outcome
 	claimCancel                    context.CancelFunc
 	theme                          *uitheme.Theme
+	styleTheme                     *uitheme.Theme
+	styles                         map[string]uv.Style
+	layout                         *chromeLayout
+	paintedScreen                  *uv.TerminalScreen
+	painted                        []paneFrame
+	grids                          []buffer.Rect
 	keys                           *keymap
 	selections                     map[string]*selection
 	history                        []string
@@ -639,7 +665,11 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 			}
 			dirty()
 		case <-u.notify:
-			dirty()
+			if p := u.panes[u.focus]; p != nil && p.takeEcho() && !awaitingFrame && p.scroll == nil && u.menu == nil && u.copy == nil {
+				schedulePaint(0)
+			} else {
+				dirty()
+			}
 		case <-u.retryResize:
 			u.reconcile()
 			dirty()
@@ -1056,6 +1086,7 @@ func (u *workspaceUI) claimViewWithTakeover(takeover bool) {
 }
 func (u *workspaceUI) resize() error {
 	u.press = panePress{}
+	u.paintedScreen = nil
 	w, h, err := u.outer.resize()
 	if err != nil {
 		return err
@@ -1903,6 +1934,7 @@ func (u *workspaceUI) paint() error {
 	clear(u.outer.selectable)
 	u.outer.selectable = u.outer.selectable[:0]
 	if u.copy != nil {
+		u.paintedScreen = nil
 		u.paintCopy(screen)
 		if v := u.copy; v.history != nil && !v.searching {
 			rows := min(u.height-2, len(v.history.Lines)-v.top)
@@ -1910,15 +1942,16 @@ func (u *workspaceUI) paint() error {
 		}
 		return u.outer.render()
 	}
-	defaults := u.style("canvas")
-	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, defaults)
+	u.layout = &chromeLayout{bar: u.tabBar(), loans: u.loanSources()}
+	defer func() { u.layout = nil }()
+	u.prepareCanvas(screen)
 	u.paintChrome(screen)
 	framed := u.framePanes()
 	if !framed {
 		u.paintPaneDividers(screen)
 	}
 	cursorDrawn := false
-	for _, place := range u.geometry.Panes {
+	for i, place := range u.geometry.Panes {
 		u.paintPaneHeading(screen, place, framed)
 		u.paintPaneMotion(screen, place, framed)
 		rect := paneContentRect(place.Rect)
@@ -1942,12 +1975,13 @@ func (u *workspaceUI) paint() error {
 			continue
 		}
 		if p != nil {
-			frame, want, err, ready := p.readFor(place)
-			if err != nil {
-				label = err.Error()
+			f := u.painted[i]
+			frame := f.snapshot
+			if f.err != nil {
+				label = f.err.Error()
 				detail = u.keyHint("pane.actions") + " pane actions"
 				noticeKind = "error"
-			} else if frame != nil && ready && frame.Screen.Geometry >= want {
+			} else if f.ready {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
 				scrolled := p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h)
 				if u.menu == nil && u.draft == nil && !u.sidebarFocused {
@@ -1961,9 +1995,9 @@ func (u *workspaceUI) paint() error {
 				if scrolled {
 					continue
 				}
-				// Paint into the already bounded pane rectangle. A second full
-				// grid and cell-by-cell copy add allocation/GC to every frame.
-				paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
+				if !f.reuse {
+					paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
+				}
 				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.sidebarFocused && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
 					shape, blink := uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink
 					if shape == uv.CursorBlock && blink && u.isAgentTerminal(place.TerminalID) {
@@ -2090,6 +2124,7 @@ func putStyledText(screen uv.Screen, x, y, width int, text string, style uv.Styl
 		}
 		return r
 	}, text)
+	var cell uv.Cell
 	for col := 0; len(text) > 0 && col < width; {
 		cluster, w := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
 		if len(cluster) == 0 {
@@ -2106,7 +2141,7 @@ func putStyledText(screen uv.Screen, x, y, width int, text string, style uv.Styl
 		if col+w > width {
 			break
 		}
-		cell := uv.Cell{Content: cluster, Width: w, Style: style}
+		cell = uv.Cell{Content: cluster, Width: w, Style: style}
 		screen.SetCell(x+col, y, &cell)
 		col += w
 	}

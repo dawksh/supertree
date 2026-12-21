@@ -321,29 +321,52 @@ func (u *workspaceUI) workspaceBottom() int {
 	return max(0, u.height-1)
 }
 
-// Picker rows are cached when opened. Filtering never discovers worktrees,
-// commits state or changes the child's input target.
+// Keep results local to a picker. Match inputs are compared directly so
+// replacing or editing a row without changing the list length is safe.
+type pickerFilter struct {
+	query   string
+	rows    [][4]string
+	indices []int
+}
+
+func (item menuItem) filterFields() [4]string {
+	return [4]string{item.label, item.search, item.meta, item.detail}
+}
+
 func (p *picker) visible() []int {
-	if p.query == "" {
-		result := make([]int, len(p.items))
-		for i := range result {
-			result[i] = i
+	f := &p.filter
+	if f.query == p.query && len(f.indices) == len(p.items) && p.query == "" {
+		return f.indices
+	}
+	if p.query != "" && f.query == p.query && len(f.rows) == len(p.items) {
+		if slices.EqualFunc(f.rows, p.items, func(row [4]string, item menuItem) bool {
+			return row == item.filterFields()
+		}) {
+			return f.indices
 		}
-		return result
+	}
+	f.query = p.query
+	f.rows = f.rows[:0]
+	f.indices = f.indices[:0]
+	if p.query == "" {
+		for i := range p.items {
+			f.indices = append(f.indices, i)
+		}
+		return f.indices
 	}
 	type match struct{ index, score int }
 	matches := []match{}
 	for i, item := range p.items {
+		f.rows = append(f.rows, item.filterFields())
 		if score, ok := searchScore(p.query, item.label+" "+item.search+" "+item.meta+" "+item.detail); ok {
 			matches = append(matches, match{i, score})
 		}
 	}
 	slices.SortStableFunc(matches, func(a, b match) int { return a.score - b.score })
-	result := make([]int, len(matches))
-	for i, m := range matches {
-		result[i] = m.index
+	for _, m := range matches {
+		f.indices = append(f.indices, m.index)
 	}
-	return result
+	return f.indices
 }
 func searchScore(query, text string) (int, bool) {
 	query, text = strings.ToLower(query), strings.ToLower(text)
