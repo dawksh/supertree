@@ -376,7 +376,8 @@ cmd_go() {
     [ -f "$ST_REPOS" ] || [ "${ST_PICKER_ROWS+x}" = x ] ||
       die "no worktrees known yet — run 'st new <branch>' inside a repo"
     ui_colour_on
-    if [ "${ST_PICKER_ROWS+x}" != x ]; then cached=$(picker_cached_trees) || cached=''; fi
+    # Without a snapshot, discover once and reuse it to verify the selection.
+    if [ "${ST_PICKER_ROWS+x}" != x ]; then cached=$(picker_cached_trees) || cached=$(list_trees) || cached=''; fi
     sel=$(pick_tree "$(picker_choices "$cached")") || return 0
     key=${sel%%$'\n'*}
     sel=${sel#*$'\n'}
@@ -392,7 +393,12 @@ cmd_go() {
   sess=$(printf '%s' "$sel" | cut -f3)
   # A later refresh can read a snapshot that was missing when the picker opened.
   if [ "${ST_PICKER_ROWS+x}" != x ] && [ -z "$query" ]; then
-    picker_check_selection "$cached" "$sess" "$dir" || die "tree changed while the picker was open; reopen the picker"
+    if ! picker_check_selection "$cached" "$sess" "$dir"; then
+      # The snapshot still lists the old identity. Mark it stale so the next
+      # picker discovers again instead of repeating this refusal.
+      [ ! -d "$ST_STATE/sidebar" ] || : > "$ST_STATE/sidebar/stale"
+      die "this worktree's branch or path changed; open the picker again to see the updated list"
+    fi
   fi
   build_session "$sess" "$dir"
   attach "$sess"

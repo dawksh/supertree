@@ -338,9 +338,26 @@ tree_sessions_open() { # trees live-sessions
 sidebar_poll_start() {
   local pid
   pid=$(cat "$ST_SIDEBAR_DIR/poll.lock/pid" 2>/dev/null) || pid=''
-  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    # A detached, quiet refresher sleeps longer. Cut that short for the client
+    # that is about to attach.
+    : > "$ST_SIDEBAR_DIR/wake" 2>/dev/null || true
+    return 0
+  fi
   # run-shell -b detaches the refresher from this pane, so closing the pane leaves it running.
   tmux run-shell -b "$(tmux_cmd_word "$(st_self)") _sidebar-poll >/dev/null 2>&1"
+}
+
+# Sleep in short steps during a detached backoff so an attach can end it.
+sidebar_poll_wait() { # seconds
+  local left=$1
+  while [ "$left" -gt 2 ]; do
+    if [ -e "$ST_SIDEBAR_DIR/wake" ]; then rm -f "$ST_SIDEBAR_DIR/wake"; return 0; fi
+    sleep 2
+    left=$((left - 2))
+  done
+  [ ! -e "$ST_SIDEBAR_DIR/wake" ] || rm -f "$ST_SIDEBAR_DIR/wake"
+  sleep "$left"
 }
 
 # One refresher per tmux server. The tree list (git) is slow, so it reloads only
@@ -438,7 +455,7 @@ cmd_sidebar_poll() {
     # Keep prompt detection fast even without a client for desktop notices.
     if [ "$monitoring" = 1 ] || [ "$attached" = 1 ] || [ "$idle" -gt 0 ]; then delay=2
     elif [ "$delay" -lt 8 ]; then delay=$((delay * 2)); fi
-    sleep "$delay"
+    sidebar_poll_wait "$delay"
   done
   rm -rf "$lock"; trap - EXIT
   # Sidebars added while shutting down saw this refresher still alive and did not start one.

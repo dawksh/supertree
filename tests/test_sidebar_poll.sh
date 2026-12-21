@@ -94,7 +94,7 @@ tmux() {
     *) server "$@";;
   esac
 }
-sleep() {
+sidebar_poll_wait() {
   echo "$1" >> "$base/delays"
   tick=$((tick+1))
   if [ "$tick" = 2 ]; then server set-option -p -t "$agent" @st_agent_state native:waiting; fi
