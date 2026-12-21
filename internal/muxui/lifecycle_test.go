@@ -633,8 +633,8 @@ func TestReloadReportsPendingHostLimit(t *testing.T) {
 	u.data.Host = *hello.Status
 	for _, tc := range []struct{ toml, notice string }{
 		{"[host]\nmax_terminals=40", "Config reloaded"},
-		{"[host]\nmax_terminals=64", "restart required for host.max_terminals 64 (live 40)"},
-		{"", "restart required for host.max_terminals 24 (live 40)"},
+		{"[host]\nmax_terminals=64", "Terminal limit stays at 40 until the terminal host restarts (config asks for 64)"},
+		{"", "Terminal limit stays at 40 until the terminal host restarts (saved limit is 24)"},
 	} {
 		if err := os.WriteFile(u.configPath, []byte("version=1\n"+tc.toml), 0600); err != nil {
 			t.Fatal(err)

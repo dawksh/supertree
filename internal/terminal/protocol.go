@@ -157,7 +157,7 @@ func ServeReadyWithLimit(ctx context.Context, dir string, limit int, ready func(
 					case streams <- struct{}{}:
 						defer func() { <-streams }()
 					default:
-						_ = writeFrame(conn, responseError(failure("resource_limit", "terminal stream limit reached; detach an unused view")))
+						_ = writeFrame(conn, responseError(failure("resource_limit", "too many open terminal connections; detach another client and retry")))
 						return
 					}
 				}

@@ -99,9 +99,9 @@ func StartupCapacity(dir string, limit int) (Capacity, error) {
 // Restarts reuse an existing reservation.
 func (c Capacity) CheckNewTerminal(retained int) error {
 	if retained >= c.Terminals {
-		msg := fmt.Sprintf("host retains %d terminal IDs; release a hidden stopped terminal", c.Terminals)
+		msg := fmt.Sprintf("terminal limit reached (%d, including stopped programs); release a hidden stopped terminal", c.Terminals)
 		if c.Terminals < TerminalCeiling {
-			msg += " or raise host.max_terminals (host restart required)"
+			msg += " or raise [host] max_terminals and restart the terminal host"
 		}
 		return failure("resource_limit", msg)
 	}
@@ -162,7 +162,7 @@ func checkInventory(dir string, c Capacity) error {
 		}
 	}
 	if len(retained) > c.Terminals || int64(len(retained))*ReservationBytes > c.MemoryMiB<<20 {
-		return failure("resource_limit", fmt.Sprintf("host capacity cannot fit %d retained terminal IDs; raise the terminal limit to at least %d and check the memory budget", len(retained), len(retained)))
+		return failure("resource_limit", fmt.Sprintf("%d terminals, including stopped ones, are still kept; set the terminal limit ([host] max_terminals) to at least %d, start the host, then release stopped terminals before lowering it", len(retained), len(retained)))
 	}
 	// For indexed journals connectLedger already checked the entire history.
 	// Legacy journals hold the full history in memory.

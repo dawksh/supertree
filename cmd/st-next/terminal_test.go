@@ -394,7 +394,7 @@ func TestNativeHostLimitAcrossStarts(t *testing.T) {
 	if got, err := terminal.HostCapacity(ctx, dir); err != nil || got != saved {
 		t.Fatalf("saved capacity %+v, %v", got, err)
 	}
-	if _, err := terminal.StartHost(ctx, dir, binary); err == nil || !strings.Contains(err.Error(), "2 retained") {
+	if _, err := terminal.StartHost(ctx, dir, binary); err == nil || !strings.Contains(err.Error(), "2 terminals, including stopped ones") {
 		t.Fatalf("unsafe shrink: %v", err)
 	}
 	if h, err := terminal.StartHostWithLimit(ctx, dir, binary, 2); err != nil || h.Epoch == epoch || len(h.Terminals) != 2 || h.Terminals[0].State == "running" {
