@@ -21,25 +21,31 @@ shell_command() {
 # tmux starts panes from its server environment, which can differ from the
 # command that created the session. Pin the resolved choices on this session.
 session_environment() {
-  local target="=$1" signature
-  signature="$HOME|$(tree_shell)|$ST_CONFIG|$ST_STATE|$ST_WORKTREE_ROOT|$ST_HARNESS|$ST_WINDOWS|$ST_HARNESS_COMMAND|$ST_HARNESS_RESUME_COMMAND|${ST_SHELL:-}|color|${ST_AGENT_MODE:-terminal}|${ST_AGENT_TOOLS:-0}|${ST_THEME:-dark}|${ST_PROGRAM_THEME:-workspace}"
-  [ "$(tmux show-options -qv -t "$target:" @st_environment 2>/dev/null)" != "$signature" ] || return 0
-  tmux set-environment -t "$target" HOME "$HOME"
-  tmux set-environment -t "$target" SHELL "$(tree_shell)"
-  tmux set-environment -t "$target" ST_CONFIG "$ST_CONFIG"
-  tmux set-environment -t "$target" ST_STATE "$ST_STATE"
-  tmux set-environment -t "$target" ST_WORKTREE_ROOT "$ST_WORKTREE_ROOT"
-  tmux set-environment -t "$target" ST_HARNESS "$ST_HARNESS"
-  tmux set-environment -t "$target" ST_WINDOWS "$ST_WINDOWS"
-  tmux set-environment -t "$target" ST_AGENT_MODE "${ST_AGENT_MODE:-terminal}"
-  tmux set-environment -t "$target" ST_AGENT_TOOLS "${ST_AGENT_TOOLS:-0}"
-  tmux set-environment -t "$target" ST_THEME "${ST_THEME:-dark}"
-  tmux set-environment -t "$target" ST_PROGRAM_THEME "${ST_PROGRAM_THEME:-workspace}"
-  tmux set-environment -t "$target" ST_HARNESS_COMMAND "$ST_HARNESS_COMMAND"
-  tmux set-environment -t "$target" ST_HARNESS_RESUME_COMMAND "$ST_HARNESS_RESUME_COMMAND"
-  tmux set-environment -t "$target" ST_SHELL "${ST_SHELL:-}"
-  tmux set-environment -t "$target" -r NO_COLOR
-  tmux set-option -t "$target:" @st_environment "$signature"
+  local target="=$1" signature q="'" escaped="'\\''" i value saved resolved
+  resolved=$(tree_shell) || return 1
+  local names=(HOME SHELL ST_CONFIG ST_STATE ST_WORKTREE_ROOT ST_HARNESS ST_WINDOWS
+    ST_AGENT_MODE ST_AGENT_TOOLS ST_THEME ST_PROGRAM_THEME ST_HARNESS_COMMAND ST_HARNESS_RESUME_COMMAND ST_SHELL)
+  local values=("$HOME" "$resolved" "$ST_CONFIG" "$ST_STATE" "$ST_WORKTREE_ROOT" "$ST_HARNESS" "$ST_WINDOWS"
+    "${ST_AGENT_MODE:-terminal}" "${ST_AGENT_TOOLS:-0}" "${ST_THEME:-dark}" "${ST_PROGRAM_THEME:-workspace}"
+    "$ST_HARNESS_COMMAND" "$ST_HARNESS_RESUME_COMMAND" "${ST_SHELL:-}")
+  # NUL separates values unambiguously. Neither harness command belongs in
+  # a tmux user option or in the argument list of a tmux client.
+  signature=$(printf '%s\0' "${names[@]}" "${values[@]}" -NO_COLOR | sha256_stream) || return 1
+  if [ "$#" -ge 2 ]; then saved=$2
+  else saved=$(tmux show-options -qv -t "$target:" @st_environment 2>/dev/null) || saved=''; fi
+  [ "$saved" != "$signature" ] || return 0
+
+  # Send one batch on stdin. tmux single quotes keep $, #, semicolons and
+  # backslashes literal. Close the quote around each embedded apostrophe.
+  target=${target//$q/$escaped}
+  {
+    for i in "${!names[@]}"; do
+      value=${values[i]}
+      printf "set-environment -t '%s' %s '%s'\n" "$target" "${names[i]}" "${value//$q/$escaped}"
+    done
+    printf "set-environment -t '%s' -r NO_COLOR\n" "$target"
+    printf "set-option -t '%s:' @st_environment '%s'\n" "$target" "$signature"
+  } | tmux source-file -
 }
 
 tab_command() {
@@ -485,16 +491,17 @@ return_lent_panes() {
 }
 
 build_session() {
-  local sess=$1 dir=$2 windows type first_name='' initial=1 branch main label signature
+  local sess=$1 dir=$2 windows type first_name='' initial=1 branch main label signature live tab=$'\t'
   signature=$(layout_signature)
   # A current Supertree session already has its label, windows, and sidebar.
   # Switching to it should not inspect the Git checkout again.
-  if tmux has-session -t "=$sess" 2>/dev/null &&
-     [ "$(tmux show-options -qv -t "=$sess:" @st_layout 2>/dev/null)" = "$ST_LAYOUT_VERSION" ] &&
-     [ "$(tmux show-options -qv -t "=$sess:" @st_config 2>/dev/null)" = "$signature" ]; then
-    session_environment "$sess"
-    return 0
-  fi
+  live=$(tmux display-message -p -t "=$sess:" \
+    "#{session_name}$tab#{@st_layout}$tab#{@st_config}$tab#{@st_environment}" 2>/dev/null) || live=''
+  case $live in
+    "$sess$tab$ST_LAYOUT_VERSION$tab$signature$tab"*)
+      session_environment "$sess" "${live##*"$tab"}"
+      return 0;;
+  esac
   branch=$(tree_branch "$dir")
   main=$(main_worktree "$dir") || main=''
   label="$(basename "$main")/${branch:-(detached)}"
@@ -785,10 +792,10 @@ EOF
 }
 
 select_window_type() {
-  local type=$1 windows=${2:-} pane sess name dir
+  local type=$1 windows=${2:-} pane sess=${3:-} name dir
   window_enabled "$type" "$windows" || { ui_toast "$type window is not enabled in ST_WINDOWS"; return 0; }
   pane=${TMUX_PANE:-}
-  sess=$(current_session)
+  [ -n "$sess" ] || sess=$(current_session)
   # Home has one shell tab even if trees use agent/editor tabs. Selecting its
   # shell must also move keyboard focus out of the sidebar.
   if [ "$sess" = "$ST_HOME_SESSION" ] && home_is_open; then
@@ -810,10 +817,28 @@ select_window_type() {
   if declare -F focus_content >/dev/null; then focus_content "$sess"; fi
 }
 
+# Use a live slot only if it still names the configured window. A reordered
+# config, an old session or a missing window uses the normal selection path.
+select_live_slot() {
+  local sess=$1 slot=$2 name=$3 tab=$'\t' panes target side pane
+  panes=$(tmux list-panes -s -t "=$sess" -F \
+    "#{session_name}$tab#{window_id}$tab#{@st_slot}$tab#{window_name}$tab#{?@supertree_label,1,0}$tab#{pane_active}$tab#{?@st_sidebar,1,0}$tab#{pane_id}" 2>/dev/null) || return 1
+  IFS=$'\t' read -r target side pane < <(
+    printf '%s\n' "$panes" | awk -F '\t' -v sess="$sess" -v slot="$slot" -v name="$name" '
+      NF == 8 && $1 == sess && $2 ~ /^@[0-9]+$/ && $3 == slot && $4 == name && $5 == 1 && $6 == 1 && $8 ~ /^%[0-9]+$/ {
+        print $2 "\t" $7 "\t" $8; exit
+      }'
+  ) || return 1
+  session_environment "$sess" || return 1
+  tmux select-window -t "=$sess:$target" 2>/dev/null || return 1
+  [ "$side" != 1 ] || tmux select-pane -t "$pane" -R
+}
+
 cmd_window() {
-  local slot=${1:-} windows type='' line i=0
+  local slot=${1:-} windows type='' line i=0 sess
   case $slot in ''|*[!0-9]*|0) die "usage: st window <positive slot>";; esac
-  if [ "$(current_session)" = "$ST_HOME_SESSION" ] && home_is_open; then
+  sess=$(current_session)
+  if [ "$sess" = "$ST_HOME_SESSION" ] && home_is_open; then
     [ "$slot" = 1 ] || { ui_toast "home has only one window"; return 0; }
     select_window_type shell shell
     return
@@ -828,7 +853,40 @@ cmd_window() {
 $windows
 EOF
   [ -n "$type" ] || { ui_toast "no window configured for slot $slot"; return 0; }
-  select_window_type "$type" "$windows"
+  if [ "$sess" != "$ST_HOME_SESSION" ] && select_live_slot "$sess" "$slot" "$(window_name "$type")"; then return 0; fi
+  select_window_type "$type" "$windows" "$sess"
+}
+
+# Only the first eligible recent entry can take this shortcut. A closed or
+# stale entry needs discovery before we can consider a later live session.
+live_recent_tree() {
+  local current=${1:-} wanted='' sess dir label details main branch root tab=$'\t'
+  [ -s "$ST_STATE/recent" ] && [ -s "$ST_REPOS" ] || return 1
+  while IFS= read -r sess || [ -n "$sess" ]; do
+    [ -n "$sess" ] && [ "$sess" != "$current" ] || continue
+    wanted=$sess
+    break
+  done < "$ST_STATE/recent"
+  [ -n "$wanted" ] && [ "$wanted" != "$ST_HOME_SESSION" ] || return 1
+  IFS=$tab read -r sess dir label < <(
+    tmux list-sessions -F "#{session_name}$tab#{@st_tree_dir}$tab#{@supertree_label}" 2>/dev/null |
+      ST_WANTED="$wanted" awk -F '\t' '$1 == ENVIRON["ST_WANTED"] && NF == 3 && $2 != "" && $3 != "" { print }'
+  ) || return 1
+  # A session can outlive a move, branch switch or unregistered repository.
+  # Check just this checkout. Unusual layouts fall back to normal discovery.
+  [ -e "$dir/.git" ] || return 1
+  details=$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir --abbrev-ref HEAD 2>/dev/null) || return 1
+  main=${details%$'\n'*}; main=${main%/.git}
+  branch=${details##*$'\n'}
+  [ "$branch" != HEAD ] && [ "$label" = "${main##*/}/$branch" ] || return 1
+  # Collision suffixes and legacy hashed names need the full identity map.
+  [ "$sess" = "${main##*/}/${branch//[.:#]/_}" ] || return 1
+  grep -Fxq -- "$main" "$ST_REPOS" || return 1
+  if [ "$dir" != "$main" ]; then
+    root=$(cd "$ST_WORKTREE_ROOT" 2>/dev/null && pwd -P) || return 1
+    case $dir in "$root"/*) ;; *) return 1;; esac
+  fi
+  printf '%s\t%s\n' "$sess" "$dir"
 }
 
 cmd_last() {
@@ -836,6 +894,12 @@ cmd_last() {
   [ -n "${TMUX:-}" ] || die "st last only works inside tmux"
   [ -f "$ST_STATE/recent" ] || { ui_toast "no other tree opened yet"; return 0; }
   current=$(current_session)
+  if IFS=$'\t' read -r sess path < <(live_recent_tree "$current"); then
+    if is_tree_session "$current"; then remember_recent "$current"; fi
+    build_session "$sess" "$path"
+    attach "$sess"
+    return 0
+  fi
   trees=$(list_trees)
   # Record the current tree so the next M-Tab comes straight back.
   if session_path "$current" "$trees" >/dev/null; then

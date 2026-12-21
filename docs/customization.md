@@ -108,6 +108,12 @@ seconds. It sends updates to attached sidebars over fzf's `--listen` sockets
 under `~/.local/state/supertree/sidebar/`. Detached sidebars catch up on
 reattach.
 
+The worktree picker can reuse the refresher’s worktree paths and identities
+for up to 40 seconds. It still reads current agent states and recent history
+when it opens. A missing or stale snapshot triggers fresh discovery. The
+picker checks the selected checkout before opening it, and the preview
+reads its Git status on demand.
+
 Visible pane borders share a Git check per working directory. The branch
 and tracked changes refresh about every six seconds or on the next poll
 after switching directories. The refresher also drives tab and status-line

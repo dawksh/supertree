@@ -20,12 +20,31 @@ picker_rows() {
   ' <(printf '%s\n' "$statuses") -
 }
 
+# The poller rescans at least every 30 seconds plus a detached sleep.
+# A malformed, stale or incomplete snapshot is a miss. Never read display
+# rows from an older release as discovery data.
+picker_cached_trees() {
+  local dir="$ST_STATE/sidebar" file="$ST_STATE/sidebar/trees-v1" stamp root now trees
+  [ -s "$file" ] && [ -f "$ST_REPOS" ] && [ ! -e "$dir/stale" ] && [[ ! "$ST_REPOS" -nt "$file" ]] || return 1
+  {
+    IFS=$'\t' read -r stamp root || return 1
+    [ "$root" = "$ST_WORKTREE_ROOT" ] && [[ $stamp =~ ^[0-9]{10}$ ]] || return 1
+    now=$(date +%s) || return 1
+    (( now >= 10#$stamp && now - 10#$stamp <= 40 )) || return 1
+    trees=$(awk -F '\t' '
+      NF != 4 || $1 == "" || $2 == "" || $3 !~ /^\// || $4 !~ /\// || seen[$4]++ { exit 1 }
+      { print }') || return 1
+  } < "$file"
+  [ -n "$trees" ] && [ ! -e "$dir/stale" ] || return 1
+  printf '%s\n' "$trees"
+}
+
 # Row fields: display, path, session. fzf shows only the display.
 picker_display_rows() {
   local rows state
   local state_input state_running state_done state_closed
   local status repo rname branch kind path sess rank
-  rows=$(tree_rows | order_by_need)
+  rows=$(tree_rows "$@" | order_by_need)
   [ -n "$rows" ] || return 0
   state_input=$(ui_status input 11)
   state_running=$(ui_status running 11)
@@ -50,6 +69,7 @@ ROWS
 
 picker_choices() {
   if [ "${ST_PICKER_ROWS+x}" = x ]; then printf '%s\n' "$ST_PICKER_ROWS"
+  elif [ -n "${1:-}" ]; then picker_display_rows --trees "$1"
   else picker_display_rows; fi
   declare -F cmd_new >/dev/null || return 0
   printf '%s+%s          new tree…\t+new\t\n' "$UI_A" "$UI_R"
@@ -257,31 +277,55 @@ branch_rows() {
 # the sidebar focused so the tree list is the first thing to interact with.
 cmd_start() {
   [ $# -eq 0 ] || die "usage: st"
-  local trees row='' sess here main
-  trees=$(list_trees)
+  local trees='' row='' sess here main dir scanned=0
   if [ -s "$ST_STATE/recent" ]; then
-    while IFS= read -r sess; do
-      [ -n "$sess" ] || continue
-      row=$(printf '%s\n' "$trees" | awk -F '\t' -v s="$sess" '$4 == s { print; exit }')
-      [ -z "$row" ] || break
-    done < "$ST_STATE/recent"
+    if IFS=$'\t' read -r sess dir < <(live_recent_tree); then
+      build_session "$sess" "$dir"
+      attach "$sess"
+      return 0
+    fi
+    trees=$(list_trees)
+    scanned=1
+    row=$(awk -F '\t' 'FILENAME == ARGV[1] { if ($4 != "") tree[$4]=$0; next }
+      $0 in tree { print tree[$0]; exit }' <(printf '%s\n' "$trees") "$ST_STATE/recent")
   fi
   if [ -z "$row" ]; then
     here=$(git rev-parse --show-toplevel 2>/dev/null || true)
     if [ -n "$here" ]; then
       main=$(main_worktree .) || main=''
-      [ -z "$main" ] || register_repo "$main"
-      trees=$(list_trees)
-      row=$(printf '%s\n' "$trees" | awk -F '\t' -v p="$here" '$3 == p { print; exit }')
+      if [ -n "$main" ] && ! grep -Fxq -- "$main" "$ST_REPOS" 2>/dev/null; then
+        register_repo "$main"
+        scanned=0
+      fi
+      [ "$scanned" = 1 ] || trees=$(list_trees)
+      row=$(ST_HERE="$here" awk -F '\t' '$3 == ENVIRON["ST_HERE"] { print; exit }' <<< "$trees")
     fi
   fi
   if [ -n "$row" ]; then
-    sess=$(printf '%s' "$row" | cut -f4)
-    build_session "$sess" "$(printf '%s' "$row" | cut -f3)"
+    IFS=$'\t' read -r _ _ dir sess <<< "$row"
+    build_session "$sess" "$dir"
     attach "$sess"
   else
     cmd_home --picker
   fi
+}
+
+# A worktree can move or change branches while the picker is open. Check
+# the selected checkout first. Discover again for a new row from a later
+# fzf refresh or when the original identity no longer matches.
+picker_check_selection() {
+  local cached=$1 sess=$2 dir=$3 repo branch path session main
+  while IFS=$'\t' read -r repo branch path session; do
+    [ "$path" = "$dir" ] && [ "$session" = "$sess" ] || continue
+    [ -e "$dir/.git" ] || return 1
+    main=$(main_worktree "$dir") || break
+    if [ -n "$main" ] && [ "$(repo_key "$main")" = "$repo" ] &&
+       [ "$(tree_branch "$dir")" = "$branch" ] && grep -Fxq -- "$main" "$ST_REPOS"; then
+      return 0
+    fi
+    break
+  done <<< "$cached"
+  [ "$(session_path "$sess" "$(list_trees)")" = "$dir" ]
 }
 
 cmd_go() {
@@ -295,7 +339,7 @@ cmd_go() {
     esac
   done
 
-  local rows sel dir sess key live_dir
+  local rows sel dir sess key live_dir cached=''
   if [ "$popup" = 1 ]; then
     [ -n "$popup_client" ] || die "no tmux client for tree picker"
     local self
@@ -332,7 +376,8 @@ cmd_go() {
     [ -f "$ST_REPOS" ] || [ "${ST_PICKER_ROWS+x}" = x ] ||
       die "no worktrees known yet — run 'st new <branch>' inside a repo"
     ui_colour_on
-    sel=$(pick_tree "$(picker_choices)") || return 0
+    if [ "${ST_PICKER_ROWS+x}" != x ]; then cached=$(picker_cached_trees) || cached=''; fi
+    sel=$(pick_tree "$(picker_choices "$cached")") || return 0
     key=${sel%%$'\n'*}
     sel=${sel#*$'\n'}
     sel=${sel%%$'\n'*}
@@ -345,6 +390,9 @@ cmd_go() {
   dir=$(printf '%s' "$sel" | cut -f2)
   [ "$dir" != +new ] || { pick_new; return; }
   sess=$(printf '%s' "$sel" | cut -f3)
+  if [ -n "$cached" ]; then
+    picker_check_selection "$cached" "$sess" "$dir" || die "tree changed while the picker was open; reopen the picker"
+  fi
   build_session "$sess" "$dir"
   attach "$sess"
 }
@@ -375,8 +423,10 @@ cmd_open() {
 }
 
 cmd_rows() {
+  local cached=''
   ui_colour_on
-  picker_choices
+  if [ "${ST_PICKER_ROWS+x}" != x ]; then cached=$(picker_cached_trees) || cached=''; fi
+  picker_choices "$cached"
 }
 
 # The branch list with a "new branch" row on top while the typed name is not taken.

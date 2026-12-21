@@ -149,6 +149,18 @@ sidebar_session() {
   tmux set-hook -t "$sess" after-new-window "run-shell \"$(tmux_cmd_word "$self" dq) _sidebar-attach '#{window_id}'\""
 }
 
+# Keep the original discovery rows. Sidebar display rows omit the repository
+# key, which distinguishes identically named checkouts. Do not cache status,
+# main markers or recency here: each picker reads those afresh.
+sidebar_cache_trees() {
+  local tmp stamp
+  if [ -z "$1" ]; then rm -f "$ST_SIDEBAR_DIR/trees-v1"; return; fi
+  stamp=$(date +%s) || return 1
+  tmp=$(mktemp "$ST_SIDEBAR_DIR/.trees.XXXXXX") || return 1
+  printf '%s\t%s\n%s\n' "$stamp" "$ST_WORKTREE_ROOT" "$1" > "$tmp" &&
+    mv "$tmp" "$ST_SIDEBAR_DIR/trees-v1" || rm -f "$tmp"
+}
+
 sidebar_snapshot() {
   picker_rows "$@" | awk -F '\t' '{
     n = split($1, word, " "); label = word[1]
@@ -197,6 +209,7 @@ sidebar_forget() {
   local sess=$1 cache="$ST_SIDEBAR_DIR/rows" tmp
   mkdir -p "$ST_SIDEBAR_DIR"
   : > "$ST_SIDEBAR_DIR/stale"
+  rm -f "$ST_SIDEBAR_DIR/trees-v1"
   [ -f "$cache" ] || return 0
   tmp=$(mktemp "$ST_SIDEBAR_DIR/.rows.XXXXXX")
   awk -F '\t' -v s="$sess" '$5 != s' "$cache" > "$tmp" && mv "$tmp" "$cache"
@@ -378,7 +391,11 @@ cmd_sidebar_poll() {
     done <<< "$plan"
     if [ "$live" != "$last_live" ] || [ "$SECONDS" -ge "$next_trees" ] || [ -e "$ST_SIDEBAR_DIR/stale" ]; then
       rm -f "$ST_SIDEBAR_DIR/stale"
-      trees=$(list_trees --live-sessions "$live")
+      if trees=$(list_trees --live-sessions "$live"); then
+        sidebar_cache_trees "$trees"
+      else
+        rm -f "$ST_SIDEBAR_DIR/trees-v1"
+      fi
       last_panes=''
       last_live=$live
       next_trees=$((SECONDS + 30))

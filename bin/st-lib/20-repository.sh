@@ -319,6 +319,8 @@ list_trees() {
     rm -rf "$batch"
     if [ "$failed" -ne 0 ]; then
       printf 'st: one or more repositories could not be scanned; picker results may be incomplete\n' >&2
+      # Let the poller display partial results without publishing them for reuse.
+      [ "${1:-}" != --live-sessions ] || exit 1
     fi
   } | awk -F '\t' '
     {

@@ -1,5 +1,19 @@
 # Local command latency baseline
 
+Run `bash scripts/test-local.sh -- bash tests/benchmark_picker.sh` for a
+comparison in the isolated fixture. Set `ST_BENCH_BIN` to an absolute path
+to compare another checkout’s CLI with the same script. The fixture seeds
+the saved environment through that CLI before timing warm paths. It measures
+a changed environment and a layout upgrade separately.
+
+The current script calls `st home` explicitly. Earlier “home” cases called
+bare `st` with recent history, which can measure resume instead. Compare
+the new bare resume and no-history cases separately. The cached picker
+case uses the sidebar refresher’s discovery format. Both picker cases
+read live statuses and drain fzf input without rendering a terminal.
+
+## Historical results
+
 Measured against an isolated archive of commit `a8b694d` with
 `bash tests/benchmark_picker.sh` after the full fixture was established.
 Each value is the median of eight runs on this Mac, using eight repositories with

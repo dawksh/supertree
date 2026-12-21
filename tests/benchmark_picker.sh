@@ -13,8 +13,9 @@ mkdir -p "$HOME/.local/bin" "$ST_STATE" "$ST_WORKTREE_ROOT"
 printf 'ST_HARNESS=codex\nST_SIDEBAR=0\n' > "$ST_CONFIG"
 # A warm switch must exercise the current layout, not silently benchmark an
 # upgrade on every sample. Keep an explicit upgrade case for that slower path.
-export ST_BENCH_LAYOUT
-ST_BENCH_LAYOUT=$(bash -c 'st_register_command() { :; }; . "$1"; printf "%s" "$ST_LAYOUT_VERSION"' _ "$ROOT/bin/st-lib/50-tmux.sh")
+export ST_BENCH_LAYOUT ST_RUNTIME=legacy
+ST_BENCH_BIN=${ST_BENCH_BIN:-$ROOT/bin/st}
+ST_BENCH_LAYOUT=$(bash -c 'st_register_command() { :; }; . "$1"; printf "%s" "$ST_LAYOUT_VERSION"' _ "${ST_BENCH_BIN%/*}/st-lib/50-tmux.sh")
 printf '#!/bin/sh\ncat >/dev/null\nexit 130\n' > "$HOME/.local/bin/fzf"
 chmod +x "$HOME/.local/bin/fzf"
 cat > "$HOME/.local/bin/tmux" <<'EOF'
@@ -25,19 +26,32 @@ case ${1:-} in
       *'=supertree'*) [ "${ST_BENCH_HOME_MODE:-existing}" = existing ];;
       *) exit 0;;
     esac;;
+  set-option)
+    if [ "$4" = @st_environment ]; then printf '%s\n' "$5" > "$ST_STATE/bench-env"; fi;;
+  source-file)
+    sed -n "s/.*@st_environment '\\([^']*\\)'$/\\1/p" > "$ST_STATE/bench-env";;
   show-options)
     case $* in
+      *'@st_environment'*) [ "${ST_BENCH_CHANGED:-0}" = 1 ] || cat "$ST_STATE/bench-env" 2>/dev/null;;
+      *'@supertree_label'*) printf 'repo1/branch1\n';;
       *'@supertree_home'*) printf '1\n';;
       *'@st_layout'*) printf '%s\n' "${ST_BENCH_LAYOUT_OVERRIDE:-$ST_BENCH_LAYOUT}";;
       *'@st_config'*) printf 'codex|agent vim shell|%s|terminal\n' "${SHELL:-/bin/zsh}";;
     esac;;
+  list-panes)
+    case $* in *'@st_slot'*) printf 'repo1/branch1\t@1\t1\tcodex\t1\t1\t0\t%%1\n';; esac;;
+  list-sessions)
+    case $* in *'@st_tree_dir'*) printf 'repo1/branch1\t%s/repo1/branch1\trepo1/branch1\n' "$ST_WORKTREE_ROOT";; esac;;
   list-windows)
     case $* in
       *'@st_tree_dir'*) printf 'repo1/branch1\t%s/repo1/branch1\n' "$ST_WORKTREE_ROOT";;
     esac;;
   display-message)
     case $* in
-      *'#S'*) printf 'supertree\n';;
+      *'@st_environment'*)
+        printf 'repo1/branch1\t%s\tcodex|agent vim shell|%s|terminal\t' "${ST_BENCH_LAYOUT_OVERRIDE:-$ST_BENCH_LAYOUT}" "${SHELL:-/bin/zsh}"
+        [ "${ST_BENCH_CHANGED:-0}" = 1 ] || cat "$ST_STATE/bench-env" 2>/dev/null;;
+      *'#S'*) printf '%s\n' "${ST_BENCH_CURRENT:-supertree}";;
       *'#{pane_id}'*) printf '%%1\n';;
     esac;;
 esac
@@ -68,7 +82,20 @@ for i in $(seq 1 "$BENCH_REPOS"); do
   done
 done > "$ST_STATE/sidebar/rows"
 
-python3 - "${ST_BENCH_BIN:-$ROOT/bin/st}" "$BENCH_REPOS" "$BENCH_BRANCHES" <<'PY'
+# Seed the saved signature through the CLI under test, including older versions.
+(cd "$ST_WORKTREE_ROOT/repo1/branch1" && "$ST_BENCH_BIN" open)
+test -s "$ST_STATE/bench-env"
+# Seed raw identities with the same discovery and writer used by the poller.
+# Older revisions ignore the snapshot and still provide a comparison point.
+(
+  st_register_command() { :; }
+  for module in 10-identity 20-repository 55-sidebar; do . "$ROOT/bin/st-lib/$module.sh"; done
+  ST_REPOS=$ST_STATE/repos
+  sidebar_cache_trees "$(list_trees --live-sessions repo1/branch1)"
+  mv "$ST_STATE/sidebar/trees-v1" "$ST_STATE/bench-trees"
+)
+
+python3 - "$ST_BENCH_BIN" "$BENCH_REPOS" "$BENCH_BRANCHES" <<'PY'
 import math
 import os
 import platform
@@ -89,24 +116,41 @@ print('tmux/fzf: deterministic fixtures, not real terminal sessions.')
 print('State: fresh fixture per invocation; initialized repo/sidebar caches; eight fresh CLI processes per case.')
 print('No cold-OS-cache eviction; home-new/layout-upgrade exercise simulated branches; p95 is the maximum of eight samples.')
 cases = (
-    ("home existing", [], {"ST_BENCH_HOME_MODE": "existing"}),
-    ("home new", [], {"ST_BENCH_HOME_MODE": "new"}),
+    ("home existing", ["home"], {"ST_BENCH_HOME_MODE": "existing"}),
+    ("home new", ["home"], {"ST_BENCH_HOME_MODE": "new"}),
+    ("bare no history", [], {}),
+    ("bare resume", [], {}),
+    ("window 1", ["window", "1"], {"ST_BENCH_CURRENT": "repo1/branch1"}),
+    ("previous tree", ["last"], {"TMUX": "fixture", "ST_BENCH_CURRENT": "supertree"}),
+    ("changed environment", ["open"], {"ST_BENCH_CHANGED": "1"}),
     ("direct open", ["open"], {}),
     ("tree query", ["go", "repo1/branch1"], {}),
     ("layout upgrade", ["go", "repo1/branch1"], {"ST_BENCH_LAYOUT_OVERRIDE": "old"}),
     ("home sidebar redraw", ["_sidebar-rows"], {}),
-    ("picker", ["go"], {}),
+    ("picker discovery", ["go"], {}),
+    ("picker cached", ["go"], {}),
     ("tree discovery", ["_sessions"], {}),
     ("popup dispatch", ["go", "--popup", "/dev/pts/0"], {}),
 )
 for name, args, extra_env in cases:
+    recent = os.path.join(os.environ["ST_STATE"], "recent")
+    if name == "bare no history":
+        os.unlink(recent)
+    elif name == "bare resume":
+        with open(recent, "w") as history:
+            history.write("repo1/branch1\n")
+    if name == "picker cached":
+        with open(os.path.join(os.environ["ST_STATE"], "bench-trees")) as snapshot:
+            _, rest = snapshot.read().split("\t", 1)
+        with open(os.path.join(os.environ["ST_STATE"], "sidebar", "trees-v1"), "w") as snapshot:
+            snapshot.write(f"{int(time.time())}\t{rest}")
     samples = []
     for _ in range(8):
         env = os.environ.copy()
         env.update(extra_env)
         start = time.perf_counter()
         result = subprocess.run([st, *args], stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, env=env, cwd=cwd)
+                                stderr=subprocess.DEVNULL, env=env, cwd=env["HOME"] if name == "bare no history" else cwd)
         if result.returncode:
             raise SystemExit(f"{name} failed: {result.returncode}")
         samples.append((time.perf_counter() - start) * 1000)
