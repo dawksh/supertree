@@ -213,7 +213,7 @@ unpushed_log() { # dir [git log format]
 tree_rows() {
   local with_git=0 trees statuses mains recent
   [ "${1:-}" != --git ] || with_git=1
-  trees=$(list_trees)
+  if [ "${1:-}" = --trees ]; then trees=$2; else trees=$(list_trees); fi
   [ -n "$trees" ] || return 0
   statuses=$(agent_statuses)
   mains=$(main_checkouts)

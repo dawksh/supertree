@@ -76,3 +76,34 @@ TMUX_PANE="$shell_pane" "$ROOT/bin/st" split --vertical
   { printf 'FAIL: vertical split was not stacked\n' >&2; exit 1; }
 
 printf 'ok: isolated tmux clears NO_COLOR, launches configured programs, and stacks vertical splits\n'
+
+# Configured slot numbers are independent of tmux indexes. Only reuse a slot
+# that still resolves to the expected name and always focus a program pane.
+server() { "$REAL_TMUX" -L "$SOCKET" "$@"; }
+server new-session -ds slots -n shell -c "$TEST_ROOT/repo" 'sleep 60'
+server set-option -t slots @supertree_label repo/slots
+server set-option -wt slots:shell @st_slot 1
+source_pane=$(server display-message -pt slots:shell '#{pane_id}')
+server new-window -dt slots:7 -n tools 'sleep 60'
+server set-option -wt slots:tools @st_slot 2
+sidebar=$(server split-window -hb -t slots:tools -P -F '#{pane_id}' 'sleep 60')
+server set-option -pt "$sidebar" @st_sidebar 1
+export ST_SIDEBAR=0 ST_TAB_tools='sleep 60' TMUX_PANE="$source_pane"
+export ST_HARNESS_COMMAND="custom 'quoted | arg' #S \$HOME ;" ST_HARNESS_RESUME_COMMAND=$'resume\nnext'
+ST_WINDOWS='shell tools' "$ROOT/bin/st" window 2
+[ "$(server display-message -pt slots: '#{window_name} #{@st_sidebar}')" = 'tools ' ] ||
+  { echo 'FAIL: numbered shortcut missed the live custom tab or left focus in its sidebar' >&2; exit 1; }
+for key in ST_HARNESS_COMMAND ST_HARNESS_RESUME_COMMAND; do
+  [ "$(server show-environment -t slots "$key")" = "$key=${!key}" ] ||
+    { echo 'FAIL: command changed during batch update' >&2; exit 1; }
+done
+fingerprint=$(server show-options -qv -t slots: @st_environment)
+[[ $fingerprint =~ ^[0-9a-f]{64}$ ]] || { echo 'FAIL: command text in environment option' >&2; exit 1; }
+ST_WINDOWS='tools shell' "$ROOT/bin/st" window 2
+[ "$(server display-message -pt slots: '#{window_name}')" = shell ] ||
+  { echo 'FAIL: stale slot overrode new window order' >&2; exit 1; }
+server kill-window -t slots:tools
+ST_WINDOWS='tools shell' "$ROOT/bin/st" window 1
+[ "$(server display-message -pt slots: '#{window_name}')" = tools ] ||
+  { echo 'FAIL: missing custom tab was not recreated' >&2; exit 1; }
+printf 'ok: live slots, sidebar focus, reorder, tab recreation and literal session environment\n'

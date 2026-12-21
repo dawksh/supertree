@@ -88,6 +88,8 @@ create_tree() { # branch base repo bare [new-only] [expected path] [receipt] [pi
     fi
   fi
 
+  # A bare creation may never change the tmux session list.
+  if [ -d "$ST_STATE/sidebar" ]; then : > "$ST_STATE/sidebar/stale"; fi
   if [ "$dir" -ef "$(tree_dir "$(basename "$main")" "$(slugify "$branch")")" ] &&
      [ -f "$ST_STATE/idx/$(basename "$main")/$(slugify "$branch")" ] &&
      [ ! -f "$ST_STATE/idx/$repo/$slug" ]; then
