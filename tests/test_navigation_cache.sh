@@ -98,6 +98,7 @@ sidebar_cache_trees "$trees"
 git -C "$ST_WORKTREE_ROOT/demo/live" switch -qc renamed
 : > "$ST_LOG"
 if PICK=demo/live "$st" go 2>"$tmp/error"; then fail 'accepted a switched branch from cached rows'; fi
-grep -Fq 'tree changed' "$tmp/error" || fail 'stale selection was not explained'
+grep -Fq 'branch or path changed' "$tmp/error" || fail 'stale selection was not explained'
+[ -e "$ST_STATE/sidebar/stale" ] || fail 'refused selection left the stale snapshot in use'
 if grep -Eq '^(attach-session|switch-client)' "$ST_LOG"; then fail 'attached stale selection'; fi
 printf 'ok: live recent entry, closed-tree priority, picker cache freshness, order and selection checks\n'

@@ -103,6 +103,7 @@ window.
 One background refresher per tmux server checks agent states every two
 seconds while a client is attached or an agent is running or waiting. When
 all workspaces are detached and quiet, the interval grows to eight seconds.
+Opening a workspace with `st` returns it to two seconds.
 The refresher checks the tree list when sessions change or about every 30
 seconds. It sends updates to attached sidebars over fzf's `--listen` sockets
 under `~/.local/state/supertree/sidebar/`. Detached sidebars catch up on
