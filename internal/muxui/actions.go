@@ -273,6 +273,10 @@ func (u *workspaceUI) dispatch(id actionID) {
 		}
 	}
 	for _, a := range u.keys.actions {
+		if a.ID == id && a.Mutates && u.removingID != "" && u.workspace == u.removingID && id != "buffer.new" {
+			u.message = "Worktree removal in progress"
+			return
+		}
 		if a.ID == id && a.Mutates && (u.readOnly || u.view == nil) {
 			u.message = "Writable view required"
 			return
@@ -297,6 +301,11 @@ func (u *workspaceUI) dispatch(id actionID) {
 	case "pane.copy":
 		u.startCopy()
 	case "detach":
+		if u.removingID != "" && !u.detachAnyway {
+			u.detachAnyway = true
+			u.message = "Removal in progress. Press detach again to leave; cleanup may be incomplete"
+			return
+		}
 		if u.longTask != "" && !u.detachAnyway {
 			u.detachAnyway = true
 			u.message = u.longTask + " is still running. Press detach again to leave; it finishes in the background, but the worktree is not opened or its layout forgotten"

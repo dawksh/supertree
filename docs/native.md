@@ -91,16 +91,25 @@ Create, which runs the same `_create` as `st native new` and opens the new
 buffer. If setup fails, choose to open the kept worktree anyway or leave it
 closed; if opening fails after creation, you can retry opening without
 creating again. Failure messages name a log file with the full setup output.
-Detaching while a creation or removal runs asks for a second press; the shell
-command then finishes in the background, but the new worktree is not opened
-(run `st native open` there) or the removed one's layout is not forgotten.
+Detaching during creation or confirmed removal asks for a second press.
+A shell command already in progress can finish after you detach. You may
+need to open a new checkout with `st native open` or forget a removed
+checkout’s saved layout when you return.
 
 "Remove this worktree" in the action palette (Option-Space) is guarded across both
 runtimes. It refuses the main checkout and any buffer with a borrowed or lent
 terminal, then runs `st rm --check` (uncommitted, unpushed and mid-rebase
 guards). It lists the programs it will stop and asks to confirm; unsaved work
-requires typing the branch name. After you confirm, it runs those guards again
-and re-reads the running programs before stopping anything. If the worktree still has an open tmux
+requires typing the branch name.
+
+After confirmation, removal runs in the background. The workspace switches
+to the most recently used available saved buffer, if any. You can keep
+typing or switch worktrees while the bottom status bar shows progress and
+the result. The worktree being removed stays out of the picker until the
+task finishes. Only one removal runs at a time in each client.
+
+Removal repeats the guards and re-reads the running programs before
+stopping anything. If the worktree still has an open tmux
 session, it refuses and asks you to close it with `st down` first, rather than
 closing tmux programs it did not list. It stops the native programs, waits for
 them to exit, runs `st rm --native`, then forgets the buffer and frees the

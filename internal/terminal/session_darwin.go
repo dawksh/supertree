@@ -33,20 +33,20 @@ func processIdentity(pid int) (member, error) {
 	}
 	return member{pid, int(p.Eproc.Pgid), sid, fmt.Sprintf("%d:%d", p.Proc.P_starttime.Sec, p.Proc.P_starttime.Usec)}, nil
 }
-func sessionMembers(session int) ([]member, error) {
+
+func visitProcesses(visit func(member)) error {
 	ps, err := unix.SysctlKinfoProcSlice("kern.proc.all")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var result []member
 	for _, p := range ps {
 		if p.Eproc.Ucred.Uid != uint32(os.Getuid()) {
 			continue
 		}
 		m, e := processIdentity(int(p.Proc.P_pid))
-		if e == nil && m.session == session {
-			result = append(result, m)
+		if e == nil {
+			visit(m)
 		}
 	}
-	return result, nil
+	return nil
 }

@@ -164,6 +164,16 @@ func (p *process) reapSession() {
 	}
 }
 
+func sessionMembers(session int) ([]member, error) {
+	var members []member
+	err := visitProcesses(func(m member) {
+		if m.session == session {
+			members = append(members, m)
+		}
+	})
+	return members, err
+}
+
 func (p *process) members() ([]member, error) {
 	p.sessionMu.Lock()
 	defer p.sessionMu.Unlock()
@@ -307,6 +317,7 @@ func (p *process) stop(force bool) error {
 		}
 	}
 	deadline := time.Now().Add(time.Second)
+	delay := 20 * time.Millisecond
 	for {
 		members, err := p.members()
 		if err != nil {
@@ -315,7 +326,10 @@ func (p *process) stop(force bool) error {
 		if len(members) == 0 {
 			break
 		}
-		if time.Now().After(deadline) {
+		wait := delay
+		if remaining := time.Until(deadline); remaining > 0 {
+			wait = min(wait, remaining)
+		} else {
 			if !force {
 				return failure("stop_pending", "terminal jobs remain; inspect before requesting force stop")
 			}
@@ -327,7 +341,13 @@ func (p *process) stop(force bool) error {
 				return failure("stop_failed", "owned terminal session did not finish stopping")
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		// Most jobs exit promptly. Back off expensive full process scans for
+		// slow jobs, but wake immediately when the leader has been reaped.
+		select {
+		case <-p.exited:
+		case <-time.After(wait):
+		}
+		delay = min(2*delay, 100*time.Millisecond)
 	}
 	select {
 	case p.reapWake <- struct{}{}:

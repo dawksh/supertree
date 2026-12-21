@@ -393,10 +393,19 @@ func TestAttachmentWheelLegacyCoordinatesUseSingleBytes(t *testing.T) {
 	})
 }
 
+func TestStopKeepsOtherWriterResponsive(t *testing.T) {
+	testStopKeepsOtherWriterResponsive(t, "stop")
+}
+
 func TestUnattendedStopKeepsOtherWriterResponsive(t *testing.T) {
+	testStopKeepsOtherWriterResponsive(t, "stop.unattended")
+}
+
+func testStopKeepsOtherWriterResponsive(t *testing.T, op string) {
+	t.Helper()
 	dir, status, worker, _ := attachFixture(t, `trap 'printf stopping > stopping.marker' HUP TERM; printf 'WORKER_READY\n'; while :; do sleep .1; done`)
 	workerTarget := Target{worker.TerminalID, 1}
-	observer, err := DialAttachment(context.Background(), dir, workerTarget, true)
+	observer, err := DialAttachment(context.Background(), dir, workerTarget, op == "stop.unattended")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,9 +418,10 @@ func TestUnattendedStopKeepsOtherWriterResponsive(t *testing.T) {
 
 	stopCtx, cancelStop := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelStop()
+	started := time.Now()
 	done := make(chan error, 1)
 	go func() {
-		_, err := Call(stopCtx, dir, Request{Op: "stop.unattended", Epoch: status.Epoch, Target: &workerTarget})
+		_, err := Call(stopCtx, dir, Request{Op: op, Epoch: status.Epoch, Target: &workerTarget})
 		done <- err
 	}()
 	await(t, func() bool {
@@ -422,16 +432,27 @@ func TestUnattendedStopKeepsOtherWriterResponsive(t *testing.T) {
 	defer cancelInput()
 	_, err = DialAttachment(input, dir, workerTarget, false)
 	assertCode(t, err, "stop_pending")
+	sent := time.Now()
 	if err := writer.SendInput(input, nil, "responsive\r", true); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case f := <-writer.Snapshots():
-		if !strings.Contains(screenText(f.Screen), "GOT:responsive") {
-			nextSnapshot(t, writer, func(f Snapshot) bool { return strings.Contains(screenText(f.Screen), "GOT:responsive") })
+	for {
+		select {
+		case f, ok := <-writer.Snapshots():
+			if !ok {
+				t.Fatal("unrelated writer disconnected")
+			}
+			if !strings.Contains(screenText(f.Screen), "GOT:responsive") {
+				continue
+			}
+		case <-input.Done():
+			t.Fatal("unrelated human writer stalled during stop")
 		}
-	case <-input.Done():
-		t.Fatal("unrelated human writer stalled during cancellation")
+		break
 	}
+	t.Logf("unrelated input to echo: %s", time.Since(sent))
+	_, err = Call(input, dir, Request{Op: "stop", Epoch: status.Epoch, Target: &workerTarget, Force: true})
+	assertCode(t, err, "stop_pending")
 	assertCode(t, <-done, "stop_pending")
+	t.Logf("graceful stop: %s", time.Since(started))
 }
