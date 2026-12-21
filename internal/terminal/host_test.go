@@ -402,6 +402,10 @@ func TestHostPrivateEndpointAndMalformedFrames(t *testing.T) {
 	if err = os.Mkdir(unsafe, 0755); err != nil {
 		t.Fatal(err)
 	}
+	// Keep the fixture permissive even when the caller uses umask 077.
+	if err = os.Chmod(unsafe, 0755); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = privateDir(unsafe, false); err == nil {
 		t.Fatal("permissive namespace accepted")
 	}
@@ -605,4 +609,44 @@ func TestRetiredReceiptSurvivesHostReload(t *testing.T) {
 	l.RequestID = "new-request-for-retired-ID"
 	_, err = next.ensure(context.Background(), l, false)
 	assertCode(t, err, "terminal_retired")
+}
+
+func TestHostControlAvailableWithFullStreamPool(t *testing.T) {
+	ctx := context.Background()
+	dir := privateTestDir(t)
+	c := DefaultCapacity()
+	c.Terminals, c.MemoryMiB = 30, 30*64
+	if err := ConfigureCapacity(ctx, dir, c); err != nil {
+		t.Fatal(err)
+	}
+	h := testHostIn(t, dir)
+	var first *Attachment
+	for _, id := range []string{"one", "two"} {
+		l := testLaunch(dir, id, "exec cat")
+		mustCall(t, dir, Request{Op: "ensure", Epoch: h.Epoch, Launch: &l})
+		for i := 0; i < c.Terminals; i++ {
+			a, err := DialAttachment(ctx, dir, Target{id, 1}, true)
+			if err != nil {
+				t.Fatalf("%s stream %d: %v", id, i, err)
+			}
+			if first == nil {
+				first = a
+			}
+			defer a.Close()
+		}
+	}
+	_, err := DialAttachment(ctx, dir, Target{"one", 1}, true)
+	assertCode(t, err, "resource_limit")
+	if got := mustCall(t, dir, Request{Op: "capacity", Epoch: h.Epoch}).Capacity; got == nil || *got != c {
+		t.Fatalf("control call returned %+v", got)
+	}
+	first.Close()
+	await(t, func() bool {
+		a, err := DialAttachment(ctx, dir, Target{"one", 1}, true)
+		if err != nil {
+			return false
+		}
+		a.Close()
+		return true
+	})
 }

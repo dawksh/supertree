@@ -484,7 +484,7 @@ func TestNativePartialOpenSavesStartedTabsAndCloseFreesSlots(t *testing.T) {
 	open := core.BufferOpen{WorkspaceID: featureID, Tabs: []core.OpenTab{{Name: "agent", Definition: program(featureID, linked, "exec sleep 60")}, {Name: "shell", Definition: program(featureID, linked, "exec sleep 60")}}}
 	_, err = callNative(ctx, r, "buffer.open", open)
 	var coded *command.Error
-	if !errors.As(err, &coded) || coded.Code != core.PartialOpen || !strings.Contains(coded.Message, "opened 1 of 2") {
+	if !errors.As(err, &coded) || coded.Code != core.PartialOpen || !strings.Contains(coded.Message, "opened 1 of 2") || !strings.Contains(coded.Message, "host.max_terminals") {
 		t.Fatalf("partial open error = %v", err)
 	}
 	value, err := callNative(ctx, r, "buffer.inspect", core.InspectArgs{WorkspaceID: featureID})

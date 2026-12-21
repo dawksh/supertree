@@ -16,7 +16,6 @@ import (
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/harness"
 	"github.com/dawksh/supertree/internal/rpc"
-	"github.com/dawksh/supertree/internal/terminal"
 	"github.com/dawksh/supertree/internal/workspace"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sys/unix"
@@ -244,11 +243,7 @@ func grantNativeAgent(ctx context.Context, out io.Writer, socket, legacyState, c
 		}
 	}()
 	if slices.Contains(args.Capabilities, "launch") {
-		executable, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		if _, err := terminal.StartHost(ctx, filepath.Join(options.StateDir, "native-host"), executable); err != nil {
+		if _, _, err := startNativeHost(ctx, filepath.Join(options.StateDir, "native-host"), options.NativeConfig); err != nil {
 			return err
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -325,5 +326,78 @@ func TestTerminalCapacityCLIValidatesAndRoundTripsStoppedConfiguration(t *testin
 	var got terminal.Capacity
 	if err = json.Unmarshal(out.Bytes(), &got); err != nil || got != capacity {
 		t.Fatal("capacity changed after rejected input", got, err)
+	}
+}
+
+func TestNativeHostLimitAcrossStarts(t *testing.T) {
+	base := t.TempDir()
+	binary := nativeWorkspaceBinary(t, base)
+	dir := filepath.Join(base, "native-host")
+	ctx := context.Background()
+	saved := terminal.Capacity{Version: 1, Terminals: 1, MemoryMiB: 64, Receipts: 256, LedgerMiB: 32}
+	if err := terminal.ConfigureCapacity(ctx, dir, saved); err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		t.Helper()
+		h, err := terminal.Call(ctx, dir, terminal.Request{Op: "hello"})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := terminal.Call(ctx, dir, terminal.Request{Op: "shutdown", Epoch: h.Status.Epoch, Force: true}); err != nil {
+			t.Error(err)
+			return
+		}
+		nativeAwait(t, func() bool { running, err := terminal.Running(dir); return err == nil && !running })
+	}
+	t.Cleanup(func() {
+		if running, _ := terminal.Running(dir); running {
+			stop()
+		}
+	})
+	var wg sync.WaitGroup
+	var hosts [4]terminal.Status
+	for i := range hosts {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			status, err := terminal.StartHostWithLimit(ctx, dir, binary, 48)
+			if err != nil {
+				t.Error(err)
+			}
+			hosts[i] = status
+		}()
+	}
+	wg.Wait()
+	epoch := hosts[0].Epoch
+	for _, h := range hosts {
+		if epoch == "" || h.Epoch != epoch {
+			t.Fatal("concurrent starters did not share a host")
+		}
+	}
+	want := saved
+	want.Terminals, want.MemoryMiB = 48, 48*64
+	if got, err := terminal.HostCapacity(ctx, dir); err != nil || got != want {
+		t.Fatalf("live capacity %+v, %v", got, err)
+	}
+	for _, id := range []string{"one", "two"} {
+		l := terminal.Launch{RequestID: "req_" + id, TerminalID: id, Generation: 1, Definition: terminal.Definition{WorkspaceID: "ws_test", Executable: "/bin/sh", Args: []string{"-c", "exec cat"}, Directory: base, Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Columns: 80, Rows: 24}}
+		if _, err := terminal.Call(ctx, dir, terminal.Request{Op: "ensure", Epoch: epoch, Launch: &l}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if live, err := terminal.StartHostWithLimit(ctx, dir, binary, 1); err != nil || live.Epoch != epoch || len(live.Terminals) != 2 || live.Terminals[0].State != "running" {
+		t.Fatalf("live programs disturbed: %+v %v", live, err)
+	}
+	stop()
+	if got, err := terminal.HostCapacity(ctx, dir); err != nil || got != saved {
+		t.Fatalf("saved capacity %+v, %v", got, err)
+	}
+	if _, err := terminal.StartHost(ctx, dir, binary); err == nil || !strings.Contains(err.Error(), "2 retained") {
+		t.Fatalf("unsafe shrink: %v", err)
+	}
+	if h, err := terminal.StartHostWithLimit(ctx, dir, binary, 2); err != nil || h.Epoch == epoch || len(h.Terminals) != 2 || h.Terminals[0].State == "running" {
+		t.Fatalf("recovery: %+v %v", h, err)
 	}
 }

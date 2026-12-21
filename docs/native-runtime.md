@@ -242,6 +242,12 @@ spawning and never evicts replay guards or kills running programs. Reads, input,
 attachment and stopping remain available. Growing the quota requires an explicit
 host stop/start; config reload does not resize a loaded host.
 
+The optional [native TOML setting](native.md#terminal-capacity) takes priority
+over the saved terminal and memory limits when the native client starts the
+host. Omit it to use the saved values in the example below. The host allows
+two concurrent streams per configured terminal across the namespace, with a
+minimum pool of 32 streams, plus eight connections for control requests.
+
 For a **fresh separate namespace**, initialize its native root before configuring
 the host subdirectory. This example reserves enough capacity for 60 terminals
 and four temporary jobs; it does not affect your existing native namespace:

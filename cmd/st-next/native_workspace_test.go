@@ -642,7 +642,7 @@ func TestNativeOpenStartsConfiguredTabsOnceAndReattaches(t *testing.T) {
 	recipe := func(name, marker string) string {
 		return "[programs." + name + "]\nrole='custom'\nfresh_argv=['/bin/sh','-c','printf x >> .launches-" + name + "; printf \"" + marker + "\\\\n\"; exec sleep 600']\ncwd='.'\n"
 	}
-	if err := os.WriteFile(config, []byte("version=1\ntabs=['second','first']\n"+recipe("first", "OPEN_FIRST")+recipe("second", "OPEN_SECOND")), 0600); err != nil {
+	if err := os.WriteFile(config, []byte("version=1\ntabs=['second','first']\n[host]\nmax_terminals=2\n"+recipe("first", "OPEN_FIRST")+recipe("second", "OPEN_SECOND")), 0600); err != nil {
 		t.Fatal(err)
 	}
 	root := filepath.Join(base, "native")
@@ -672,6 +672,9 @@ func TestNativeOpenStartsConfiguredTabsOnceAndReattaches(t *testing.T) {
 	}
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "OPEN_SECOND") })
 	first := inventory()
+	if c, err := terminal.HostCapacity(ctx, filepath.Join(root, "native-host")); err != nil || c.Terminals != 2 || c.MemoryMiB != 128 {
+		t.Fatalf("native open host capacity = %+v, %v", c, err)
+	}
 	if len(first) != 2 {
 		t.Fatalf("first open started %d terminals; want 2", len(first))
 	}
@@ -893,6 +896,10 @@ func TestNativeConfigShowImportAndGuardWithoutHost(t *testing.T) {
 	// A host namespace that cannot be checked refuses rather than passing.
 	broken := filepath.Join(base, "broken")
 	if err := os.MkdirAll(filepath.Join(broken, "native-host"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A restrictive umask can remove the permissions this fixture exercises.
+	if err := os.Chmod(filepath.Join(broken, "native-host"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := nativeGuard(ctx, broken, base, &out); err == nil || !strings.Contains(err.Error(), "native guard: cannot check") {

@@ -38,7 +38,25 @@ type Sidebar struct {
 	Width   int   `toml:"width,omitempty"`
 }
 
+type Host struct {
+	MaxTerminals TerminalLimit `toml:"max_terminals,omitempty"`
+}
+
+// Zero represents an omitted key. Decode explicit values here so TOML can
+// report the source line for range and type errors.
+type TerminalLimit int
+
+func (n *TerminalLimit) UnmarshalTOML(value any) error {
+	v, ok := value.(int64)
+	if !ok || v < 1 || v > terminal.TerminalCeiling {
+		return fmt.Errorf("host.max_terminals must be an integer from 1 through %d", terminal.TerminalCeiling)
+	}
+	*n = TerminalLimit(v)
+	return nil
+}
+
 type Config struct {
+	Host     Host                           `toml:"host,omitempty"`
 	Macros   map[string]workflow.Definition `toml:"macros,omitempty"`
 	Version  int                            `toml:"version"`
 	Tabs     []string                       `toml:"tabs,omitempty"`
@@ -93,6 +111,10 @@ func Init(path string) error {
 	defer os.Remove(f.Name())
 	_, err = io.WriteString(f, `# Supertree native settings. Run st native config to see the effective settings.
 version = 1
+
+# Optional. Changes apply when the terminal host next starts.
+# [host]
+# max_terminals = 24
 
 [theme]
 # The default follows your terminal palette. Set name to dark, light, ansi or plain.
