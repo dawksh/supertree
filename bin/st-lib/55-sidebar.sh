@@ -42,17 +42,14 @@ st_code_id() {
   { readlink "$self" || true; cat "$self" "$st_lib_dir"/*.sh; } 2>/dev/null | cksum
 }
 
-# A sidebar keeps the key bindings it started with, so after an upgrade restart
-# every sidebar stamped with older code. Panes from before stamping have no stamp.
-sidebar_respawn_stale() {
-  local code=$1 self pane
-  self=$(st_self)
-  tmux list-panes -a -F '#{pane_id}|#{@st_sidebar}|#{@st_sidebar_code}' 2>/dev/null |
-    awk -F'|' -v c="$code" '$2 == 1 && $3 != c { print $1 }' |
-    while read -r pane; do
-      tmux set-option -p -t "$pane" @st_sidebar_code "$code" 2>/dev/null &&
-        tmux respawn-pane -k -t "$pane" "$self" _sidebar 2>/dev/null || true
-    done
+# The release directory catches atomic upgrades and the module directory catches
+# removals. The periodic full check also catches preserved/backdated mtimes.
+sidebar_code_changed() {
+  local marker=$1 self=$2 path
+  for path in "$self" "${self%/*}" "$st_bin_dir" "$st_lib_dir" "$st_lib_dir"/*.sh; do
+    [[ "$path" -nt "$marker" ]] && return 0
+  done
+  return 1
 }
 
 sidebar_panes_exist() {
@@ -68,30 +65,77 @@ sidebar_fit() {
     while read -r pane; do tmux resize-pane -t "$pane" -x "$ST_SIDEBAR_WIDTH" 2>/dev/null || true; done
 }
 
-# Not a pane-exited hook: tmux 3.6 runs that hook from whichever window is current, not the one that exited.
-# Also restores a sidebar closed by hand and drops a duplicate if the new-window hook
-# and this refresher both added one.
-sidebar_sweep() {
-  local kind target sess windows
-  tmux list-panes -a -F '#{window_id}|#{pane_id}|#{@st_sidebar}|#{session_name}|#{session_windows}|#{@st_tree_dir}' 2>/dev/null |
-    awk -F'|' -v restore="$(sidebar_enabled && echo 1)" '
-      { panes[$1]++; sess[$1] = $4; nwin[$1] = $5; tree[$1] = $6
-        if ($3 == 1) { if (side[$1]++) print "extra|" $2 } }
-      END { for (w in panes) {
-        if (side[w] == panes[w]) print "empty|" w "|" sess[w] "|" nwin[w]
-        else if (!side[w] && restore && tree[w] != "") print "restore|" w "|" tree[w]
-      } }' |
-    while IFS='|' read -r kind target sess windows; do
-      case $kind in
-        extra) tmux kill-pane -t "$target" 2>/dev/null || true;;
-        restore) add_sidebar "$target" "$sess";;
-        empty)
-          # Last window of the tree: move clients elsewhere first, or tmux detaches them.
-          # Count live: several windows of one tree can empty out in the same pass.
-          [ "$(tmux display-message -p -t "$target" '#{session_windows}' 2>/dev/null)" != 1 ] || evacuate_clients "$sess"
-          tmux kill-window -t "$target" 2>/dev/null || true;;
-      esac
-    done
+# Tab-delimited, with the agent columns first. Keep arbitrary titles, options
+# and paths on one line so they cannot shift IDs into maintenance commands.
+sidebar_pane_format() {
+  local IFS=$'\t' format
+  local fields=('#{window_id}' '#{@st_sidebar_code}' '#{pane_width}' '#{@st_tree_dir}'
+                '#{session_attached}' '#{window_active}' '#{@st_next_process}' '#{@st_bar_info}'
+                '#{pane_current_path}' '#{@st_sidebar_off}' '#{window_zoomed_flag}' '#{pane_active}')
+  format="$(agent_pane_format)$IFS${fields[*]}"
+  local start='#{' safe=$'#{s|[\001-\037\177]| |:'
+  printf '%s' "${format//$start/$safe}"
+}
+
+# Use one snapshot for stale sidebars, duplicates, sizing, empty windows,
+# active clients and visible bars. Emit jobs separately from tmux mutations.
+sidebar_plan() {
+  awk -F '\t' -v code="$1" -v width="$ST_SIDEBAR_WIDTH" -v restore="$ST_SIDEBAR" '
+    BEGIN { OFS="\037" }
+    $3 !~ /^%[0-9]+$/ || $10 !~ /^@[0-9]+$/ || NF != 21 { next }
+    {
+      s=$1; p=$3; w=$10
+      if (!seen[s]++) print "session",s
+      if ($16 != "") procs[s]++
+      panes[w]++; session[w]=s
+      if ($13 != "" || $7 == 1) {
+        managed=1
+        if ($14 > 0) attached=1
+      }
+      if ($19 != 1) tree[w]=$13
+      if ($7 == 1) {
+        print "side",p,($14 > 0)
+        if (side[w]++) { print "extra",p; next }
+        if ($11 != code) print "stale",p
+        if ($12 != width) print "fit",p
+      } else if ($13 != "" && $14 > 0 && $15 == 1 && (!$20 || $21 == 1)) {
+        dir=$18
+        if (!(dir in dirs)) order[++n]=dir
+        dirs[dir]=dirs[dir] " " p; owner[p]=s; previous[p]=$17
+      }
+    }
+    END {
+      if (managed) print "managed"
+      if (attached) print "attached"
+      for (w in panes) {
+        if (side[w] == panes[w]) print "empty",w,session[w]
+        else if (!side[w] && restore != 0 && tree[w] != "") print "restore",w,tree[w]
+      }
+      for (i=1; i<=n; i++) {
+        dir=order[i]; print "cwd",dir
+        count=split(dirs[dir],ids," ")
+        for (j=1; j<=count; j++) {
+          p=ids[j]; print "bar",p,procs[owner[p]]+0,previous[p]
+        }
+      }
+    }'
+}
+
+sidebar_maintain() {
+  local kind=$1 target=$2 arg=$3 code=$4
+  case $kind in
+    stale)
+      # A sidebar keeps the key bindings it started with across upgrades.
+      tmux respawn-pane -k -t "$target" "$(st_self)" _sidebar 2>/dev/null &&
+        tmux set-option -p -t "$target" @st_sidebar_code "$code" 2>/dev/null || true;;
+    fit) tmux resize-pane -t "$target" -x "$ST_SIDEBAR_WIDTH" 2>/dev/null || true;;
+    extra) tmux kill-pane -t "$target" 2>/dev/null || true;;
+    restore) add_sidebar "$target" "$arg";;
+    empty)
+      # Count live: several windows of one tree can empty out in the same pass.
+      [ "$(tmux display-message -p -t "$target" '#{session_windows}' 2>/dev/null)" != 1 ] || evacuate_clients "$arg"
+      tmux kill-window -t "$target" 2>/dev/null || true;;
+  esac
 }
 
 # Called once a session's windows exist; later windows get a sidebar from the hook.
@@ -160,28 +204,50 @@ sidebar_forget() {
 }
 
 sidebar_poke() {
-  local sock pane action
+  local sock pane action active=${1:-} known=${2:-} attached snapshot prefix
+  if [ "$#" = 0 ]; then
+    # Out-of-cycle removal also needs fresh attachment information.
+    snapshot=$(tmux list-panes -a -F '#{pane_id} #{session_attached}' 2>/dev/null) || return 0
+    while read -r pane attached; do
+      known+=" $pane "
+      [ "${attached:-0}" -gt 0 ] && active+=" $pane "
+    done <<< "$snapshot"
+  fi
   action="reload:$(printf %q "$(st_self)") _sidebar-rows"
   for sock in "$ST_SIDEBAR_DIR"/*.sock; do
     [ -e "$sock" ] || continue
     pane=${sock##*/}; pane="%${pane%.sock}"
-    if ! tmux display-message -p -t "$pane" '' >/dev/null 2>&1; then rm -f "$sock"; continue; fi
-    curl -s -m 1 --unix-socket "$sock" -X POST http://localhost -d "$action" >/dev/null 2>&1 || true
+    case $known in
+      *" $pane "*) ;;
+      *) # A new sidebar may have started since the snapshot.
+         tmux display-message -p -t "$pane" '' >/dev/null 2>&1 || rm -f "$sock"
+         continue;;
+    esac
+    case $active in *" $pane "*) ;; *) continue;; esac
+    prefix=''
+    if [ "$#" -gt 2 ]; then
+      case $3 in *" $pane "*) ;; *) prefix='rebind(load)+';; esac
+    fi
+    curl -s -m 1 --unix-socket "$sock" -X POST http://localhost -d "$prefix$action" >/dev/null 2>&1 || true
   done
 }
 
-# Each tree keeps its own sidebar, whose cursor otherwise stays wherever it was last moved.
+# fzf runs this once after loading the rows. Rebinding the load event before
+# a switch lets detached sidebars reload before choosing the current tree.
+sidebar_position() {
+  sidebar_rows | awk -F '\t' '$4 == 1 { row=NR } END { printf "pos(%d)+unbind(load)\n", row ? row : 1 }'
+}
+
 sidebar_recenter() {
-  local sess pane sock row rows
-  rows=$(sidebar_rows)
+  local sess pane sock action
+  action="rebind(load)+reload:$(printf %q "$(st_self)") _sidebar-rows"
   for sess in "$@"; do
-    row=$(printf '%s\n' "$rows" | awk -F '\t' -v s="$sess" '$2 == s { print NR; exit }')
-    [ -n "$row" ] || continue
-    tmux list-panes -s -t "=$sess" -F '#{pane_id} #{@st_sidebar}' 2>/dev/null | awk '$2 == 1 { print $1 }' |
+    tmux list-panes -s -t "=$sess" -F '#{pane_id} #{@st_sidebar} #{session_attached}' 2>/dev/null |
+      awk '$2 == 1 && $3 > 0 { print $1 }' |
       while read -r pane; do
         sock="$ST_SIDEBAR_DIR/${pane#%}.sock"
         [ -S "$sock" ] || continue
-        curl -s -m 1 --unix-socket "$sock" -X POST http://localhost -d "pos($row)" >/dev/null 2>&1 || true
+        curl -s -m 1 --unix-socket "$sock" -X POST http://localhost -d "$action" >/dev/null 2>&1 || true
       done
   done
 }
@@ -194,14 +260,15 @@ sidebar_tab_states() {
   printf '%s\n' "$1" | while IFS=$'\t' read -r _ _ status _ sess; do
     [ -n "$sess" ] && [ "$status" != closed ] || continue
     win=$(tmux show-options -qv -t "=$sess:" @st_agent_window 2>/dev/null) || win=''
-    tmux set-option -wq -t "=$sess:${win:-$default_name}" @st_tab_state "$status" 2>/dev/null || true
     case $status in
       input) glyph="#[fg=$UI_IN_T]#[bold]$G_IN#[default]";;
       running) glyph="#[fg=$UI_RUN_T]$G_RUN#[default]";;
       *) glyph=$G_DONE;;
     esac
-    tmux set-option -q -t "=$sess:" @st_state_glyph "$glyph" 2>/dev/null || true
-    tmux set-option -q -t "=$sess:" @st_tree_state "$status" 2>/dev/null || true
+    # Put the optional agent window last so missing tabs cannot abort session updates.
+    tmux set-option -q -t "=$sess:" @st_state_glyph "$glyph" \; \
+      set-option -q -t "=$sess:" @st_tree_state "$status" \; \
+      set-option -wq -t "=$sess:${win:-$default_name}" @st_tab_state "$status" 2>/dev/null || true
   done
 }
 
@@ -266,7 +333,9 @@ sidebar_poll_start() {
 # One refresher per tmux server. The tree list (git) is slow, so it reloads only
 # when the session list changes or every 30s; agent states refresh every 2s.
 cmd_sidebar_poll() {
-  local lock="$ST_SIDEBAR_DIR/poll.lock" pid trees='' live last_live='' ticks=0 idle=0 rows old='' tmp code
+  local lock="$ST_SIDEBAR_DIR/poll.lock" pid trees='' live last_live='' idle=0 rows='' old='' tmp code
+  local self format panes plan kind target arg rest active known last_active='' attached managed
+  local last_panes='' monitoring=0 bars bar_key last_bars='' next_bars=0 next_code=0 next_trees=0 delay=2
   # Long-running: under st's errexit one failed step (a tmux race, an unreadable repo)
   # would end the refresher for good. A failed tick is retried on the next one instead.
   set +e
@@ -279,42 +348,78 @@ cmd_sidebar_poll() {
   fi
   printf '%s\n' "$$" > "$lock/pid"
   trap 'rm -rf "$lock"' EXIT
+  self=$(st_self)
+  format=$(sidebar_pane_format)
   code=$(st_code_id)
+  next_code=$((SECONDS + 30))
   while :; do
-    live=$(tmux list-sessions -F '#S' 2>/dev/null) || break
-    # Upgraded under us: hand over to the new code. exec keeps this pid, which
-    # the new refresher would read as a live holder, so release the lock first.
-    if [ "$(st_code_id)" != "$code" ]; then
-      rm -rf "$lock"; trap - EXIT
-      exec "$(st_self)" _sidebar-poll
+    panes=$(tmux list-panes -a -F "$format" 2>/dev/null) || break
+    if [ "$SECONDS" -ge "$next_code" ] || sidebar_code_changed "$lock/pid" "$self"; then
+      # Release our lock before exec, which retains this PID.
+      touch "$lock/pid"
+      if [ "$(st_code_id)" != "$code" ]; then
+        rm -rf "$lock"; trap - EXIT
+        exec "$(st_self)" _sidebar-poll
+      fi
+      next_code=$((SECONDS + 30))
     fi
-    sidebar_respawn_stale "$code"
-    sidebar_sweep
-    sidebar_fit
-    if [ "$live" != "$last_live" ] || [ $((ticks % 15)) = 0 ] || [ -e "$ST_SIDEBAR_DIR/stale" ]; then
+    live='' active='' known='' bars='' bar_key='' attached=0 managed=0
+    plan=$(sidebar_plan "$code" <<< "$panes") || { sleep 2; continue; }
+    while IFS=$'\037' read -r kind target arg rest; do
+      case $kind in
+        session) live+="$target"$'\n';;
+        managed) managed=1;;
+        attached) attached=1;;
+        side) known+=" $target "; [ "$arg" != 1 ] || active+=" $target ";;
+        cwd) bar_key+="$target"$'\n'; bars+="cwd"$'\037'"$target"$'\n';;
+        bar) bar_key+="$target $arg"$'\n'; bars+="bar"$'\037'"$target"$'\037'"$arg"$'\037'"$rest"$'\n';;
+        *) sidebar_maintain "$kind" "$target" "$arg" "$code";;
+      esac
+    done <<< "$plan"
+    if [ "$live" != "$last_live" ] || [ "$SECONDS" -ge "$next_trees" ] || [ -e "$ST_SIDEBAR_DIR/stale" ]; then
       rm -f "$ST_SIDEBAR_DIR/stale"
-      trees=$(list_trees)
+      trees=$(list_trees --live-sessions "$live")
+      last_panes=''
       last_live=$live
+      next_trees=$((SECONDS + 30))
     fi
-    rows=$(sidebar_snapshot "$trees")
+    # A running agent can prompt without changing any tmux field. Otherwise
+    # the same panes and tree list produce the same rows.
+    if [ "$panes" != "$last_panes" ] || [ "$monitoring" = 1 ]; then
+      rows=$(sidebar_snapshot "$trees" "$panes") || { sleep 2; continue; }
+      last_panes=$panes
+      case $rows in
+        *$'\t'running$'\t'*|*$'\t'input$'\t'*) monitoring=1;;
+        *) monitoring=0;;
+      esac
+    fi
     if [ "$rows" != "$old" ]; then
       tmp=$(mktemp "$ST_SIDEBAR_DIR/.rows.XXXXXX")
       printf '%s\n' "$rows" > "$tmp"
       mv "$tmp" "$ST_SIDEBAR_DIR/rows"
-      sidebar_poke
+      sidebar_poke "$active" "$known" "$last_active"
       sidebar_tab_states "$rows"
       status_notices "$old" "$rows"
       status_need_text "$rows"
       old=$rows
+    elif [ "$active" != "$last_active" ] && [ -n "$active" ]; then
+      # Detached sidebars missed updates even if the rows have since settled.
+      sidebar_poke "$active" "$known" "$last_active"
     fi
-    # Idle means no sidebar panes and no open trees, not no sockets: a new pane exists
-    # before its socket, and panes whose socket path is too long never get one.
-    if sidebar_panes_exist || tree_sessions_open "$trees" "$live"; then idle=0; else idle=$((idle + 1)); fi
+    last_active=$active
+    if [ "$bar_key" != "$last_bars" ] || [ "$SECONDS" -ge "$next_bars" ]; then
+      chrome_refresh_bars "$bars"
+      last_bars=$bar_key
+      next_bars=$((SECONDS + 5))
+    fi
+    if [ "$managed" = 1 ] || tree_sessions_open "$trees" "$live"; then idle=0; else idle=$((idle + 1)); fi
     [ "$idle" -lt 3 ] || break
-    ticks=$((ticks + 1))
-    sleep 2
+    # Keep prompt detection fast even without a client for desktop notices.
+    if [ "$monitoring" = 1 ] || [ "$attached" = 1 ] || [ "$idle" -gt 0 ]; then delay=2
+    elif [ "$delay" -lt 8 ]; then delay=$((delay * 2)); fi
+    sleep "$delay"
   done
-  rm -rf "$lock"
+  rm -rf "$lock"; trap - EXIT
   # Sidebars added while shutting down saw this refresher still alive and did not start one.
   if tmux list-sessions >/dev/null 2>&1 &&
      { sidebar_panes_exist || tree_sessions_open "$(list_trees)" "$(tmux list-sessions -F '#S' 2>/dev/null)"; }; then
@@ -323,7 +428,7 @@ cmd_sidebar_poll() {
 }
 
 cmd_sidebar() {
-  local self sock rows start
+  local self sock
   local listen=()
   [ -n "${TMUX_PANE:-}" ] || die "st _sidebar runs inside a tmux pane"
   declare -F picker_rows >/dev/null || die "sidebar needs the picker module"
@@ -338,14 +443,12 @@ cmd_sidebar() {
   # Restart after Ctrl-C so the pane never drops to an empty shell.
   while :; do
     rm -f "$sock"
-    rows=$(sidebar_rows)
-    start=$(printf '%s\n' "$rows" | awk -F '\t' '$4 == 1 { print NR; exit }')
-    printf '%s\n' "$rows" |
+    sidebar_rows |
       ui_fzf --ansi --multi --no-input --no-sort --reverse --info=hidden --no-scrollbar \
           --delimiter=$'\t' --with-nth=1 --track --id-nth=2 \
           ${listen[@]+"${listen[@]}"} --pointer='›' --gutter=' ' --ellipsis="$G_MORE" \
           --header="$(ui_hints n new m mark d remove)" \
-          --bind="load:pos(${start:-1})+unbind(load)" \
+          --bind="load:transform:$self _sidebar-position" \
           --bind='j:down,k:up,g:first,G:last,m:toggle+down' \
           --bind="n:execute-silent:$self _sidebar-open +new" \
           --bind="enter:execute-silent:$self _sidebar-open {2} {3}" \
@@ -472,6 +575,7 @@ cmd_sidebar_toggle() {
 
 st_register_command '_sidebar' cmd_sidebar ''
 st_register_command '_sidebar-rows' sidebar_rows ''
+st_register_command '_sidebar-position' sidebar_position ''
 st_register_command '_sidebar-poll' cmd_sidebar_poll ''
 st_register_command '_sidebar-open' cmd_sidebar_open ''
 st_register_command '_sidebar-attach' cmd_sidebar_attach ''

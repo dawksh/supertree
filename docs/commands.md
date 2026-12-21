@@ -123,9 +123,10 @@ delete the selected worktree without leaving the picker, Tab to mark several
 trees for one Ctrl-D, Ctrl-R to pick a repo,
 Ctrl-/ to show or hide the preview, or Escape to close. The preview shows the
 tree's uncommitted files, unpushed commits, and the agent's last lines; it hides
-itself in narrow terminals. The picker needs fzf 0.45 or newer. With fzf 0.73 or
-newer it refreshes every two seconds while open and fills in the uncommitted
-(`±`) and unpushed (`↑`) counts shortly after it opens.
+itself in narrow terminals. Use `st ls` to compare uncommitted (`±`) and
+unpushed (`↑`) counts across worktrees. The picker needs fzf 0.45 or newer.
+With fzf 0.73 or newer it refreshes the worktree list and agent states every
+two seconds while open.
 
 Prefix stays `C-a`. `M-arrow` pane movement and `S-Enter` are untouched.
 The top strip shows the current repository/branch and your configured tab slots

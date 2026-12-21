@@ -138,10 +138,18 @@ agent_tail() {
     tail -n "$lines"
 }
 
+# The refresher appends maintenance fields after these nine columns.
+agent_pane_format() {
+  local IFS=$'\t'
+  local fields=('#{session_name}' '#{window_name}' '#{pane_id}' '#{@st_agent_state}' '#{@st_agent_window}'
+                '#{pane_current_command}' '#{@st_sidebar}' '#{@st_lent_pane}' '#{@st_home_pane}')
+  printf '%s' "${fields[*]}"
+}
+
 agent_statuses() {
-  local format panes name bin sess status pane rows running='' waiting
-  format='#{session_name}'$'\t''#{window_name}'$'\t''#{pane_id}'$'\t''#{@st_agent_state}'$'\t''#{@st_agent_window}'$'\t''#{pane_current_command}'$'\t''#{@st_sidebar}'$'\t''#{@st_lent_pane}'$'\t''#{@st_home_pane}'
-  panes=$(tmux list-panes -a -F "$format" 2>/dev/null) || panes=''
+  local panes name bin sess status pane rows running='' waiting
+  if [ "$#" -gt 0 ]; then panes=$1
+  else panes=$(tmux list-panes -a -F "$(agent_pane_format)" 2>/dev/null) || panes=''; fi
   [ -n "$panes" ] || return 0
   name=$(harness_window)
   bin=$(harness_bin)
@@ -230,7 +238,7 @@ tree_rows() {
 }
 
 # Git counts are independent across worktrees. Run a bounded group together and
-# print their results in input order so the picker and `st ls` keep the same rows.
+# print their results in input order for `st ls`.
 tree_rows_git_counts() (
   local status repo rname branch kind path sess rank dirty unpushed
   local batch n=0 first=1 i pid pids='' failed=0

@@ -280,17 +280,22 @@ list_repo_trees() {
 # Rows: repo key, branch, path, tmux session. Session names stay readable
 # (repo/branch); a short hash is added only where two trees would collide.
 list_trees() {
-  local r pid repo branch path sess clash root live batch count=0 i failed=0
+  local r pid repo branch path sess clash root live='' batch count=0 i failed=0
   local include_checkout='' offline=0
   if [ "${1:-}" = --offline ]; then
     offline=1
   elif [ "$#" -gt 0 ]; then
-    [ "$#" -eq 2 ] && [ "$1" = --include-checkout ] || return 2
-    include_checkout=$2
+    [ "$#" -eq 2 ] || return 2
+    case $1 in
+      --include-checkout) include_checkout=$2;;
+      --live-sessions) live=$2;;
+      *) return 2;;
+    esac
   fi
   [ -f "$ST_REPOS" ] || return 0
-  live=''
-  [ "$offline" = 1 ] || live=$(tmux list-sessions -F '#S' 2>/dev/null || true)
+  if [ "${1:-}" != --live-sessions ] && [ "$offline" != 1 ]; then
+    live=$(tmux list-sessions -F '#S' 2>/dev/null || true)
+  fi
   root=$(cd "$ST_WORKTREE_ROOT" 2>/dev/null && pwd -P || printf '%s' "$ST_WORKTREE_ROOT")
   batch=$(mktemp -d) || return 1
   # Keep output ordered while bounding Git's parallelism. Check every worker:
@@ -335,7 +340,13 @@ list_trees() {
     case $'\n'"$live" in *$'\n'"$repo/"*) sess=$(live_hashed_session "$repo" "$branch" "$sess" "$live");; esac
     # An explicit open can start the main checkout before its first worktree.
     # Ordinary tree pickers still omit inactive repositories with no trees.
-    [ "$offline" = 1 ] || [ "$orphan" = 0 ] || [ "$path" = "$include_checkout" ] || tmux has-session -t "=$sess" 2>/dev/null || continue
+    if [ "$offline" != 1 ] && [ "$orphan" != 0 ] && [ "$path" != "$include_checkout" ]; then
+      if [ "${1:-}" = --live-sessions ]; then
+        case $'\n'"$live"$'\n' in *$'\n'"$sess"$'\n'*) ;; *) continue;; esac
+      else
+        tmux has-session -t "=$sess" 2>/dev/null || continue
+      fi
+    fi
     printf '%s\t%s\t%s\t%s\n' "$repo" "$branch" "$path" "$sess"
   done
 }
