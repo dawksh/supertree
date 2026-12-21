@@ -297,7 +297,7 @@ func (u *workspaceUI) hostLimitNotice() string {
 	limit := int(u.config.Host.MaxTerminals)
 	if !slices.Contains(u.data.Host.Capabilities, "host-capacity-v1") {
 		if limit != 0 {
-			return "Host restart required to apply host.max_terminals with this version"
+			return "This terminal host predates max_terminals. Restart it to apply the limit"
 		}
 		return ""
 	}
@@ -305,7 +305,7 @@ func (u *workspaceUI) hostLimitNotice() string {
 	defer cancel()
 	response, err := terminal.Call(ctx, u.hostDir, terminal.Request{Op: "capacity", Epoch: u.data.Host.Epoch})
 	if err != nil || response.Capacity == nil {
-		return "Could not verify the live host limit. Changes apply at next host start"
+		return "Could not read the running terminal limit. max_terminals applies when the terminal host next starts"
 	}
 	desired, err := terminal.StartupCapacity(u.hostDir, limit)
 	if err != nil {
@@ -316,7 +316,11 @@ func (u *workspaceUI) hostLimitNotice() string {
 		if desired.Terminals == live.Terminals {
 			return "Host restart required to apply the terminal memory reservation"
 		}
-		return fmt.Sprintf("Host restart required for host.max_terminals %d (live %d)", desired.Terminals, live.Terminals)
+		source := "config asks for"
+		if limit == 0 {
+			source = "saved limit is"
+		}
+		return fmt.Sprintf("Terminal limit stays at %d until the terminal host restarts (%s %d)", live.Terminals, source, desired.Terminals)
 	}
 	return ""
 }
@@ -750,7 +754,12 @@ func (u *workspaceUI) startRemove() {
 			return
 		}
 		if err != nil {
-			u.message = check.fail("Cannot remove " + w.Branch)
+			reason := "Cannot remove " + w.Branch
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) {
+				reason += ": " + err.Error()
+			}
+			u.message = check.fail(reason)
 			return
 		}
 		reason := check.last()
@@ -785,7 +794,9 @@ func (u *workspaceUI) startRemove() {
 				u.menu = p
 			}})
 		}
-		u.menu = &picker{title: title, items: items}
+		// Input stays live during the check. Typed-ahead text must not filter
+		// this menu down to the destructive row.
+		u.menu = &picker{title: title, items: items, choicesOnly: true}
 	}
 	select {
 	case u.requests <- func() workspaceReply {
@@ -806,7 +817,7 @@ func (u *workspaceUI) startRemove() {
 // behind any concurrent edits instead of applying an older session snapshot.
 func (u *workspaceUI) beginRemoval(w workspace.Workspace, force bool, confirmed []terminal.Target) {
 	if u.removingID != "" || u.workspace != w.ID || u.readOnly || u.view == nil || u.pending {
-		u.message = "Worktree view changed; confirm removal again"
+		u.message = "Removal did not start: another operation is running or the view changed. Try again"
 		return
 	}
 	log, err := newShellLog()

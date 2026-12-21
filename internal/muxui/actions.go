@@ -303,7 +303,7 @@ func (u *workspaceUI) dispatch(id actionID) {
 	case "detach":
 		if u.removingID != "" && !u.detachAnyway {
 			u.detachAnyway = true
-			u.message = "Removal in progress. Press detach again to leave; cleanup may be incomplete"
+			u.message = "Still removing a worktree. Press detach again to leave now; you may need to remove it again later"
 			return
 		}
 		if u.longTask != "" && !u.detachAnyway {

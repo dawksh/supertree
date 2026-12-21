@@ -40,7 +40,7 @@ func (h *host) activity(scan func(func(member)) error) Response {
 		}
 		return Response{Active: active}
 	}
-	return responseError(failure("programs_unknown", "cannot verify terminal session activity"))
+	return responseError(failure("programs_unknown", "could not tell which programs are still running; try again"))
 }
 
 // scanActivity enters and leaves with h.mu held. Pin unreaped leaders in a

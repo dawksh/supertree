@@ -343,7 +343,19 @@ Low-level `terminal host start` uses the saved settings directly.
 Reload reports a pending change. Reopening, reloading and restarting the
 control daemon leave a running terminal host and its programs alone. To apply
 a change, finish your programs, explicitly stop the [terminal host](native-runtime.md#capacity-and-dependencies)
-and reopen natively. A limit below the retained inventory blocks startup.
+and reopen natively:
+
+```sh
+st next terminal host stop --state ~/.local/state/supertree-native/native-host
+st native
+```
+
+With `--native-state`, use that root followed by `/native-host`. The stop is
+refused while any program is still running. Adding `--force` ends those
+programs, and unsaved work in them is lost. `st native daemon stop` stops only
+the control daemon and leaves the terminal host and its limit unchanged.
+
+A limit below the retained inventory blocks startup.
 Restore a sufficient limit, then release unused stopped terminals before
 lowering it. Remove the key before using a client that predates this option.
 
