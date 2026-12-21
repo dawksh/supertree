@@ -21,10 +21,32 @@ func Active(ctx context.Context, dir string) ([]Info, error) {
 	return reply.Active, err
 }
 
-// activity enters and leaves with h.mu held. Pin unreaped leaders in a
+// activityScans bounds how often one request rescans when terminals start or
+// retire underneath it.
+const activityScans = 3
+
+// activity enters and leaves with h.mu held. A launch or retirement during a
+// scan makes its result stale, so scan again a bounded number of times before
+// reporting that activity cannot be verified.
+func (h *host) activity(scan func(func(member)) error) Response {
+	for range activityScans {
+		activeIDs, ok := h.scanActivity(scan)
+		if !ok {
+			continue
+		}
+		active := make([]Info, 0, len(activeIDs))
+		for _, id := range activeIDs {
+			active = append(active, h.info(h.journal.Receipts[h.current[id]]))
+		}
+		return Response{Active: active}
+	}
+	return responseError(failure("programs_unknown", "cannot verify terminal session activity"))
+}
+
+// scanActivity enters and leaves with h.mu held. Pin unreaped leaders in a
 // consistent order across concurrent scans. Release every pin before taking
 // h.mu again, since restart and retirement take these locks in reverse.
-func (h *host) activity(scan func(func(member)) error) Response {
+func (h *host) scanActivity(scan func(func(member)) error) ([]string, bool) {
 	processes := maps.Clone(h.processes)
 	h.mu.Unlock()
 	ids := slices.Sorted(maps.Keys(processes))
@@ -53,12 +75,5 @@ func (h *host) activity(scan func(func(member)) error) Response {
 		p.sessionMu.Unlock()
 	}
 	h.mu.Lock()
-	if err != nil || !maps.Equal(processes, h.processes) {
-		return responseError(failure("programs_unknown", "cannot verify terminal session activity"))
-	}
-	active := make([]Info, 0, len(activeIDs))
-	for _, id := range activeIDs {
-		active = append(active, h.info(h.journal.Receipts[h.current[id]]))
-	}
-	return Response{Active: active}
+	return activeIDs, err == nil && maps.Equal(processes, h.processes)
 }

@@ -309,7 +309,7 @@ func (h *host) readAttachment(ctx context.Context, conn net.Conn, attached Reque
 					// write completes, before the output reader can advance it.
 					p.mu.Lock()
 					err = p.inputLocked(req.Input)
-					if err == nil && req.Input.Focus == nil && req.Input.Wheel == nil {
+					if err == nil && req.Input.Focus == nil && req.Input.Wheel == nil && !req.Input.Paste {
 						echoAfter = p.sequence
 					}
 					p.mu.Unlock()

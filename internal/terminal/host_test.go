@@ -689,16 +689,32 @@ func TestActivitySharesScanAndPinsLeaders(t *testing.T) {
 	if scans != 1 || r.Error != nil || len(r.Active) != 2 || r.Active[0].TerminalID != "terminal_1" || r.Active[1].TerminalID != "terminal_4" {
 		t.Fatalf("%d scans, activity %+v, error %v", scans, r.Active, r.Error)
 	}
+	scans = 0
 	h.mu.Lock()
 	r = h.activity(func(visit func(member)) error {
+		scans++
 		h.mu.Lock()
 		delete(h.processes, "terminal_1")
+		h.mu.Unlock()
+		visit(member{session: 4})
+		return nil
+	})
+	h.mu.Unlock()
+	if scans != 2 || r.Error != nil || len(r.Active) != 1 || r.Active[0].TerminalID != "terminal_4" {
+		t.Fatalf("one inventory change: %d scans, activity %+v, error %v", scans, r.Active, r.Error)
+	}
+	scans = 0
+	h.mu.Lock()
+	r = h.activity(func(visit func(member)) error {
+		scans++
+		h.mu.Lock()
+		h.processes[fmt.Sprintf("terminal_new_%d", scans)] = &process{reaped: true}
 		h.mu.Unlock()
 		return nil
 	})
 	h.mu.Unlock()
-	if r.Error == nil || r.Error.Code != "programs_unknown" {
-		t.Fatalf("inventory changed during scan: %+v", r)
+	if scans != activityScans || r.Error == nil || r.Error.Code != "programs_unknown" {
+		t.Fatalf("inventory kept changing: %d scans, %+v", scans, r)
 	}
 }
 
