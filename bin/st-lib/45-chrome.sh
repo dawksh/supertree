@@ -1,6 +1,5 @@
 # shellcheck shell=bash
-# Native tmux formats keep workspace chrome independent of redraw subprocesses;
-# the one exception is the bottom bar's _bar-info, which tmux runs every 5s.
+# Native tmux formats keep workspace chrome independent of redraw subprocesses.
 
 # tmux expands a substitution's replacement twice. Eight hashes produce the
 # doubled hash its status renderer needs to display untrusted text literally.
@@ -16,9 +15,8 @@ chrome_middle() { # format, terminal cells
 }
 
 chrome_formats() {
-  local width compact text tabs signature self
-  self=$(st_self)
-  signature="$UI_REPO_T|$UI_TEXT_T|$UI_DIM_T|$UI_A_T|$UI_BAR_T|$UI_TAB_T|$UI_IN_T|$UI_RUN_T|$UI_INPUT_BG_T|$G_MORE|$G_DOWN|$G_IN|$G_RUN|${ST_KEY_PICKER:-M-w}|${ST_KEY_HELP:-M-/}|$self"
+  local width compact text tabs signature
+  signature="$UI_REPO_T|$UI_TEXT_T|$UI_DIM_T|$UI_A_T|$UI_BAR_T|$UI_TAB_T|$UI_IN_T|$UI_RUN_T|$UI_INPUT_BG_T|$G_MORE|$G_DOWN|$G_IN|$G_RUN|${ST_KEY_PICKER:-M-w}|${ST_KEY_HELP:-M-/}"
   [ "${CHROME_SIGNATURE:-}" != "$signature" ] || return 0
   CHROME_SIGNATURE=$signature
   # The top strip holds tabs only; everything else is in each pane's bottom border.
@@ -33,7 +31,7 @@ chrome_formats() {
   CHROME_TAB="#[fg=$UI_DIM_T,bg=$UI_BAR_T] $tabs #[default]"
   CHROME_TAB_CURRENT="#[fg=$UI_A_T,bg=$UI_TAB_T] $tabs #[default]"
 
-  chrome_bottom "$self"
+  chrome_bottom
 
   # Keep the active tab visible when custom windows exceed the remaining width.
   # E: expands our formats without interpreting % in repository/window names.
@@ -56,14 +54,13 @@ chrome_border_label() { # terminal cells
 
 # Drawn under every pane, so sizes follow the pane. Inactive panes are dimmed.
 chrome_bottom() {
-  local self=$1 width compact fg plain label info state need mode last hint left right
+  local width compact fg plain label info state need mode last hint left right
   width='#{pane_width}'
   compact="#{e|<:$width,100}"
   fg="#{?pane_active,$UI_TEXT_T,$UI_DIM_T}"
   plain="#{?#{e|<:$width,60},$(chrome_border_label 14),#{?${compact},$(chrome_border_label 22),#{?#{e|<:$width,150},$(chrome_border_label 36),$(chrome_border_label 52)}}}"
   label="#{?pane_active,#{s|^([^/]*/)|#[fg=$UI_REPO_T]\\1#[fg=$UI_TEXT_T]|:$plain},#[fg=$UI_DIM_T]$plain}"
-  # #() runs asynchronously and tmux reuses the last result until it finishes.
-  info="#[fg=$UI_DIM_T]#($(tmux_cmd_word "$self") _bar-info #{q:pane_current_path} #{q:session_name})"
+  info="#[fg=$UI_DIM_T]$(chrome_border_text '@st_bar_info')"
   state="#{?#{==:#{@st_tree_state},input},#[fg=#{?pane_active,$UI_IN_T,$UI_DIM_T}]$G_IN needs input ,#{?#{==:#{@st_tree_state},running},#[fg=#{?pane_active,$UI_RUN_T,$UI_DIM_T}]$G_RUN #[fg=$UI_DIM_T]agent active ,}}"
   need=$(chrome_border_text '@st_need_text')
   state="#{?@st_need_text,#[fg=#{?pane_active,$UI_IN_T,$UI_DIM_T}]#[bg=#{?pane_active,$UI_INPUT_BG_T,default}] #{?${compact},$G_IN,$need} #[default] ,#{?${compact},,$state}}"
@@ -95,27 +92,62 @@ style_chrome() {
   done
 }
 
-# Printed into every pane's bottom bar by #(); must stay fast and never fail loudly.
-cmd_bar_info() {
-  local dir=${1:-} sess=${2:-} branch dirty='' out='' binary count
+chrome_git_info() {
+  local dir=$1 branch dirty=''
   [ -d "$dir" ] || return 0
   if branch=$(git -C "$dir" symbolic-ref --short -q HEAD 2>/dev/null || git -C "$dir" rev-parse --short HEAD 2>/dev/null); then
-    # Untracked files are skipped: scanning them every refresh is slow in large repos.
-    [ -z "$(git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null | head -n 1)" ] || dirty=$G_DIRTY
-    out="$branch$dirty"
+    # Avoid scanning untracked files or taking the index lock during a refresh.
+    [ -z "$(GIT_OPTIONAL_LOCKS=0 git -C "$dir" status --porcelain --untracked-files=no 2>/dev/null | head -n 1)" ] || dirty=$G_DIRTY
+    printf '%s' "$branch$dirty"
   fi
-  binary=$st_bin_dir/st-next
+}
+
+chrome_core_state() {
+  local binary=$st_bin_dir/st-next
   [ "$ST_VERSION" = dev ] || binary=$st_lib_dir/st-next
-  if [ -x "$binary" ]; then
-    export ST_STATE ST_WORKTREE_ROOT
-    if "$binary" daemon status --json 2>/dev/null | grep -q '"running": *true'; then
-      count=$(tmux list-panes -s -t "=$sess" -F '#{@st_next_process}' 2>/dev/null | grep -c . || true)
-      out="$out  core on · ${count:-0} procs"
-    else
-      out="$out  core off"
-    fi
+  [ -x "$binary" ] || return 0
+  export ST_STATE ST_WORKTREE_ROOT
+  if "$binary" daemon status --json 2>/dev/null | grep -q '"running": *true'; then
+    printf on
+  else
+    printf off
   fi
-  # #() output is drawn as a format; double # so branch names stay literal.
+}
+
+# The refresher groups visible panes by cwd. Query the optional core once and
+# Git once per directory, even with several splits or clients in the same repo.
+chrome_refresh_bars() {
+  local core kind pane count previous git_info='' text
+  [ -n "$1" ] || return 0
+  core=$(chrome_core_state)
+  while IFS=$'\037' read -r kind pane count previous; do
+    case $kind in
+      cwd) git_info=$(chrome_git_info "$pane");;
+      bar)
+        text=$git_info
+        case $core in
+          on) text="$text  core on · $count procs";;
+          off) text="$text  core off";;
+        esac
+        [ "$text" != "$previous" ] || continue
+        # tmux consumes an unescaped final semicolon as a command separator.
+        case $text in *';') text="${text%;}\\;";; esac
+        tmux set-option -p -t "$pane" @st_bar_info "$text" 2>/dev/null || true;;
+    esac
+  done <<< "$1"
+}
+
+# Compatibility for old #() borders, whose output is itself a tmux format.
+cmd_bar_info() {
+  local dir=${1:-} sess=${2:-} out count
+  [ -d "$dir" ] || return 0
+  out=$(chrome_git_info "$dir")
+  case $(chrome_core_state) in
+    on)
+      count=$(tmux list-panes -s -t "=$sess" -F '#{@st_next_process}' 2>/dev/null | grep -c . || true)
+      out="$out  core on · ${count:-0} procs";;
+    off) out="$out  core off";;
+  esac
   printf '%s' "${out//#/##}"
 }
 

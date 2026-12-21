@@ -180,6 +180,15 @@ st_register_command() {
   ST_COMMAND_USAGE+=("$usage")
 }
 
+# Older pane borders still invoke this on redraw until the session is restyled.
+if [ "${1:-}" = _bar-info ]; then
+  . "$st_lib_dir/05-ui.sh"
+  . "$st_lib_dir/45-chrome.sh"
+  shift
+  cmd_bar_info "$@"
+  exit
+fi
+
 # Load each module once. Modules register their own commands at the end.
 for st_module in "$st_lib_dir"/*.sh; do
   [ -f "$st_module" ] || continue

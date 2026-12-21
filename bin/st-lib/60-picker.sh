@@ -4,7 +4,7 @@
 picker_rows() {
   local trees statuses
   if [ $# -gt 0 ]; then trees=$1; else trees=$(list_trees); fi
-  statuses=$(agent_statuses)
+  if [ "$#" -gt 1 ]; then statuses=$(agent_statuses "$2"); else statuses=$(agent_statuses); fi
   printf '%s\n' "$trees" | awk -F '\t' '
     FILENAME == ARGV[1] { if ($1 != "") status_of[$1] = $2; next }
     $0 != "" {
@@ -22,24 +22,16 @@ picker_rows() {
 
 # Row fields: display, path, session. fzf shows only the display.
 picker_display_rows() {
-  local rows width=0 label pad mark_width state
+  local rows state
   local state_input state_running state_done state_closed
-  local status repo rname branch kind path sess rank dirty unpushed
-  rows=$(tree_rows "$@" | order_by_need)
+  local status repo rname branch kind path sess rank
+  rows=$(tree_rows | order_by_need)
   [ -n "$rows" ] || return 0
   state_input=$(ui_status input 11)
   state_running=$(ui_status running 11)
   state_done=$(ui_status done 11)
   state_closed=$(ui_status closed 11)
-  while IFS=$'\t' read -r status repo rname branch kind path sess rank dirty unpushed; do
-    label="$rname/$branch"
-    [ "${#label}" -le "$width" ] || width=${#label}
-  done <<ROWS
-$rows
-ROWS
-
-  while IFS=$'\t' read -r status repo rname branch kind path sess rank dirty unpushed; do
-    label="$rname/$branch"
+  while IFS=$'\t' read -r status repo rname branch kind path sess rank; do
     case $status in
       input) state=$state_input;;
       running) state=$state_running;;
@@ -47,16 +39,8 @@ ROWS
       *) state=$state_closed;;
     esac
     printf '%s%s%s/%s%s%s%s' "$state" "$UI_REPO" "$rname" "$UI_R" "$UI_B" "$branch" "$UI_R"
-    mark_width=0
     if [ "$kind" = main ]; then
       printf ' %s%s%s' "$UI_DIM" "$G_MAIN" "$UI_R"
-      mark_width=2
-    fi
-    if [ "${dirty:-0}" -gt 0 ] || [ "${unpushed:-0}" -gt 0 ]; then
-      pad=$((width - ${#label} - mark_width + 4))
-      printf '%*s' "$pad" ''
-      [ "${dirty:-0}" -eq 0 ] || printf '%s%s%s%s ' "$UI_WARN" "$G_DIRTY" "$dirty" "$UI_R"
-      [ "${unpushed:-0}" -eq 0 ] || printf '%s%s%s%s' "$UI_DIM" "$G_AHEAD" "$unpushed" "$UI_R"
     fi
     printf '\t%s\t%s\n' "$path" "$sess"
   done <<ROWS
@@ -64,10 +48,9 @@ $rows
 ROWS
 }
 
-# --git adds uncommitted and unpushed counts; that costs a git call per tree.
 picker_choices() {
   if [ "${ST_PICKER_ROWS+x}" = x ]; then printf '%s\n' "$ST_PICKER_ROWS"
-  else picker_display_rows "$@"; fi
+  else picker_display_rows; fi
   declare -F cmd_new >/dev/null || return 0
   printf '%s+%s          new tree…\t+new\t\n' "$UI_A" "$UI_R"
 }
@@ -142,8 +125,8 @@ pick_tree() {
     return "$rc"
   fi
 
-  # --track blocks keys while a reload runs, and rows with git counts take ~50ms per tree,
-  # so a background loop builds them and fzf only reads the file. After a delete,
+  # --track blocks keys while a reload runs, so build rows in the background
+  # and let fzf only read the file. After a delete,
   # _pick_rm rewrites the file so the timer cannot bring the deleted row back.
   local qcache
   qcache=$(printf '%q' "$cache")
@@ -151,13 +134,14 @@ pick_tree() {
     "--bind=ctrl-d:execute(ST_PICK_CACHE=$qcache ST_PICK_RESULT=$qresult $self _pick_rm {+2} </dev/tty >/dev/tty 2>&1)+deselect-all+transform(cat $qresult)"
     --track --id-nth=3 "--bind=every(2):reload:cat $qcache"
   )
-  # First paint skips the per-tree git counts; this loop fills them in, starting at once.
-  # It stops by itself if the picker dies without cleaning up (e.g. the popup is killed).
+  # Start between reloads so the first timer tick can pick up fresh rows.
+  # Stop if the popup is killed without cleaning up.
   (
+    sleep 1
     while kill -0 $$ 2>/dev/null && [ -f "$cache" ]; do
       : > "$cache.building"
       # _pick_rm removes the marker after a delete; these rows are then older than the cache.
-      if "$(st_executable)" _rows --git > "$cache.next" 2>/dev/null &&
+      if "$(st_executable)" _rows > "$cache.next" 2>/dev/null &&
          [ -f "$cache" ] && [ -f "$cache.building" ]; then
         mv "$cache.next" "$cache"
       else
@@ -392,7 +376,7 @@ cmd_open() {
 
 cmd_rows() {
   ui_colour_on
-  picker_choices "$@"
+  picker_choices
 }
 
 # The branch list with a "new branch" row on top while the typed name is not taken.

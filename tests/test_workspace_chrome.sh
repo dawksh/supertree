@@ -116,6 +116,14 @@ tmux('set-option', '-gu', '@st_last_key')
 narrow = draw('narrow', 80, 24)
 assert 'fix-login' in narrow and '1 agent' not in narrow and 'M-w' in narrow, repr(narrow)
 
+# Pane bars come from a cached value, without any tmux shell jobs.
+border = tmux('show-options', '-wv', '-t', 'wide:codex', 'pane-border-format')
+assert '#(' not in border and '@st_bar_info' in border, border
+branch = 'topic#{session_name}#[fg=red]%H'
+tmux('set-option', '-p', '-t', 'wide:codex', '@st_bar_info', branch)
+assert branch in draw('wide', 160, 48), 'cached branch interpreted as a format'
+tmux('set-option', '-pu', '-t', 'wide:codex', '@st_bar_info')
+
 # Labels are text even when they look like styles, formats, or shell jobs.
 marker = os.path.join(os.environ['SUPERTREE_TEST_SANDBOX'], 'injected')
 for label in ('r/#[fg=red]%H', 'r/#{session_name}', '仓库/修复登录', f'r/#(touch {marker})'):

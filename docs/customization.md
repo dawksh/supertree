@@ -100,12 +100,19 @@ and moves its cursor back to the tree you are in. `M-B` hides or shows it
 everywhere; when it shows the sidebar it also focuses the one in the current
 window.
 
-One background refresher per tmux server keeps every sidebar current. It
-re-reads agent states every 2 seconds and the tree list when sessions open or
-close (or every 30 seconds), then pushes changes to each sidebar over fzf's
-`--listen` socket under `~/.local/state/supertree/sidebar/`. The same refresher
-drives the tab and status-line states and the "needs you" notices, so it also
-runs with sidebars off; it stops once no sidebars and no tree sessions are left. It also closes a window whose only remaining pane is its
+One background refresher per tmux server checks agent states every two
+seconds while a client is attached or an agent is running or waiting. When
+all workspaces are detached and quiet, the interval grows to eight seconds.
+The refresher checks the tree list when sessions change or about every 30
+seconds. It sends updates to attached sidebars over fzf's `--listen` sockets
+under `~/.local/state/supertree/sidebar/`. Detached sidebars catch up on
+reattach.
+
+Visible pane borders share a Git check per working directory. The branch
+and tracked changes refresh about every six seconds or on the next poll
+after switching directories. The refresher also drives tab and status-line
+states and the "needs you" notices with sidebars off. It stops when the
+last managed session closes. It also closes a window whose only remaining pane is its
 sidebar, for example after you `exit` the shell beside it; if that was the
 tree's last window, you are moved to another session instead of being
 disconnected. A sidebar closed by hand comes back within a few seconds; use

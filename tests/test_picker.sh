@@ -172,4 +172,21 @@ for action in query open; do
   fi
 done
 
+# Older open pickers can still request _rows --git after an upgrade.
+# Both row paths should skip per-worktree Git counts and keep preview details.
+git -C "$plain_root" remote add origin "$TEST_ROOT/one/demo"
+touch "$plain_root/untracked-file"
+for option in '' --git; do
+  trace="$TEST_ROOT/git-trace"
+  : > "$trace"
+  rows=$(GIT_TRACE="$trace" NO_COLOR=1 "$ST" _rows ${option:+"$option"})
+  printf '%s\n' "$rows" | grep -F "demo/plain"$'\t'"$plain_root"$'\t'"demo/plain" >/dev/null ||
+    fail 'picker added counts or changed its path and session fields'
+  if grep -Eq 'git (status|remote|rev-list)( |$)' "$trace"; then
+    fail 'picker scanned per-worktree Git counts'
+  fi
+done
+preview=$(NO_COLOR=1 "$ST" _preview demo/plain "$plain_root")
+case $preview in *untracked-file*unpushed*init*) ;; *) fail 'preview lost changes or unpushed commits';; esac
+
 printf 'ok: picker popups, fzf check, query matching, and repo chooser\n'
