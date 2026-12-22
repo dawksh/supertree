@@ -62,3 +62,15 @@ func TestGoAndShellShareTheirColourRoles(t *testing.T) {
 		t.Fatal("Go and shell disagree on the border colour")
 	}
 }
+
+func TestGeneratedPaletteCopiesAreCurrent(t *testing.T) {
+	for path, body := range GeneratedBlocks() {
+		src, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(path)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out, ok := ApplyBlock(string(src), body); !ok || out != string(src) {
+			t.Fatalf("%s differs from uitheme.Palette; run go run scripts/gen-palette.go", path)
+		}
+	}
+}
