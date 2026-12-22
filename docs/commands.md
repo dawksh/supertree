@@ -175,7 +175,7 @@ surface (use `#f6f7f9` with the light theme):
 
 ```lua
 config.colors = config.colors or {}
-config.colors.background = '#0f131b'
+config.colors.background = '#121212'
 ```
 
 [Ghostty](https://ghostty.org/docs/config/reference#window-padding-color) can

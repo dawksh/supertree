@@ -130,6 +130,8 @@ ST_SIDEBAR=0           # never add sidebars
 ST_SIDEBAR_WIDTH=24    # columns
 ```
 
+`st doctor` reports a sidebar width outside 12 to 80 columns.
+
 The sidebar needs `curl` and an fzf recent enough for `--listen`, `--id-nth`
 and `--gutter`. Sessions opened before upgrading get their tabs and sidebar the
 first time you switch into them (`st go`, `M-j`/`M-k`, the sidebar or `M-w`);
@@ -249,7 +251,8 @@ surface by default; `ST_PROGRAM_THEME=native` keeps their terminal background.
 Terminals limited to 16 colours use their own palette. Set
 `ST_THEME=light` in the config for a light background, or `ST_THEME=ansi` to use
 your terminal theme's own colours. `st _palette` prints every colour as your
-terminal draws it. The pickers and the sidebar use the same colours and ignore
+terminal draws it. Any other `ST_THEME` value is drawn as dark, and `st doctor`
+reports it. The pickers and the sidebar use the same colours and ignore
 `FZF_DEFAULT_OPTS`, so your own fzf theme does not change them.
 The Go controls and sharing messages use these same eight roles: cyan actions,
 amber input/warnings, blue running, green verified success, red errors, muted

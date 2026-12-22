@@ -129,7 +129,7 @@ cmd_doctor() {
 
 doctor_checks() {
   local ok=0 b deps='tmux git fzf' agent_bin windows type tab tmux_conf
-  local self fragment split_key
+  local self fragment split_key width
   windows=$(configured_windows)
   window_enabled vim && deps="$deps nvim"
   if window_enabled agent; then agent_bin=$(harness_bin); deps="$deps $agent_bin"; fi
@@ -168,6 +168,19 @@ doctor_checks() {
       printf '  MISS  %s does not bind %s to split\n' "$fragment" "$split_key"; printf '  fix   st repair\n'; ok=1
     fi
     audit_bindings "$fragment" doctor || ok=1
+  fi
+  case ${ST_THEME:-dark} in
+    dark|light|ansi) ;;
+    *) printf '  WARN  ST_THEME=%s is not a theme; colours fall back to dark\n' "$ST_THEME"
+       printf '  fix   set ST_THEME to dark, light or ansi in %s\n' "$ST_CONFIG"; ok=1;;
+  esac
+  case $ST_SIDEBAR_WIDTH in
+    *[!0-9]*|''|????*) width=0;;
+    *) width=$((10#$ST_SIDEBAR_WIDTH));;
+  esac
+  if [ "$width" -lt 12 ] || [ "$width" -gt 80 ]; then
+    printf '  WARN  ST_SIDEBAR_WIDTH=%s is outside 12 to 80 columns\n' "$ST_SIDEBAR_WIDTH"
+    printf '  fix   set ST_SIDEBAR_WIDTH between 12 and 80 in %s\n' "$ST_CONFIG"; ok=1
   fi
   printf '  --    worktree root %s\n' "$ST_WORKTREE_ROOT"
   printf '  --    repos known   %s\n' "$( [ -f "$ST_REPOS" ] && wc -l < "$ST_REPOS" | tr -d ' ' || echo 0)"

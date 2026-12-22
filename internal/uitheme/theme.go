@@ -6,6 +6,7 @@ package uitheme
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -29,18 +30,112 @@ type WorkspacePalette struct {
 	TerminalDefaults                                                bool
 }
 
+// Role is one colour of the shared palette, named as the shell knows it.
+// ANSI is the 16-colour index; -1 leaves the terminal's own colour.
+type Role struct {
+	Shell, Dark, Light      string
+	Dark256, Light256, ANSI int
+	Bold                    bool
+}
+
+// Palette is the only place these values are written by hand. The shell,
+// installer and editor copies are generated: go run scripts/gen-palette.go
+var Palette = []Role{
+	{Shell: "UI_A", Dark: "5ccfe6", Dark256: 80, Light: "0b6680", Light256: 24, ANSI: 6},
+	{Shell: "UI_IN", Dark: "ffb454", Dark256: 215, Light: "9a4a08", Light256: 94, ANSI: 3, Bold: true},
+	{Shell: "UI_WARN", Dark: "ffb454", Dark256: 215, Light: "9a4a08", Light256: 94, ANSI: 3},
+	{Shell: "UI_RUN", Dark: "73b8ff", Dark256: 75, Light: "1d4ed8", Light256: 26, ANSI: 4},
+	{Shell: "UI_OK", Dark: "9fdc7c", Dark256: 150, Light: "126c34", Light256: 22, ANSI: 2},
+	{Shell: "UI_ERR", Dark: "ff7a7a", Dark256: 210, Light: "b91c1c", Light256: 124, ANSI: 1},
+	{Shell: "UI_DIM", Dark: "949494", Dark256: 246, Light: "566170", Light256: 59, ANSI: 8},
+	{Shell: "UI_REPO", Dark: "d2a6ff", Dark256: 183, Light: "7e22ce", Light256: 92, ANSI: 5},
+	{Shell: "UI_TEXT", Dark: "dadada", Dark256: 253, Light: "1f2733", Light256: 235, ANSI: -1},
+	{Shell: "UI_PANEL", Dark: "121212", Dark256: 233, Light: "f6f7f9", Light256: 231, ANSI: -1},
+	{Shell: "UI_SEL", Dark: "262626", Dark256: 235, Light: "e3e8f0", Light256: 254, ANSI: -1},
+	{Shell: "UI_BAR", Dark: "1c1c1c", Dark256: 234, Light: "e9ecf1", Light256: 255, ANSI: -1},
+	{Shell: "UI_TAB", Dark: "303030", Dark256: 236, Light: "d5dbe5", Light256: 253, ANSI: -1},
+	{Shell: "UI_INPUT_BG", Dark: "2b2416", Dark256: 235, Light: "fcebd3", Light256: 230, ANSI: -1},
+	{Shell: "UI_READY_BG", Dark: "1a2618", Dark256: 234, Light: "e2efd9", Light256: 194, ANSI: -1},
+	{Shell: "UI_BORDER", Dark: "444444", Dark256: 238, Light: "9aa4b2", Light256: 248, ANSI: 8},
+}
+
+func role(shell string) Role {
+	for _, r := range Palette {
+		if r.Shell == shell {
+			return r
+		}
+	}
+	panic("uitheme: unknown palette role " + shell)
+}
+
+func toneLine(command, name string, r Role) string {
+	line := fmt.Sprintf("  %s %-12s %s %-3d %s %-3d %d", command, name, r.Dark, r.Dark256, r.Light, r.Light256, r.ANSI)
+	if r.Bold {
+		line += " bold"
+	}
+	return line + "\n"
+}
+
+// GeneratedBlocks maps each file holding a palette copy, relative to the
+// repository root, to the lines between its palette:begin and palette:end marks.
+func GeneratedBlocks() map[string]string {
+	var shell, installer, lua strings.Builder
+	for _, r := range Palette {
+		shell.WriteString(toneLine("ui_tone", r.Shell, r))
+	}
+	for _, pair := range [][2]string{{"CYN", "UI_A"}, {"GRN", "UI_OK"}, {"YLW", "UI_WARN"}, {"RED", "UI_ERR"}, {"D", "UI_DIM"}} {
+		installer.WriteString(toneLine("tone", pair[0], role(pair[1])))
+	}
+	editor := [][2]string{{"text", "UI_TEXT"}, {"muted", "UI_DIM"}, {"panel", "UI_PANEL"}, {"bar", "UI_BAR"}, {"selected", "UI_TAB"}, {"border", "UI_BORDER"}, {"accent", "UI_A"}, {"input", "UI_IN"}, {"blue", "UI_RUN"}, {"green", "UI_OK"}, {"red", "UI_ERR"}, {"repo", "UI_REPO"}}
+	for _, mode := range []string{"dark", "light"} {
+		fmt.Fprintf(&lua, "  %s = {\n    mode = '%s',\n", mode, mode)
+		for _, pair := range editor {
+			hex := role(pair[1]).Dark
+			if mode == "light" {
+				hex = role(pair[1]).Light
+			}
+			fmt.Fprintf(&lua, "    %s = '#%s',\n", pair[0], hex)
+		}
+		lua.WriteString("  },\n")
+	}
+	return map[string]string{
+		"bin/st-lib/05-ui.sh":          shell.String(),
+		"install.sh":                   installer.String(),
+		"bin/st-lib/program-theme.lua": lua.String(),
+	}
+}
+
+// ApplyBlock replaces the lines between the palette marks in src. The marks
+// stay; ok is false when src does not hold exactly one pair.
+func ApplyBlock(src, body string) (out string, ok bool) {
+	begin := strings.Index(src, "palette:begin")
+	end := strings.Index(src, "palette:end")
+	if begin < 0 || end < begin || strings.Count(src, "palette:begin") != 1 || strings.Count(src, "palette:end") != 1 {
+		return src, false
+	}
+	bodyStart := begin + strings.Index(src[begin:], "\n") + 1
+	markStart := strings.LastIndex(src[:end], "\n") + 1
+	if bodyStart <= begin || markStart < bodyStart {
+		return src, false
+	}
+	return src[:bodyStart] + body + src[markStart:], true
+}
+
 func New() Theme { return Named(os.Getenv("ST_THEME")) }
 
 // Named builds a theme by name (dark, light, ansi or plain); NO_COLOR, TERM=dumb
 // and ST_ASCII still apply on top of it.
 func Named(name string) Theme {
 	t := Theme{Pointer: "▌", Main: "⌂", Ellipsis: "…", Prompt: "›", ASCII: os.Getenv("ST_ASCII") != "", Plain: name == "plain" || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"}
-	dark := []string{"#5ccfe6", "#ffb454", "#73b8ff", "#9fdc7c", "#949494", "#ff7a7a", "#ffb454", "#d2a6ff", "#444444"}
-	if name == "light" {
-		dark = []string{"#0b6680", "#9a4a08", "#1d4ed8", "#126c34", "#566170", "#b91c1c", "#9a4a08", "#7e22ce", "#9aa4b2"}
-	}
-	if name == "ansi" {
-		dark = []string{"6", "3", "4", "2", "8", "1", "3", "5", "8"}
+	tone := func(shell string) lipgloss.Color {
+		r := role(shell)
+		switch name {
+		case "ansi":
+			return lipgloss.Color(strconv.Itoa(r.ANSI))
+		case "light":
+			return lipgloss.Color("#" + r.Light)
+		}
+		return lipgloss.Color("#" + r.Dark)
 	}
 	// Native chrome follows the terminal by default. Explicit palettes give
 	// the rail, workspace and focused pane distinct surfaces and edges.
@@ -53,14 +148,13 @@ func Named(name string) Theme {
 		t.Workspace = WorkspacePalette{TerminalDefaults: true}
 	}
 	styles := []*lipgloss.Style{&t.Accent, &t.Input, &t.Running, &t.Success, &t.Muted, &t.Error, &t.Warning, &t.Repo}
-	for i, s := range styles {
-		*s = lipgloss.NewStyle()
+	for i, shell := range []string{"UI_A", "UI_IN", "UI_RUN", "UI_OK", "UI_DIM", "UI_ERR", "UI_WARN", "UI_REPO"} {
+		*styles[i] = lipgloss.NewStyle()
 		if !t.Plain {
-			*s = s.Foreground(lipgloss.Color(dark[i]))
+			*styles[i] = styles[i].Foreground(tone(shell)).Bold(role(shell).Bold)
 		}
 	}
-	t.Input = t.Input.Bold(!t.Plain)
-	t.border = lipgloss.Color(dark[8])
+	t.border = tone("UI_BORDER")
 	if t.ASCII {
 		t.Pointer, t.Main, t.Ellipsis, t.Prompt = "|", "@", "~", ">"
 	}
