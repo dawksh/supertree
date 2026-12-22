@@ -61,7 +61,7 @@ chrome_bottom() {
   plain="#{?#{e|<:$width,60},$(chrome_border_label 14),#{?${compact},$(chrome_border_label 22),#{?#{e|<:$width,150},$(chrome_border_label 36),$(chrome_border_label 52)}}}"
   label="#{?pane_active,#{s|^([^/]*/)|#[fg=$UI_REPO_T]\\1#[fg=$UI_TEXT_T]|:$plain},#[fg=$UI_DIM_T]$plain}"
   info="#[fg=$UI_DIM_T]$(chrome_border_text '@st_bar_info')"
-  state="#{?#{==:#{@st_tree_state},input},#[fg=#{?pane_active,$UI_IN_T,$UI_DIM_T}]$G_IN needs input ,#{?#{==:#{@st_tree_state},running},#[fg=#{?pane_active,$UI_RUN_T,$UI_DIM_T}]$G_RUN #[fg=$UI_DIM_T]agent active ,}}"
+  state="#{?#{==:#{@st_tree_state},input},#[fg=#{?pane_active,$UI_IN_T,$UI_DIM_T}]$G_IN needs you ,#{?#{==:#{@st_tree_state},running},#[fg=#{?pane_active,$UI_RUN_T,$UI_DIM_T}]$G_RUN #[fg=$UI_DIM_T]working ,}}"
   need=$(chrome_border_text '@st_need_text')
   state="#{?@st_need_text,#[fg=#{?pane_active,$UI_IN_T,$UI_DIM_T}]#[bg=#{?pane_active,$UI_INPUT_BG_T,default}] #{?${compact},$G_IN,$need} #[default] ,#{?${compact},,$state}}"
   mode="#{?client_prefix,#[fg=#{?pane_active,$UI_IN_T,$UI_DIM_T}]PREFIX ,#{?#{!=:#{client_key_table},root},#[fg=#{?pane_active,$UI_IN_T,$UI_DIM_T}]#{client_key_table} ,}}"

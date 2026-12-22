@@ -233,28 +233,28 @@ usage() {
 print_keys() {
   cat <<'KEYS'
 keys (inside tmux; defaults, rebind with ST_KEY_* in the config)
-  M-w   tree picker          M-e   toggle first <-> second configured window
-  M-Tab switch to the previous tree
-  M-r         pick a known repo and create a tree in it
+  M-w   worktree picker      M-e   toggle first <-> second configured window
+  M-Tab switch to the previous worktree
+  M-r         pick a known repo and create a worktree in it
   M-1 … M-9   select configured window (tab) by position
   M-n / M-p   next / previous tab
-  M-j / M-k   next / previous open tree
+  M-j / M-k   next / previous open worktree
   M-v         split side by side, copy this tab, start an agent or borrow a tab
   M-V         same, top and bottom
   M-h / M-l   move to the pane on the left / right
-  M-x         close the focused pane (asks first); another tree's pane goes back
-  M-s         focus the tree sidebar   M-B   hide/show the sidebar
-  M-q         leave tmux; keep the tree running
-  M-Q         leave tmux; keep the tree session running
+  M-x         close the focused pane (asks first); another worktree's pane goes back
+  M-s         focus the sidebar        M-B   hide/show the sidebar
+  M-q         leave tmux; keep the worktree running
+  M-Q         leave tmux; keep the worktree session running
   M-/         show these keys
 
-tree picker
-  Enter  open tree           Ctrl-N  new tree       Ctrl-D  delete tree
-  Ctrl-R pick a repo         Ctrl-/  preview        Esc     close
+worktree picker
+  Enter  open worktree       C-n  new worktree      C-d  remove worktree
+  C-r    pick a repo         C-/  preview           Esc  close
 
 sidebar
-  Enter / l   open tree      j / k   move      g / G   first / last
-  n           new branch     d       delete tree    Ctrl-R  reload
+  Enter / l   open worktree  j / k   move      g / G   first / last
+  n           new branch     d       remove worktree    C-r  reload
   Esc / h / q back to the tab
 KEYS
 }

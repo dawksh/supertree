@@ -71,7 +71,7 @@ if scanned; then fail 'bare entry without history scanned unrelated repositories
 printf 'demo/closed\ndemo/live\n' > "$ST_STATE/recent"
 export PANES=$'demo/live\tcodex\t%1\tnative:waiting\tcodex\tcodex'
 expected=$("$st" _rows)
-case $expected in *input*demo/live*demo/closed*demo/main*) ;; *) fail 'bad fixture order';; esac
+case $expected in *+new*demo/live*input*demo/closed*demo/main*) ;; *) fail 'bad fixture order';; esac
 trees=$(list_trees)
 sidebar_cache_trees "$trees"
 : > "$GIT_TRACE"
@@ -79,7 +79,7 @@ sidebar_cache_trees "$trees"
 [ "$(cat "$ST_STATE/rendered")" = "$expected" ] || fail 'cache changed picker ordering, main markers or identity'
 if scanned; then fail 'cache hit scanned repositories'; fi
 unset PANES
-case $("$st" _rows | head -1) in *demo/closed*) ;; *) fail 'stale agent status overrode recency';; esac
+case $("$st" _rows | sed -n 2p) in *demo/closed*) ;; *) fail 'stale agent status overrode recency';; esac
 for why in expired stale malformed wrong-root changed-registry; do
   sidebar_cache_trees "$trees"
   case $why in

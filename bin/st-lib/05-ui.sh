@@ -96,28 +96,37 @@ ui_fzf() {
 if [ -t 1 ] || [ -t 2 ]; then ui_colour_on; fi
 
 G_OK='✓' G_ERR='✗' G_WARN='!' G_INFO='›' G_ASK='?'
-# Agent states match the sidebar and tabs. done is a hollow circle, not a tick:
-# it only means the agent exited, maybe after a crash.
-G_IN='◆' G_RUN='●' G_DONE='○' G_OFF='·' G_MAIN='⌂' G_DIRTY='±' G_AHEAD='↑'
+# Agent states match the sidebar, tabs and the native workspace. done is drawn as a
+# green tick in both products although it only means the agent exited, maybe after a crash.
+G_IN='◆' G_RUN='●' G_DONE='✓' G_OFF='·' G_MAIN='⌂' G_DIRTY='±' G_AHEAD='↑'
 G_HERE='▌' G_MORE='…' G_DOWN='▾'
 if [ -n "${ST_ASCII:-}" ]; then
   G_OK='+' G_ERR='x' G_INFO='>' G_HERE='|' G_MORE='~' G_DOWN='v'
-  G_IN='!' G_RUN='*' G_DONE='o' G_OFF='.' G_MAIN='@' G_DIRTY='~' G_AHEAD='^'
+  G_IN='!' G_RUN='*' G_DONE='+' G_OFF='.' G_MAIN='@' G_DIRTY='~' G_AHEAD='^'
 fi
 
 # Every glyph above is one column wide, so widths below count it as 1
 # instead of trusting ${#var}, which counts bytes under LANG=C.
 ui_status() {
-  local status=$1 width=${2:-0} glyph color pad
+  local status=$1 width=${2:-0} glyph color pad word=$1
   case $status in
-    input) glyph=$G_IN color=$UI_IN;;
-    running) glyph=$G_RUN color=$UI_RUN;;
-    done) glyph=$G_DONE color='';;
+    input) glyph=$G_IN color=$UI_IN word='needs you';;
+    running) glyph=$G_RUN color=$UI_RUN word=working;;
+    done) glyph=$G_DONE color=$UI_OK;;
     *) glyph=$G_OFF color=$UI_DIM;;
   esac
-  pad=$((width - 2 - ${#status}))
+  pad=$((width - 2 - ${#word}))
   [ "$pad" -gt 0 ] || pad=0
-  printf '%s%s %s%s%*s' "$color" "$glyph" "$status" "$UI_R" "$pad" ''
+  printf '%s%s %s%s%*s' "$color" "$glyph" "$word" "$UI_R" "$pad" ''
+}
+
+ui_mark() { # status
+  case $1 in
+    input) printf '%s%s%s' "$UI_IN" "$G_IN" "$UI_R";;
+    running) printf '%s%s%s' "$UI_RUN" "$G_RUN" "$UI_R";;
+    done) printf '%s%s%s' "$UI_OK" "$G_DONE" "$UI_R";;
+    *) printf '%s%s%s' "$UI_DIM" "$G_OFF" "$UI_R";;
+  esac
 }
 
 ui_path() {
