@@ -70,7 +70,7 @@ the `st _split-*` commands and the `st _sidebar*` commands are called by the tmu
 
 | key | does |
 |---|---|
-| `M-w` | tree picker: trees waiting on you first, then most recently opened, with a `+ new tree…` row |
+| `M-w` | worktree picker: a `+ new worktree` row, then worktrees waiting on you, then most recently opened |
 | `M-e` | toggle between the first two configured windows |
 | `M-Tab` | switch to the tree you were in before; press again to come back |
 | `M-r` | new tree in any repo you have used `st new` in — pick the repo, then the branch; no `cd` needed |
@@ -112,16 +112,17 @@ The others are `ST_KEY_PICKER` (`M-w`), `ST_KEY_TOGGLE` (`M-e`),
 If an existing config uses `M-V` for `ST_KEY_SPLIT`, the installer assigns
 `M-U` to the vertical split unless you set `ST_KEY_SPLIT_VERTICAL` yourself.
 
-New trees (`M-r`, Ctrl-N in the picker, or its `+ new tree…` row) take two steps:
+New worktrees (`M-r`, `C-n` in the picker, or its `+ new worktree` row) take two steps:
 pick the repo (the one you are in comes first; skipped when there is only one), then
 pick a local or remote branch or type a new name. Tab picks the branch to start
 from, Ctrl-B toggles a bare tree (no deps, env, or agent). Names are checked with
 `git check-ref-format`.
 
-In the tree picker, press Enter to open a tree, Ctrl-N for a new tree, Ctrl-D to
-delete the selected worktree without leaving the picker, Tab to mark several
-trees for one Ctrl-D, Ctrl-R to pick a repo,
-Ctrl-/ to show or hide the preview, or Escape to close. The preview shows the
+The worktree picker opens on the first worktree. Each row starts with its state:
+`◆` needs you, `●` working, `✓` done (the agent exited), `·` closed. Press Enter
+to open a worktree, `C-n` for a new one, `C-d` to remove the selected worktree
+without leaving the picker, Tab to mark several for one `C-d`, `C-r` to pick a repo,
+`C-/` to show or hide the preview, or Escape to close. The preview shows the
 tree's uncommitted files, unpushed commits, and the agent's last lines; it hides
 itself in narrow terminals. Use `st ls` to compare uncommitted (`±`) and
 unpushed (`↑`) counts across worktrees. The picker needs fzf 0.45 or newer.
@@ -260,12 +261,12 @@ this survives a hard `kill-session`, not just a clean exit.
 changes or unpushed commits unless you pass `--force`, lists what it will
 remove, says up front whether the branch will be deleted (only if it is merged),
 and asks. With `--force` and work that would be lost, you type the branch name
-instead of `y`. In the `M-w` picker, highlight a tree and press Ctrl-D to run
-the same guarded removal; the picker stays open afterwards. If the tree has
-unsaved work, the picker lists it and offers Enter to open the tree, Ctrl-F to
-force delete, or Escape to go back. The main checkout cannot be deleted.
-Mark several trees with Tab and press Ctrl-D to delete them after one prompt;
-trees with unsaved work are skipped and stay for a one-at-a-time delete.
+instead of `y`. In the `M-w` picker, highlight a worktree and press `C-d` to run
+the same guarded removal; the picker stays open afterwards. If the worktree has
+unsaved work, the picker lists it and offers Enter to open it, `C-f` to
+force remove, or Escape to go back. The main checkout cannot be removed.
+Mark several worktrees with Tab and press `C-d` to remove them after one prompt;
+those with unsaved work are skipped and stay for a one-at-a-time removal.
 
 **Clear the worktree root** — `st remove all` inventories Git checkouts at the
 root and one directory below it. It removes linked worktrees through Git and

@@ -39,41 +39,48 @@ picker_cached_trees() {
   printf '%s\n' "$trees"
 }
 
-# Row fields: display, path, session. fzf shows only the display.
+# Row fields: display, path, session, state. fzf shows only the display.
 picker_display_rows() {
-  local rows state
-  local state_input state_running state_done state_closed
+  local rows mark
+  local mark_input mark_running mark_done mark_closed
   local status repo rname branch kind path sess rank
   rows=$(tree_rows "$@" | order_by_need)
   [ -n "$rows" ] || return 0
-  state_input=$(ui_status input 11)
-  state_running=$(ui_status running 11)
-  state_done=$(ui_status done 11)
-  state_closed=$(ui_status closed 11)
+  mark_input=$(ui_mark input)
+  mark_running=$(ui_mark running)
+  mark_done=$(ui_mark done)
+  mark_closed=$(ui_mark closed)
   while IFS=$'\t' read -r status repo rname branch kind path sess rank; do
     case $status in
-      input) state=$state_input;;
-      running) state=$state_running;;
-      done) state=$state_done;;
-      *) state=$state_closed;;
+      input) mark=$mark_input;;
+      running) mark=$mark_running;;
+      done) mark=$mark_done;;
+      *) mark=$mark_closed status=closed;;
     esac
-    printf '%s%s%s/%s%s%s%s' "$state" "$UI_REPO" "$rname" "$UI_R" "$UI_B" "$branch" "$UI_R"
+    printf '%s %s%s/%s%s' "$mark" "$UI_DIM" "$rname" "$UI_R" "$branch"
     if [ "$kind" = main ]; then
       printf ' %s%s%s' "$UI_DIM" "$G_MAIN" "$UI_R"
     fi
-    printf '\t%s\t%s\n' "$path" "$sess"
+    printf '\t%s\t%s\t%s\n' "$path" "$sess" "$status"
   done <<ROWS
 $rows
 ROWS
 }
 
 picker_choices() {
+  ! declare -F cmd_new >/dev/null || printf '%s+%s new worktree\t+new\t\t\n' "$UI_A" "$UI_R"
   if [ "${ST_PICKER_ROWS+x}" = x ]; then printf '%s\n' "$ST_PICKER_ROWS"
   elif [ -n "${1:-}" ]; then picker_display_rows --trees "$1"
   else picker_display_rows; fi
-  declare -F cmd_new >/dev/null || return 0
-  printf '%s+%s          new tree…\t+new\t\n' "$UI_A" "$UI_R"
 }
+
+# Counts waiting worktrees from each row's state field, so the label follows every reload.
+PICK_LABEL_AWK='$4 == "input" { waiting += 1 }
+  END {
+    if (waiting == 1) print " Worktrees · 1 needs you "
+    else if (waiting) print " Worktrees · " waiting " need you "
+    else print " Worktrees "
+  }'
 
 # Prints "MAJOR MINOR", or nothing when the version can't be read.
 fzf_version() {
@@ -102,17 +109,16 @@ fzf_gutter_init() { # [version]
 }
 
 # fzf versions per https://github.com/junegunn/fzf/blob/master/CHANGELOG.md:
-# transform 0.45, --gutter (default '▌') 0.66, --id-nth 0.71, every(N) 0.73.
+# start, load, pos() 0.36, transform-border-label 0.37, transform 0.45,
+# --gutter (default '▌') 0.66, --id-nth 0.71, every(N) 0.73.
 pick_tree() {
-  local rows=$1 version self need label refresh cache='' refresher='' rc=0 result qresult
+  local rows=$1 version self label refresh cache='' shown refresher='' rc=0 result qresult
   version=$(fzf_version)
   if [ -n "$version" ] && ! version_at_least "$version" 0 45; then
-    ui_fail "the tree picker needs fzf 0.45 or newer (found ${version% *}.${version#* })" "brew upgrade fzf"
+    ui_fail "the worktree picker needs fzf 0.45 or newer (found ${version% *}.${version#* })" "brew upgrade fzf"
   fi
   self=$(printf '%q' "$(st_executable)")
-  need=$(printf '%s\n' "$rows" | awk -F '\t' '$1 ~ / input/' | wc -l | tr -d ' ')
-  label=' Trees '
-  [ "$need" = 0 ] || label=" Trees · $G_IN $need need you "
+  label=$(printf '%s\n' "$rows" | awk -F '\t' "$PICK_LABEL_AWK")
   refresh=0
   if version_at_least "$version" 0 73; then refresh=1; fi
   mkdir -p "$ST_STATE"
@@ -123,25 +129,31 @@ pick_tree() {
     cache=$(mktemp "$ST_STATE/.rows.XXXXXX")
     printf '%s\n' "$rows" > "$cache"
     printf 'reload(cat %q)\n' "$cache" > "$result"
+    shown=$cache
   else
-    printf 'reload(%s _rows)\n' "$self" > "$result"
+    shown="$result.rows"
+    printf '%s\n' "$rows" > "$shown"
+    printf 'reload(%s _rows | tee %q)\n' "$self" "$shown" > "$result"
   fi
 
   local -a opts=(
     --ansi --multi --delimiter=$'\t' --with-nth=1 --height=100% --reverse --no-sort --sync
     --border=rounded --border-label="$label" --border-label-pos=3
-    --prompt='Find tree › ' --info=inline-right
-    --header="$(ui_hints ⏎ open tab mark ^n new ^d delete ^r repos ^/ preview esc '')" --header-first
+    --prompt="$G_INFO " --info=inline-right
+    --header="$(ui_hints ⏎ open C-n new C-d remove C-r repos C-/ preview)" --header-first
     --preview="$self _preview {3} {2}" --preview-window='right,45%,border-left,<40(hidden)'
     --expect=ctrl-n,ctrl-r
     --bind='esc:abort,ctrl-/:toggle-preview'
+    "--bind=load:transform-border-label:awk -F '\\t' '$PICK_LABEL_AWK' $(printf '%q' "$shown")"
   )
+  # Open on the first worktree, not on the new-worktree row above it.
+  case $rows in *$'\t'+new$'\t'*$'\n'*) opts+=(--bind='start:pos(2)');; esac
   fzf_gutter_init "$version"
   opts+=(${FZF_GUTTER[@]+"${FZF_GUTTER[@]}"})
   if [ "$refresh" = 0 ]; then
     opts+=("--bind=ctrl-d:execute(ST_PICK_RESULT=$qresult $self _pick_rm {+2} </dev/tty >/dev/tty 2>&1)+deselect-all+transform(cat $qresult)")
     printf '%s\n' "$rows" | ui_fzf "${opts[@]}" || rc=$?
-    rm -f "$result"
+    rm -f "$result" "$shown"
     return "$rc"
   fi
 
@@ -177,7 +189,7 @@ pick_tree() {
   return "$rc"
 }
 
-# New tree in two steps: repo (skipped when there is only one), then branch.
+# New worktree in two steps: repo (skipped when there is only one), then branch.
 pick_new() {
   local repos main
   declare -F cmd_new >/dev/null || { info "worktree module is unavailable"; return 0; }
@@ -207,7 +219,7 @@ pick_repo() {
   printf '%s\n' "$repos" | while IFS= read -r root; do
     printf '%s%s%s  %s%s%s\t%s\n' "$UI_REPO$UI_B" "$(basename "$root")" "$UI_R" "$UI_DIM" "$(ui_path "$root")" "$UI_R" "$root"
   done | ui_fzf --ansi --delimiter=$'\t' --with-nth=1 --height=100% --reverse \
-      --border=rounded --border-label=' New tree · repo ' --border-label-pos=3 \
+      --border=rounded --border-label=' New worktree · repo ' --border-label-pos=3 \
       --prompt='Repo › ' --header="$(ui_hints ⏎ next esc '')" --header-first \
       --bind='esc:abort' ${FZF_GUTTER[@]+"${FZF_GUTTER[@]}"} | cut -f2
 }
@@ -222,7 +234,7 @@ pick_branch() {
   while :; do
     header=$(ui_hints ⏎ create tab "base: ${base:-default}" ^b "bare: $([ "$bare" = 1 ] && printf on || printf off)" esc '')
     out=$(cat "$rows" | ui_fzf --ansi --delimiter=$'\t' --with-nth=1 --height=100% --reverse --no-sort \
-      --border=rounded --border-label=" New tree · $(basename "$main") " --border-label-pos=3 \
+      --border=rounded --border-label=" New worktree · $(basename "$main") " --border-label-pos=3 \
       --prompt='Branch › ' --header="$header" --header-first \
       --print-query --expect=tab,ctrl-b --bind='esc:abort' ${FZF_GUTTER[@]+"${FZF_GUTTER[@]}"} \
       "--bind=change:reload($self _branch_rows $(printf '%q' "$rows") {q})") || { rm -f "$rows"; return 0; }
@@ -341,7 +353,7 @@ cmd_go() {
 
   local rows sel dir sess key live_dir cached=''
   if [ "$popup" = 1 ]; then
-    [ -n "$popup_client" ] || die "no tmux client for tree picker"
+    [ -n "$popup_client" ] || die "no tmux client for worktree picker"
     local self
     self=$(st_executable)
     tmux display-popup -c "$popup_client" -d "$PWD" -EE -w 72% -h 60% "${UI_POPUP[@]}" \
@@ -370,9 +382,9 @@ cmd_go() {
     sel=$(printf '%s\n' "$rows" | ST_QUERY=$query awk -F '\t' '
       { split($1, cols, " ") }
       index(tolower(cols[1]), tolower(ENVIRON["ST_QUERY"])) { print; exit }')
-    [ -n "$sel" ] || die "no tree matching: $query"
+    [ -n "$sel" ] || die "no worktree matching: $query"
   else
-    command -v fzf >/dev/null || die "fzf is required for the tree picker"
+    command -v fzf >/dev/null || die "fzf is required for the worktree picker"
     [ -f "$ST_REPOS" ] || [ "${ST_PICKER_ROWS+x}" = x ] ||
       die "no worktrees known yet — run 'st new <branch>' inside a repo"
     ui_colour_on
@@ -450,16 +462,14 @@ cmd_preview() {
   local sess=${1:-} dir=${2:-} status changes unpushed
   ui_colour_on
   if [ -z "$sess" ]; then
-    printf '\n  %sstart a tree in any known repo%s\n' "$UI_DIM" "$UI_R"
+    printf '\n  %sstart a worktree in any known repo%s\n' "$UI_DIM" "$UI_R"
     return 0
   fi
   status=$(agent_status "$sess")
   printf '%s%s%s\n' "$UI_DIM" "$(ui_path "$dir")" "$UI_R"
   case $status in
-    input) printf '%s%s waiting for you%s\n' "$UI_IN" "$G_IN" "$UI_R";;
-    running) printf '%s%s working%s\n' "$UI_RUN" "$G_RUN" "$UI_R";;
-    done) printf '%s agent exited\n' "$G_DONE";;
-    *) printf '%s%s session closed%s\n' "$UI_DIM" "$G_OFF" "$UI_R";;
+    input|running|done) printf '%s\n' "$(ui_status "$status")";;
+    *) printf '%s\n' "$(ui_status closed)";;
   esac
 
   changes=$(git -C "$dir" status --porcelain 2>/dev/null || true)
@@ -491,7 +501,7 @@ cmd_pick_rm() {
   declare -F remove_tree_at >/dev/null || { info "remove module is unavailable"; ui_hold; return 1; }
   ( remove_tree_at "$dir" ) || rc=$?
   if [ "$rc" = 3 ] && [ -t 0 ]; then
-    ui_keys ⏎ "open tree" ^f "force delete" esc back
+    ui_keys ⏎ "open worktree" C-f "force remove" esc back
     case $(ui_key) in
       '') [ -z "${ST_PICK_RESULT:-}" ] || printf 'accept\n' > "$ST_PICK_RESULT"; return 0;;
       $'\x06') rc=0; ( remove_tree_at "$dir" --force ) || rc=$?;;
@@ -502,23 +512,23 @@ cmd_pick_rm() {
   pick_rm_refresh
 }
 
-# One confirmation for every marked tree. Trees with unsaved work are skipped:
-# forcing those needs the typed confirmation, so it stays one tree at a time.
+# One confirmation for every marked worktree. Those with unsaved work are skipped:
+# forcing them needs the typed confirmation, so it stays one worktree at a time.
 pick_rm_many() {
   local dir failed=0
   local -a clean=()
   declare -F remove_tree_at >/dev/null || { info "remove module is unavailable"; ui_hold; return 1; }
-  ui_title "Delete marked trees"
+  ui_title "Remove marked worktrees"
   for dir in "$@"; do
     case $dir in ''|+new) continue;; esac
     if [ ! -d "$dir" ]; then ui_warn skip "$(ui_path "$dir") is already gone"
     elif [ "$dir" = "$(main_worktree "$dir")" ]; then ui_warn skip "$(ui_path "$dir") is a main checkout"
     elif [ -n "$(tree_dirty_report "$dir")" ]; then ui_warn skip "$(ui_path "$dir") has unsaved work"
-    else clean+=("$dir"); ui_info delete "$(ui_path "$dir")"
+    else clean+=("$dir"); ui_info remove "$(ui_path "$dir")"
     fi
   done
   [ "${#clean[@]}" -gt 0 ] || { ui_hold; return 0; }
-  ui_ask "delete ${#clean[@]} tree$([ "${#clean[@]}" = 1 ] || printf s)?" n || return 0
+  ui_ask "remove ${#clean[@]} worktree$([ "${#clean[@]}" = 1 ] || printf s)?" n || return 0
   for dir in "${clean[@]}"; do
     ( remove_tree_at "$dir" --yes ) || failed=1
   done
@@ -554,8 +564,8 @@ cmd_roots() {
 }
 
 st_register_command 'start' cmd_start ''
-st_register_command 'open' cmd_open 'open this tree, or the most recent one'
-st_register_command 'go' cmd_go 'pick a tree and switch to it' 'go [query]'
+st_register_command 'open' cmd_open 'open this worktree, or the most recent one'
+st_register_command 'go' cmd_go 'pick a worktree and switch to it' 'go [query]'
 st_register_command 'resume' cmd_go 'reopen a tree and resume its agent' 'resume [query]'
 st_register_command 'roots' cmd_roots 'pick a known repo and create a tree in it'
 st_register_command '_rows' cmd_rows ''

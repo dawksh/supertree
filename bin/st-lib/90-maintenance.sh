@@ -419,7 +419,7 @@ cmd_config() {
     rm -rf "$ST_SIDEBAR_DIR/poll.lock"
     sidebar_poll_start
   fi
-  ui_info "open trees" "pick up agent and window changes when reopened (st down, then st go)"
+  ui_info "open worktrees" "pick up agent and window changes when reopened (st down, then st go)"
 }
 
 cmd_uninstall() {

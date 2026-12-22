@@ -116,8 +116,9 @@ printf '%s\n' "$list" | grep -qx $'demo/beta\topen\tdone\tclean\tworktree' || fa
 
 : > "$ST_TEST_LOG"
 ST_TEST_PICK_KEY=escape "$ROOT/bin/st" go --picker
-first=$(sed -n '1p' "$ST_TEST_PICKER_INPUT")
-second=$(sed -n '2p' "$ST_TEST_PICKER_INPUT")
+case $(sed -n '1p' "$ST_TEST_PICKER_INPUT") in *'new worktree'*) ;; *) fail 'picker did not put the new-worktree row first';; esac
+first=$(sed -n '2p' "$ST_TEST_PICKER_INPUT")
+second=$(sed -n '3p' "$ST_TEST_PICKER_INPUT")
 case $first in *'demo/alpha'*) ;; *) fail 'picker did not start with alpha';; esac
 case $second in *'demo/beta'*) ;; *) fail 'picker did not put beta second';; esac
 if grep -Eq '^(attach-session|switch-client) ' "$ST_TEST_LOG"; then
@@ -127,8 +128,8 @@ fi
 : > "$ST_TEST_LOG"
 ST_TEST_PANES=$(printf '%s\tcodex\t%%1\trunning\tcodex\tbash\n%s\tcodex\t%%2\tdone\tcodex\tbash' "$alpha_session" "$beta_session") \
   ST_TEST_SCREEN='Working...' ST_TEST_PICK_KEY=escape "$ROOT/bin/st" go --picker
-grep -E 'running.*demo/alpha' "$ST_TEST_PICKER_INPUT" >/dev/null || fail 'picker lost running status'
-grep -E 'done.*demo/beta' "$ST_TEST_PICKER_INPUT" >/dev/null || fail 'picker lost done status'
+grep -E 'demo/alpha.*running$' "$ST_TEST_PICKER_INPUT" >/dev/null || fail 'picker lost running status'
+grep -E 'demo/beta.*done$' "$ST_TEST_PICKER_INPUT" >/dev/null || fail 'picker lost done status'
 [ "$(grep -c '^list-panes -a ' "$ST_TEST_LOG")" = 1 ] || fail 'picker did not use one tmux snapshot'
 if grep -q '^has-session ' "$ST_TEST_LOG"; then
   fail 'picker queried tmux separately for each tree'

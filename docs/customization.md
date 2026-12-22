@@ -81,14 +81,15 @@ webauth
   ◆ crypto-mon    agent waiting for input
 
 fe
-  ○ old-branch    agent exited
+  ✓ old-branch    agent exited
 ```
 
 Branches retain their full names. Long names are clipped at the sidebar edge;
 the top bar and picker show the full repository and branch.
 
 Double-click a tree to switch to it (a single click moves the highlight). The
-agent's tab mirrors its state: `●` running, `◆` waiting for your input.
+agent's tab mirrors its state: `●` working, `◆` needs you, `✓` done. Done only
+means the agent exited; it does not say the work succeeded.
 
 `M-j` / `M-k` step through open trees without touching the sidebar. Every switch
 lands in the tab's program pane, never in the sidebar. In the sidebar, Enter

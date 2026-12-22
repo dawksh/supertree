@@ -183,13 +183,13 @@ sidebar_rows() {
   fi
   ui_colour_on
   awk -F '\t' -v cur="$sess" -v g_run="$G_RUN" -v g_in="$G_IN" -v g_done="$G_DONE" -v g_off="$G_OFF" \
-    -v here="$UI_A$G_HERE$UI_R" -v c_run="$UI_RUN" -v c_in="$UI_IN" -v c_dim="$UI_DIM" \
+    -v here="$UI_A$G_HERE$UI_R" -v c_run="$UI_RUN" -v c_in="$UI_IN" -v c_ok="$UI_OK" -v c_dim="$UI_DIM" \
     -v c_repo="$UI_REPO" -v bold="$UI_B" -v r="$UI_R" '
     !($1 in seen) { seen[$1] = 1; order[++n] = $1 }
     {
       if ($3 == "running") glyph = c_run g_run r
       else if ($3 == "input") glyph = c_in g_in r
-      else if ($3 == "done") glyph = g_done
+      else if ($3 == "done") glyph = c_ok g_done r
       else glyph = c_dim g_off r
       name = $2
       mark = " "
@@ -276,7 +276,7 @@ sidebar_tab_states() {
     case $status in
       input) glyph="#[fg=$UI_IN_T]#[bold]$G_IN#[default]";;
       running) glyph="#[fg=$UI_RUN_T]$G_RUN#[default]";;
-      *) glyph=$G_DONE;;
+      *) glyph="#[fg=$UI_OK_T]$G_DONE#[default]";;
     esac
     # Put the optional agent window last so missing tabs cannot abort session updates.
     tmux set-option -q -t "=$sess:" @st_state_glyph "$glyph" \; \
@@ -525,7 +525,7 @@ cmd_sidebar_rm() { # dir...
   height=$((14 + ${#dirs[@]}))
   [ "$height" -le 30 ] || height=30
   tty=$(tmux display-message -p -t "$TMUX_PANE" '#{client_tty}')
-  tmux display-popup -c "$tty" -E -w 64 -h "$height" -T ' Remove tree ' "${UI_POPUP[@]}" \
+  tmux display-popup -c "$tty" -E -w 64 -h "$height" -T ' Remove worktree ' "${UI_POPUP[@]}" \
     "$(st_self)" _sidebar-rm-run "${dirs[@]}"
 }
 
