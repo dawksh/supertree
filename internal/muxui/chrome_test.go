@@ -165,7 +165,7 @@ func TestWorkspaceBarMeasuresRenderedLabelsBeforeSharingARow(t *testing.T) {
 	u.sidebarVisible = false
 	u.paintChrome(screen)
 	bar := screenLine(screen, 0)
-	if u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.HasSuffix(strings.TrimRight(bar, " "), "Shell 3") {
+	if u.headerRows() != 1 || !strings.Contains(bar, "feat/native-mux") || !strings.HasSuffix(strings.TrimRight(bar, " "), "3 Shell") {
 		t.Fatalf("short breadcrumb and tabs should share the row: %q", bar)
 	}
 	u.width = 96
@@ -229,7 +229,7 @@ func TestRoomyHeaderAndBorrowedPaneExposeContext(t *testing.T) {
 	if err := u.paint(); err != nil {
 		t.Fatal(err)
 	}
-	if bar := screenLine(screen, u.tabRow()); u.headerRows() != 3 || u.tabRow() != 1 || !strings.Contains(bar, "Worktrees") || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "Codex 1") || !strings.HasSuffix(strings.TrimRight(bar, " "), "Shell 3") {
+	if bar := screenLine(screen, u.tabRow()); u.headerRows() != 3 || u.tabRow() != 1 || !strings.Contains(bar, "Worktrees") || !strings.Contains(bar, "feat/native-mux") || !strings.Contains(bar, "1 Codex") || !strings.HasSuffix(strings.TrimRight(bar, " "), "3 Shell") {
 		t.Fatalf("roomy workspace did not right-align tabs beside the worktree: %q", bar)
 	}
 	if u.contentArea().Y != 3 {
@@ -383,7 +383,7 @@ func TestWorkspaceHeadersReserveChildRowsAndPreserveExplicitColors(t *testing.T)
 		}
 	}
 	bar := screenLine(s, u.tabRow())
-	if !strings.Contains(bar, "Codex 1") || strings.Contains(strings.ToLower(bar), "agent") {
+	if !strings.Contains(bar, "1 Codex") || strings.Contains(strings.ToLower(bar), "agent") {
 		t.Fatal("active tab must show only its number and program label")
 	}
 	if u.headerRows() != 1 || !strings.Contains(bar, "supertree / feat/native-mux") {
@@ -405,7 +405,7 @@ func TestNativeChromeSurfaceContrast(t *testing.T) {
 		u := navigationFixture()
 		theme := uitheme.Named(name)
 		u.theme = &theme
-		for _, kind := range []string{"text", "surface", "rail", "rail-title", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "tab-slot-active", "brand", "danger-selected", "pane-heading", "pane-heading-active", "pane-title-active", "worktree-current", "picker-header", "picker-placeholder"} {
+		for _, kind := range []string{"text", "surface", "rail", "rail-title", "raised", "overlay", "active", "selection", "repo", "warning", "error", "success", "tab", "tab-active", "brand", "danger-selected", "pane-heading", "pane-heading-active", "pane-title-active", "worktree-current", "picker-header", "picker-placeholder"} {
 			s := u.style(kind)
 			if ratio := contrast(s.Fg, s.Bg); ratio < 4.5 {
 				t.Errorf("%s %s: contrast %.2f < 4.5", name, kind, ratio)
@@ -433,15 +433,15 @@ func TestWorkspaceKeepsRepositoryNeutralAndFocusDistinct(t *testing.T) {
 			t.Errorf("%s: repository heading used a competing accent", name)
 		}
 		bar := screenLine(screen, u.tabRow())
-		at := strings.Index(bar, "Codex 1")
+		at := strings.Index(bar, "1 Codex")
 		if at < 0 {
 			t.Fatalf("%s: missing Codex tab: %q", name, bar)
 		}
 		start := ansi.StringWidth(bar[:at])
-		label, slot := screen.CellAt(start, u.tabRow()), screen.CellAt(start+len("Codex "), u.tabRow())
-		if !sameColor(label.Style.Fg, chromeColor(p.Text)) || !sameColor(label.Style.Bg, chromeColor(p.Selection)) ||
-			!sameColor(slot.Style.Fg, chromeColor(p.Accent)) || !sameColor(slot.Style.Bg, label.Style.Bg) {
-			t.Errorf("%s: active label and shortcut should share a background, with violet reserved for the number", name)
+		slot, label := screen.CellAt(start, u.tabRow()), screen.CellAt(start+len("1 "), u.tabRow())
+		if !sameColor(label.Style.Fg, chromeColor(p.Canvas)) || !sameColor(label.Style.Bg, chromeColor(p.Accent)) ||
+			!sameColor(slot.Style.Fg, label.Style.Fg) || !sameColor(slot.Style.Bg, label.Style.Bg) {
+			t.Errorf("%s: active shortcut and label should form one solid accent block", name)
 		}
 		for _, pane := range u.geometry.Panes {
 			r := pane.Rect
@@ -725,7 +725,7 @@ func TestNativeDefaultChromeInheritsTerminalPalette(t *testing.T) {
 		}
 	}
 	bar := screenLine(screen, u.tabRow())
-	at := strings.Index(bar, "Codex 1")
+	at := strings.Index(bar, "1 Codex")
 	if at < 0 || screen.CellAt(ansi.StringWidth(bar[:at]), u.tabRow()).Style.Attrs&uv.AttrReverse == 0 {
 		t.Fatal("terminal palette mode lost its visible focus treatment")
 	}

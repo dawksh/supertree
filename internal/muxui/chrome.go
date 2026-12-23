@@ -50,8 +50,6 @@ func chromeStyle(t *uitheme.Theme, kind string) uv.Style {
 		bg = p.Surface
 	case "surface", "tab":
 		fg, bg = p.Muted, p.Surface
-	case "tab-slot-active":
-		fg, bg = p.Accent, p.Selection
 	case "rail":
 		fg, bg = p.Muted, p.Rail
 	case "rail-title":
@@ -61,7 +59,7 @@ func chromeStyle(t *uitheme.Theme, kind string) uv.Style {
 	case "overlay", "overlay-title":
 		bg = p.Raised
 	case "tab-active":
-		bg = p.Selection
+		fg, bg = p.Canvas, p.Accent
 	case "worktree-current":
 		fg, bg = p.Accent, p.Selection
 	case "active", "pane-heading-active":
@@ -391,7 +389,7 @@ type tabCell struct {
 func (u *workspaceUI) tabCell(tab buffer.Tab, index int) tabCell {
 	label, slot := u.ownedText(u.tabLabel(tab)), ""
 	if index < 9 {
-		slot = " " + strconv.Itoa(index+1)
+		slot = strconv.Itoa(index+1) + " "
 	}
 	suffix := ""
 	if slices.ContainsFunc(tab.Nodes, func(n buffer.Node) bool { return n.Kind == "placeholder" }) {
@@ -451,11 +449,8 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		if width-len(slot) < 7 {
 			suffix = ""
 		}
-		text := strings.Repeat(" ", padding) + ansi.Truncate(label.label, max(0, width-2*padding-len(slot)-ansi.StringWidth(suffix)), u.ellipsis()) + suffix + slot
+		text := strings.Repeat(" ", padding) + slot + ansi.Truncate(label.label, max(0, width-2*padding-len(slot)-ansi.StringWidth(suffix)), u.ellipsis()) + suffix
 		u.chrome(screen, x, y, width, text, kind)
-		if slot != "" && i == active && !u.theme.Workspace.TerminalDefaults {
-			putStyledText(screen, x+ansi.StringWidth(text)-1, y, 1, strings.TrimSpace(slot), u.style("tab-slot-active"))
-		}
 		x += width + gap
 		if x >= end && i+1 < len(labels) && width >= 2 {
 			u.chrome(screen, end-1, y, 1, "›", "tab")
