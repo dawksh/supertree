@@ -194,6 +194,9 @@ func TestInitialGeometryFallsBackWithoutNewFieldsForOlderHost(t *testing.T) {
 	if _, exists := request["wide_screen"]; exists {
 		t.Fatal("sent an unnegotiated wide screen field to an older strict host")
 	}
+	if _, exists := request["hyperlinks"]; exists {
+		t.Fatal("sent an unnegotiated hyperlink field to an older strict host")
+	}
 	geometry, err := a.Resize(context.Background(), MaxColumns, 30)
 	if err != nil || geometry != 3 {
 		t.Fatal("older host's normal resize fallback failed", geometry, err)

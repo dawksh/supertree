@@ -82,10 +82,14 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 		_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
 		return writeFrame(conn, response)
 	}
-	if send(Response{Event: "attached", Attached: &Attached{Info: info, Lease: lease, ReadOnly: req.ReadOnly, Binding: req.Binding, Geometry: geometry}}) != nil {
+	attached := &Attached{Info: info, Lease: lease, ReadOnly: req.ReadOnly, Binding: req.Binding, Geometry: geometry}
+	if req.Hyperlinks && !req.ReadOnly {
+		attached.Directory = r.Launch.Definition.Directory
+	}
+	if send(Response{Event: "attached", Attached: attached}) != nil {
 		return
 	}
-	if sendSnapshotEncoded(send, boundScreen(initial, req.Binding), info, req.ScreenRuns) != nil {
+	if sendSnapshotEncoded(send, req.boundScreen(initial), info, req.ScreenRuns) != nil {
 		return
 	}
 	p.snapshots.Add(1)
@@ -100,7 +104,7 @@ func (h *host) serveAttachment(parent context.Context, conn net.Conn, req Reques
 			return false
 		}
 		if frame.Sequence != 0 && (force || frame.Sequence != lastSequence) {
-			if err = sendSnapshotEncoded(send, boundScreen(frame, req.Binding), current, req.ScreenRuns); err != nil {
+			if err = sendSnapshotEncoded(send, req.boundScreen(frame), current, req.ScreenRuns); err != nil {
 				return false
 			}
 			p.snapshots.Add(1)
@@ -206,6 +210,8 @@ func sendSnapshotEncoded(send func(Response) error, frame Screen, info Info, run
 	if err := send(Response{Event: "snapshot_begin", Screen: &meta, Info: &info}); err != nil {
 		return err
 	}
+	// Spans describe the complete grid and are sent once with snapshot_begin.
+	frame.Links = nil
 	for row := 0; row < frame.Height; row += 16 {
 		chunk := frame
 		chunk.Row = row
@@ -222,7 +228,9 @@ func sendSnapshotEncoded(send func(Response) error, frame Screen, info Info, run
 			return err
 		}
 	}
-	return send(Response{Event: "snapshot_end", Screen: &meta})
+	end := meta
+	end.Links = nil
+	return send(Response{Event: "snapshot_end", Screen: &end})
 }
 
 func (h *host) checkWriter(info Info, p *process, lease string) error {

@@ -15,7 +15,13 @@ type writerHandle struct {
 	view string
 }
 
-func boundScreen(s Screen, version int64) Screen { s.Binding = version; return s }
+func (r Request) boundScreen(s Screen) Screen {
+	s.Binding = r.Binding
+	if !r.Hyperlinks {
+		s.Links = nil
+	}
+	return s
+}
 func (h *host) placementPending(id string) bool {
 	for _, op := range h.prepared {
 		for _, b := range op.Before {

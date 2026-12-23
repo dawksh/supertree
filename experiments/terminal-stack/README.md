@@ -248,8 +248,9 @@ module file and license against this patched upstream copy. Ordinary `st` still
 uses its existing runtime, and installed releases are unchanged. Stage 2's live
 functional acceptance completed on November 28, 2026 (IST). Production host,
 recovery, compatibility completion and release gates remain in later stages.
-The bounded patch's SHA-256 is
-`ad5cfc53f078a9ebe8ee5ebcc77daf366eda75a84c76bfee4566ce6e5d8af19e`.
+The patch also provides an OSC 8 callback for storing bounded hyperlink
+handles in cells. The maintained patch's SHA-256 is
+`fd8ac257d9fb7e730b29b22e7fbdddff0c4ea427a207ecc7cf1a473c1508224d`.
 
 | Surface | Verified with the bounded repair | Remaining acceptance |
 | --- | --- | --- |

@@ -17,6 +17,10 @@ type Callbacks struct {
 	// changes.
 	Title func(string)
 
+	// Hyperlink maps OSC 8 data to the link stored on subsequent cells.
+	// The input slices are valid only during the call.
+	Hyperlink func(params, uri []byte) uv.Link
+
 	// IconName callback. When set, this function is called when the terminal
 	// icon name changes.
 	IconName func(string)

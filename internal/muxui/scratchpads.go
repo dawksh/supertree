@@ -3,7 +3,6 @@ package muxui
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/rpc"
-	"github.com/dawksh/supertree/internal/terminal"
 )
 
 func (u *workspaceUI) openScratchpads() {
@@ -78,7 +76,7 @@ func (u *workspaceUI) startScratchpadEdit(id, title string) {
 		u.message = "Editing a scratchpad needs an idle writable view"
 		return
 	}
-	editor, err := u.scratchpadEditor()
+	editor, err := configuredEditor(u.config, u.workspace, u.workspaces[u.workspace].Path)
 	if err != nil {
 		u.message = err.Error()
 		return
@@ -98,21 +96,12 @@ func (u *workspaceUI) startScratchpadEdit(id, title string) {
 				u.message = "Editing a scratchpad needs an idle writable view"
 				return
 			}
-			u.scratchpadEdit = &scratchpadEdit{note: note, args: args, root: root, editor: editor}
+			edit := scratchpadEdit{note: note, args: args, root: root, editor: editor}
+			u.foregroundEdit = func(input, output *os.File) string {
+				return edit.run(u.ctx, u.socket, input, output)
+			}
 		}, err
 	})
-}
-
-func (u *workspaceUI) scratchpadEditor() (terminal.Definition, error) {
-	checkout := u.workspaces[u.workspace]
-	for _, names := range [][]string{u.config.TabOrder(), u.config.Names()} {
-		for _, name := range names {
-			if u.config.Programs[name].Role == "editor" {
-				return u.config.Resolve(name, checkout.ID, checkout.Path)
-			}
-		}
-	}
-	return terminal.Definition{}, errors.New("Configure an editor recipe to edit scratchpads")
 }
 
 func (u *workspaceUI) scratchpadDraftRoot() string {

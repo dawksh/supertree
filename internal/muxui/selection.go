@@ -16,6 +16,7 @@ type selectionSource struct {
 	area      uv.Rectangle
 	frame     *terminal.Screen
 	history   *terminal.History
+	directory string
 	top, left int
 }
 
@@ -40,6 +41,8 @@ type mouseSelection struct {
 	direction   int
 	tick        <-chan time.Time
 	loading     bool
+	moved       bool
+	mod         uv.KeyMod
 }
 
 type selectionHistory struct {
@@ -188,7 +191,7 @@ func (o *outer) paintSelection() {
 }
 
 func (o *outer) startSelection(m uv.Mouse) *mouseSelection {
-	if m.Button != uv.MouseLeft || m.Mod != 0 {
+	if m.Button != uv.MouseLeft || (m.Mod != 0 && m.Mod != uv.ModCtrl && m.Mod != uv.ModSuper) {
 		return nil
 	}
 	for _, src := range o.selectable {
@@ -196,7 +199,7 @@ func (o *outer) startSelection(m uv.Mouse) *mouseSelection {
 		if !uv.Pos(m.X, m.Y).In(area) || !area.In(o.screen.Bounds()) {
 			continue
 		}
-		s := &mouseSelection{selectionSource: src, rows: make([]uv.Line, area.Dy())}
+		s := &mouseSelection{selectionSource: src, rows: make([]uv.Line, area.Dy()), mod: m.Mod}
 		s.top = 0
 		for y := range s.rows {
 			line := make(uv.Line, area.Dx())
@@ -219,11 +222,18 @@ func (o *outer) startSelection(m uv.Mouse) *mouseSelection {
 // follow their normal routing after cancelling an interrupted gesture.
 func (o *outer) selectionEvent(event uv.Event) (repaint bool, message string) {
 	switch e := event.(type) {
+	case browserFailed:
+		return true, "Could not open the browser · use your terminal’s link shortcut"
 	case uv.MouseClickEvent:
 		repaint = o.drag != nil
 		o.drag = o.startSelection(e.Mouse())
 	case uv.MouseMotionEvent:
 		if s := o.drag; s != nil && e.Button == uv.MouseLeft {
+			s.moved = true
+			if s.mod != 0 {
+				o.drag = nil
+				return true, ""
+			}
 			end := s.index(e.Mouse())
 			repaint = s.end != end
 			s.end = end
@@ -259,7 +269,7 @@ func (o *outer) selectionEvent(event uv.Event) (repaint bool, message string) {
 		}
 		repaint = true
 		s.end = s.index(e.Mouse())
-		if s.anchor == s.end || (e.Button != uv.MouseLeft && e.Button != uv.MouseNone) {
+		if s.mod != 0 || s.anchor == s.end || (e.Button != uv.MouseLeft && e.Button != uv.MouseNone) {
 			break
 		}
 		text := s.text()

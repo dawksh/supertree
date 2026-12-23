@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"io"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -125,9 +126,13 @@ func (e *Emulator) handleWorkingDirectory(cmd int, data []byte) {
 }
 
 func (e *Emulator) handleHyperlink(cmd int, data []byte) {
-	parts := bytes.Split(data, []byte{';'})
-	if len(parts) != 3 || cmd != 8 {
-		// Invalid, ignore
+	parts := bytes.SplitN(data, []byte{';'}, 3)
+	if len(parts) != 3 || cmd != 8 || len(parts[2]) == 0 {
+		e.scr.cur.Link = uv.Link{}
+		return
+	}
+	if e.cb.Hyperlink != nil {
+		e.scr.cur.Link = e.cb.Hyperlink(parts[1], parts[2])
 		return
 	}
 

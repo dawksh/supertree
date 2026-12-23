@@ -215,6 +215,9 @@ func Call(ctx context.Context, dir string, req Request) (Response, error) {
 	if req.StyledCells && RequireCapabilities(*hello, styledCellsCapability) != nil {
 		req.StyledCells = false
 	}
+	if req.Hyperlinks && RequireCapabilities(*hello, hyperlinkCapability) != nil {
+		req.Hyperlinks = false
+	}
 	req.Version, req.Namespace = ProtocolVersion, hello.Namespace
 	if err = writeFrame(conn, req); err != nil {
 		return Response{}, failure("delivery_uncertain", "host request delivery is uncertain; reconcile inventory")
@@ -225,6 +228,12 @@ func Call(ctx context.Context, dir string, req Request) (Response, error) {
 	}
 	if result.Error != nil {
 		return result, result.Error
+	}
+	if h := result.History; h != nil && len(h.Links) > 0 && (!req.Hyperlinks || !validLinks(h.Links, MaxColumns, len(h.Lines))) {
+		return Response{}, failure("protocol_mismatch", "invalid or unnegotiated history links")
+	}
+	if f := result.Screen; f != nil && len(f.Links) > 0 && (!req.Hyperlinks || !validLinks(f.Links, f.Columns, f.Height)) {
+		return Response{}, failure("protocol_mismatch", "invalid or unnegotiated screen links")
 	}
 	return result, nil
 }

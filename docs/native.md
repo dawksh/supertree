@@ -162,7 +162,8 @@ other tabs and names the missing one; add it later with Option-v.
 | Option-q | Detach |
 
 In a split, left-click a pane or its heading to focus it. Your next keystroke
-goes to that pane. Dragging to copy and scrolling with the wheel keep
+goes to that pane. [Opening a link](#links-and-file-references),
+dragging to copy and scrolling with the wheel keep
 keyboard focus where it was.
 
 Option-v lists configured programs, then any additional Codex, Claude and
@@ -438,6 +439,32 @@ Write the file and exit the editor normally to save the note and return to the
 same pane. Saved notes and working drafts live in private local state outside
 Git. If a save conflicts with another edit or the editor is interrupted after
 writing the file, use **Recover** in the picker to save the draft as a new note.
+
+## Links and file references
+
+Left-click a web address or a linked label in Claude, Codex, a shell or
+another native pane. This works in live output, scrolled panes and Option-c.
+Dragging across a link still copies its text. HTTP and HTTPS links open in
+the default browser. Supertree also recognizes `www.example.org` and local
+servers such as `localhost:3000`. Over SSH, use your local terminal's
+hyperlink shortcut, such as Cmd-click, to open web links.
+
+In a writable view, click a file reference such as `src/main.go:42`,
+`src/main.go:42:7` or `README.md#L12`. Supertree uses the first editor in
+tab order, falling back to the first configured editor by name. Quit the
+editor to return to the same session. Relative paths are resolved
+from the program's launch directory and then its owning worktree, even for
+a borrowed pane. This directory stays the same after a shell `cd`. Absolute
+paths, `~/`, quoted paths with spaces and local `file://` URLs also work.
+Neovim and Vim support line and column jumps. Custom editor commands
+receive `+LINE` before the path when a line is present.
+
+An updated client can find visible URLs and file paths on older hosts.
+Labels whose targets are hidden in terminal hyperlinks need an updated
+terminal host. If Claude's session name reappears in the prompt, a host
+started before v1.0.10 may still be running. Finish your programs, then
+[stop the terminal host and reopen](#terminal-capacity) to load the new
+code. Detaching or restarting the control daemon leaves that host running.
 
 ## Scrollback and copy
 

@@ -218,7 +218,7 @@ func (h *host) status() Status {
 	result.Capabilities = append(result.Capabilities, "screen-runs-v1")
 	result.Capabilities = append(result.Capabilities, "stream-hello-v1")
 	result.Capabilities = append(result.Capabilities, "unattended-stop-v1", "unattended-stop-v2")
-	result.Capabilities = append(result.Capabilities, "wheel-events-v1", "screen-mouse-tracking-v1", wideScreenCapability, styledCellsCapability)
+	result.Capabilities = append(result.Capabilities, "wheel-events-v1", "screen-mouse-tracking-v1", wideScreenCapability, styledCellsCapability, hyperlinkCapability)
 	return result
 }
 
@@ -456,6 +456,9 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			if err != nil {
 				return responseError(err), false
 			}
+			if !req.Hyperlinks {
+				history.Links = nil
+			}
 			return Response{History: &history}, false
 		}
 		if req.Op == "screen" {
@@ -465,6 +468,9 @@ func (h *host) handle(ctx context.Context, req Request) (Response, bool) {
 			screen, err := p.screen(r.Info, req.Row, req.Rows)
 			if err != nil {
 				return responseError(err), false
+			}
+			if !req.Hyperlinks {
+				screen.Links = nil
 			}
 			return Response{Screen: &screen}, false
 		}

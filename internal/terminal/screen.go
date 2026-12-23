@@ -55,6 +55,8 @@ type Screen struct {
 	OutputBytes       uint64    `json:"output_bytes"`
 	GraphemeOverflows uint64    `json:"grapheme_overflows"`
 	InputError        string    `json:"input_error,omitempty"`
+
+	Links []Hyperlink `json:"links,omitempty"`
 }
 
 const (
@@ -161,6 +163,7 @@ func (p *process) screenLocked(info Info, row, rows, columns int, styled bool) (
 	f.CursorShape, f.CursorBlink = int(shape), blink
 	f.MouseTracking = p.vt.MouseTracking()
 	f.Cells = make([]Cell, f.Columns*rows)
+	var links linkSpans
 	encoder := styleEncoder{size: len(f.Cells), styled: styled}
 	for y := row; y < row+rows; y++ {
 		for x := 0; x < f.Columns; x++ {
@@ -175,8 +178,12 @@ func (p *process) screenLocked(info Info, row, rows, columns int, styled bool) (
 				cell := encoder.cell(i, c.Style)
 				cell.Text, cell.Width = text, c.Width
 				f.Cells[i] = cell
+				if c.Link.URL != "" {
+					links.add(y, x, c.Width, p.links.targets[c.Link.URL])
+				}
 			}
 		}
 	}
+	f.Links = links.spans
 	return f, nil
 }

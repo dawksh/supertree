@@ -74,6 +74,8 @@ use option/alt for these shortcuts (`M` in the full reference):
 click inside a split pane or on its heading to focus it. option-h and option-l
 also move focus left and right. on macos, set your terminal's option key to
 send meta/alt.
+[click a web link or a file reference](docs/native.md#links-and-file-references)
+like `src/main.go:42` to open it in your browser or configured editor.
 [drag and release to copy](docs/native.md#scrollback-and-copy) in a native pane.
 paste with your terminal's usual shortcut.
 [all commands, shortcuts and troubleshooting →](docs/commands.md)
