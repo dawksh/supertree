@@ -71,7 +71,7 @@ type Config struct {
 	Defaulted []string `toml:"-"`
 }
 
-var themes = []string{"", "dark", "light", "ansi", "plain"}
+var themes = []string{"", "dark", "light", "green-soul", "ansi", "plain"}
 
 func Path(override string) string {
 	if override != "" {
@@ -117,7 +117,7 @@ version = 1
 # max_terminals = 24
 
 [theme]
-# The default follows your terminal palette. Set name to dark, light, ansi or plain.
+# The default follows your terminal palette. Set name to dark, light, green-soul, ansi or plain.
 # name = "ansi"
 motion = "off"
 `)
@@ -262,7 +262,7 @@ func Decode(r io.Reader) (Config, error) {
 		}
 	}
 	if !slices.Contains(themes, c.Theme.Name) {
-		return Config{}, fmt.Errorf("theme.name: use dark, light, ansi or plain")
+		return Config{}, fmt.Errorf("theme.name: use dark, light, green-soul, ansi or plain")
 	}
 	if c.Theme.Motion != "" && c.Theme.Motion != "off" && c.Theme.Motion != "subtle" {
 		return Config{}, fmt.Errorf("theme.motion: use off or subtle")

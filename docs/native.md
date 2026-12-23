@@ -267,7 +267,7 @@ the same versioned file:
 [keyboard]
 prefix = "ctrl+x"  # Optional; no prefix is enabled by default.
 [theme]
-name = "ansi"      # Follow your terminal palette; dark, light or plain override it.
+name = "ansi"      # Follow your terminal palette; dark, light, green-soul or plain override it.
 motion = "off"     # Set to "subtle" for short pane move, split, merge and return cues.
 [sidebar]
 visible = true
@@ -381,7 +381,8 @@ Terminal counts, branding, decorative text and repeated shortcut lists stay out
 of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
 sidebar lists each worktree on one row. Roomy panes use outlines in every theme.
-The focused pane has a violet edge in the dark and light themes. Compact
+The focused pane has a violet edge in the dark and light themes and a green
+edge in green-soul. Compact
 layouts use a shared divider and a focus marker. Borrowed and merged panes show
 their source beside the configured return key when focused. Process state
 appears when it needs attention. Compact panes use their full width for
@@ -415,7 +416,8 @@ and ANSI focus/status colours come from your terminal profile. An explicit
 `theme.name` takes precedence over `ST_THEME`; with neither set, it uses `ansi`.
 Set `[theme]` → `name = "dark"` or `name = "light"` in the native config to
 choose a fixed workspace palette. These themes use neutral surfaces and a muted
-violet focus accent. ANSI/plain modes inherit the terminal background and use
+violet focus accent. `name = "green-soul"` is a fixed dark palette with
+near-black surfaces and a green accent. ANSI/plain modes inherit the terminal background and use
 inverse selection. Plain mode and `NO_COLOR` preserve the text focus markers.
 The active tab's label and shortcut share a highlight in every theme.
 The workspace theme applies to Supertree's chrome. Each program controls its
