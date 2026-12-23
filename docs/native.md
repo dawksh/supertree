@@ -375,8 +375,8 @@ it never stops a program implicitly.
 
 The worktree breadcrumb and right-aligned tabs share a row when they fit. Roomy
 terminals add a line above and below the bar. Long labels and large tab sets give
-the tabs a row of their own. The first nine tabs show their shortcut slots after
-their labels. A tab with a program open
+the tabs a row of their own. The first nine tabs show their shortcut slots before
+their labels (`1 Codex`). A tab with a program open
 elsewhere shows an arrow. The footer shows the effective picker and help
 shortcuts when idle. With `[footer]` → `activity = true`, the idle footer also
 counts worktrees whose agent needs input, is running or finished its turn;
@@ -423,7 +423,8 @@ choose a fixed workspace palette. These themes use neutral surfaces and a muted
 violet focus accent. `name = "green-soul"` is a fixed dark palette with
 near-black surfaces and a green accent. ANSI/plain modes inherit the terminal background and use
 inverse selection. Plain mode and `NO_COLOR` preserve the text focus markers.
-The active tab's label and shortcut share a highlight in every theme.
+The active tab's label and shortcut share a highlight in every theme; the dark,
+light and green-soul themes draw it as a solid accent block.
 The workspace theme applies to Supertree's chrome. Each program controls its
 own colours, and the terminal controls the font and line spacing. Agent panes use
 a steady caret for the default cursor. Supertree presents pane output together
