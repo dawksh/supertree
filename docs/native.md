@@ -272,6 +272,8 @@ motion = "off"     # Set to "subtle" for short pane move, split, merge and retur
 [sidebar]
 visible = true
 width = 27         # 16-60 columns
+[footer]
+activity = false   # Show agent activity counts in the idle footer.
 ```
 
 `st native config` (or `show`) prints the effective config with its source file
@@ -376,7 +378,9 @@ terminals add a line above and below the bar. Long labels and large tab sets giv
 the tabs a row of their own. The first nine tabs show their shortcut slots after
 their labels. A tab with a program open
 elsewhere shows an arrow. The footer shows the effective picker and help
-shortcuts when idle.
+shortcuts when idle. With `[footer]` → `activity = true`, the idle footer also
+counts worktrees whose agent needs input, is running or finished its turn;
+status messages still take the footer's place.
 Terminal counts, branding, decorative text and repeated shortcut lists stay out
 of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the

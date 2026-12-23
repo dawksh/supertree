@@ -37,6 +37,9 @@ type Sidebar struct {
 	Visible *bool `toml:"visible,omitempty"`
 	Width   int   `toml:"width,omitempty"`
 }
+type Footer struct {
+	Activity bool `toml:"activity,omitempty"`
+}
 
 type Host struct {
 	MaxTerminals TerminalLimit `toml:"max_terminals,omitempty"`
@@ -64,6 +67,7 @@ type Config struct {
 	Keyboard Keyboard                       `toml:"keyboard,omitempty"`
 	Theme    Theme                          `toml:"theme,omitempty"`
 	Sidebar  Sidebar                        `toml:"sidebar,omitempty"`
+	Footer   Footer                         `toml:"footer,omitempty"`
 	Programs map[string]Program             `toml:"programs"`
 	// Source is the file the values came from, or empty for built-in defaults.
 	Source string `toml:"-"`

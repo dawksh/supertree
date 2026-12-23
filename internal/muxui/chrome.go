@@ -96,6 +96,8 @@ func chromeStyle(t *uitheme.Theme, kind string) uv.Style {
 		fg, bg = fmt.Sprint(t.Warning.GetForeground()), p.Surface
 	case "success":
 		fg, bg = fmt.Sprint(t.Success.GetForeground()), p.Surface
+	case "running":
+		fg, bg = fmt.Sprint(t.Running.GetForeground()), p.Surface
 	case "muted", "picker-placeholder":
 		fg = p.Muted
 	}

@@ -2096,11 +2096,15 @@ func (u *workspaceUI) paint() error {
 			hint = withMerge
 		}
 	}
-	if u.menu == nil && footer == "" {
-		footer = switchHint + "  " + strings.TrimSpace(hint)
-		hint = ""
+	if groups := u.footerActivity(footer); len(groups) > 0 {
+		u.paintActivityFooter(screen, groups, switchHint, strings.TrimSpace(hint))
+	} else {
+		if u.menu == nil && footer == "" {
+			footer = switchHint + "  " + strings.TrimSpace(hint)
+			hint = ""
+		}
+		u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, hint, "surface")
 	}
-	u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, hint, "surface")
 	if !cursorDrawn && u.menu == nil {
 		hideCursor(screen)
 	}
