@@ -123,10 +123,13 @@ func ApplyBlock(src, body string) (out string, ok bool) {
 
 func New() Theme { return Named(os.Getenv("ST_THEME")) }
 
-// Named builds a theme by name (dark, light, ansi or plain); NO_COLOR, TERM=dumb
+// Named builds a theme by name (dark, light, green-soul, ansi or plain); NO_COLOR, TERM=dumb
 // and ST_ASCII still apply on top of it.
 func Named(name string) Theme {
 	t := Theme{Pointer: "▌", Main: "⌂", Ellipsis: "…", Prompt: "›", ASCII: os.Getenv("ST_ASCII") != "", Plain: name == "plain" || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"}
+	// green-soul is a native-only look, so it stays out of the shared Palette
+	// that the shell, installer and editor copies are generated from.
+	greenSoul := map[string]string{"UI_A": "8fd694", "UI_IN": "e8b35a", "UI_RUN": "5ccfe6", "UI_OK": "8fd694", "UI_DIM": "949494", "UI_ERR": "e88a7a", "UI_WARN": "e8b35a", "UI_REPO": "b4bcb5", "UI_BORDER": "5f6e64"}
 	tone := func(shell string) lipgloss.Color {
 		r := role(shell)
 		switch name {
@@ -134,6 +137,8 @@ func Named(name string) Theme {
 			return lipgloss.Color(strconv.Itoa(r.ANSI))
 		case "light":
 			return lipgloss.Color("#" + r.Light)
+		case "green-soul":
+			return lipgloss.Color("#" + greenSoul[shell])
 		}
 		return lipgloss.Color("#" + r.Dark)
 	}
@@ -143,6 +148,9 @@ func Named(name string) Theme {
 	t.Workspace = WorkspacePalette{Canvas: "#17171e", Surface: "#1c1b24", Rail: "#22202c", Raised: "#282633", Selection: "#363047", Text: "#e9e6f1", Muted: "#ada8be", Border: "#766f86", Accent: "#c7b6ff", Focus: "#8d79c4"}
 	if name == "light" {
 		t.Workspace = WorkspacePalette{Canvas: "#fbf9fd", Surface: "#f0edf5", Rail: "#e4e0ed", Raised: "#f0edf5", Selection: "#e4daf9", Text: "#292437", Muted: "#585167", Border: "#878093", Accent: "#573a91", Focus: "#7e5caf"}
+	}
+	if name == "green-soul" {
+		t.Workspace = WorkspacePalette{Canvas: "#0b0e0d", Surface: "#141917", Rail: "#111514", Raised: "#141917", Selection: "#26302a", Text: "#e6e8e3", Muted: "#b4bcb5", Border: "#5f6e64", Accent: "#8fd694", Focus: "#8fd694"}
 	}
 	if name == "ansi" || t.Plain {
 		t.Workspace = WorkspacePalette{TerminalDefaults: true}
