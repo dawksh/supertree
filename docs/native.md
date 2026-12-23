@@ -308,8 +308,11 @@ information and are never assumed safe to repeat from missing inventory alone.
 
 ## Navigation and appearance
 
-The sidebar groups worktrees by repository in a stable order. Its arrows change
-the highlighted row. Enter switches, and Escape returns to the same program.
+The sidebar groups worktrees by repository in a stable order. Each worktree takes
+two lines: its name, then its agent activity (`! Needs input`, `~ Running`,
+`+ Turn done` or `? Unknown`, coloured by state) below the name, or a blank line
+when there is none. When the whole list fits, the bottom of the sidebar shows its
+focus and hide keys. Its arrows change the highlighted row. Enter switches, and Escape returns to the same program.
 Option-w puts **New worktree…** at the top and selects the most recent other
 worktree. Press Enter to switch, or Up then Enter to create a worktree.
 The picker searches cached labels, branches and paths. Type or paste to
@@ -381,10 +384,10 @@ elsewhere shows an arrow. The footer shows the effective picker and help
 shortcuts when idle. With `[footer]` → `activity = true`, the idle footer also
 counts worktrees whose agent needs input, is running or finished its turn;
 status messages still take the footer's place.
-Terminal counts, branding, decorative text and repeated shortcut lists stay out
-of the working view. Zoom, narrow layouts, read-only mode and errors remain visible.
+Terminal counts, branding and decorative text stay out of the working view.
+Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
-sidebar lists each worktree on one row. Roomy panes use outlines in every theme.
+sidebar shows each worktree on two lines, its name above its activity. Roomy panes use outlines in every theme.
 The focused pane has a violet edge in the dark and light themes and a green
 edge in green-soul. Compact
 layouts use a shared divider and a focus marker. Borrowed and merged panes show

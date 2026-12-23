@@ -320,11 +320,12 @@ func TestLongLoanOriginLeavesProcessStateVisible(t *testing.T) {
 	}
 }
 
-func TestSidebarListsEachWorktreeOnOneRow(t *testing.T) {
-	u, _ := visualFixture(t, 120, 40, "dark")
+func TestSidebarListsEachWorktreeOnTwoRows(t *testing.T) {
+	u, screen := visualFixture(t, 120, 40, "dark")
 	w := u.workspaces["b"]
 	w.State = "missing"
 	u.workspaces["b"] = w
+	u.data.Activity = []core.WorkspaceActivity{{WorkspaceID: "a", State: core.ActivityRunning}}
 	rows := u.sidebarRows()
 	if len(rows) != 3 { // One repository heading, then two worktrees.
 		t.Fatalf("sidebar has extra rows: %+v", rows)
@@ -336,6 +337,31 @@ func TestSidebarListsEachWorktreeOnOneRow(t *testing.T) {
 	}
 	if rows[1].id != "a" || rows[2].id != "b" || rows[2].right != "[missing]" {
 		t.Fatalf("worktree order or availability changed: %+v", rows)
+	}
+	if rows[0].height() != 1 || rows[1].height() != 2 || rows[2].height() != 2 {
+		t.Fatalf("worktrees must be two lines and headings one: %+v", rows)
+	}
+	if err := u.paint(); err != nil {
+		t.Fatal(err)
+	}
+	width, found := u.sidebarWidth(), 0
+	for y := 0; y+1 < u.workspaceBottom(); y++ {
+		name, below := ansi.Truncate(screenLine(screen, y), width, ""), screenLine(screen, y+1)
+		switch {
+		case strings.Contains(name, "native-mux"):
+			found++
+			if !strings.HasPrefix(ansi.Cut(below, sidebarLabelColumn, width), "~ Running") {
+				t.Fatalf("activity is not below the worktree label: %q / %q", name, below)
+			}
+		case strings.Contains(name, "keyboard"):
+			found++
+			if strings.TrimSpace(ansi.Truncate(below, width, "")) != "" {
+				t.Fatalf("worktree without activity lost its blank second line: %q / %q", name, below)
+			}
+		}
+	}
+	if found != 2 {
+		t.Fatalf("sidebar painted %d of 2 worktrees", found)
 	}
 }
 
@@ -477,7 +503,7 @@ func TestQuietWorkspaceKeepsHelpAndExceptionalStates(t *testing.T) {
 		}
 		return strings.Join(lines, "\n")
 	}
-	for _, extra := range []string{"terminals", "switch buffers", "hide sidebar", "room to branch.", u.keyHint("detach")} {
+	for _, extra := range []string{"terminals", "switch buffers", "room to branch.", u.keyHint("detach")} {
 		if strings.Contains(text(), extra) {
 			t.Errorf("idle workspace repeats unnecessary text: %q", extra)
 		}

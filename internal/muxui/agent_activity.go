@@ -23,6 +23,19 @@ func activityLabel(state string) (label, mark string) {
 	}
 }
 
+func activityTone(state string) string {
+	switch state {
+	case core.ActivityInput:
+		return "warning"
+	case core.ActivityRunning:
+		return "running"
+	case core.ActivityDone:
+		return "success"
+	default:
+		return "muted"
+	}
+}
+
 func (u *workspaceUI) worktreeActivity() {
 	var items []menuItem
 	entries := u.worktreeEntries()

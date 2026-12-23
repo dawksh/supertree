@@ -521,50 +521,36 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	}
 	rows := u.sidebarRows()
 	room := max(0, bottom-startY)
+	if hints := u.sidebarHints(width); len(hints) > 0 && sidebarHeight(rows)+1+len(hints) <= room {
+		for i, hint := range hints {
+			u.chrome(screen, 0, bottom-len(hints)+i, width, hint, "rail")
+		}
+		room -= len(hints)
+	}
 	selected := u.workspace
 	if u.sidebarFocused {
 		selected = u.sidebarSelection
 	}
 	index := slices.IndexFunc(rows, func(r sidebarRow) bool { return r.id == selected })
-	start := max(0, index-room+1)
-	if start > 0 && room >= 3 {
+	start := sidebarStart(rows, index, room)
+	if heading := sidebarHeading(rows, index); heading >= 0 && heading < start && room >= 3 {
 		// Keep the selected buffer's repository visible when scrolling moves
 		// its group heading off screen. This never changes navigation order.
-		for i := index; i >= 0; i-- {
-			if rows[i].kind == "repo" {
-				u.chrome(screen, 0, startY, width, rows[i].text, "repo")
-				startY++
-				room--
-				start = max(0, index-room+1)
-				break
-			}
-		}
+		u.chrome(screen, 0, startY, width, rows[heading].text, "repo")
+		startY++
+		room--
+		start = sidebarStart(rows, index, room)
 	}
 	// Retain the selected row and indicate both clipped ends of the list.
-	for i := start; i < len(rows) && i-start < room; i++ {
-		r := rows[i]
-		y := startY + i - start
-		x, w := 0, width
-		if width >= 16 && (r.kind == "worktree-current" || r.kind == "selection") {
-			x, w = 1, width-2
-			r.text = strings.TrimPrefix(r.text, " ")
-		}
-		if r.activity == "" || w < 8 {
-			u.chromeRow(screen, buffer.Rect{X: x, Y: y, Width: w}, r.text, r.right, r.kind)
-			continue
-		}
-		label, mark := activityLabel(r.activity)
-		if ansi.StringWidth(u.ownedText(r.text))+len(label)+2 > w {
-			label = mark
-		}
-		left := w - len(label) - 2
-		u.chrome(screen, x, y, left, ansi.Truncate(r.text, left, u.ellipsis()), r.kind)
-		u.chrome(screen, x+left, y, w-left, " "+label, r.kind)
+	used, end := 0, start
+	for ; end < len(rows) && used+rows[end].height() <= room; end++ {
+		u.paintSidebarRow(screen, rows[end], startY+used, width)
+		used += rows[end].height()
 	}
 	if start > 0 && room > 0 {
 		u.chrome(screen, width-2, startY, 1, "↑", "rail")
 	}
-	if start+room < len(rows) && room > 0 {
+	if end < len(rows) && room > 0 {
 		u.chrome(screen, width-2, startY+room-1, 1, "↓", "rail")
 	}
 	if u.workspaceLeft() != 0 {
@@ -573,6 +559,99 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 			screen.SetCell(width, y, &line)
 		}
 	}
+}
+
+// Every worktree prefix is four cells wide, so labels and activity share a column.
+const sidebarLabelColumn = 4
+
+func (r sidebarRow) height() int {
+	if r.id == "" {
+		return 1
+	}
+	return 2
+}
+
+func sidebarHeight(rows []sidebarRow) int {
+	total := 0
+	for _, r := range rows {
+		total += r.height()
+	}
+	return total
+}
+
+// First row to paint so the selected worktree's lines end inside room.
+func sidebarStart(rows []sidebarRow, index, room int) int {
+	if index < 0 {
+		return 0
+	}
+	start, used := index, rows[index].height()
+	for start > 0 && used+rows[start-1].height() <= room {
+		start--
+		used += rows[start].height()
+	}
+	return start
+}
+
+func sidebarHeading(rows []sidebarRow, index int) int {
+	for i := index; i >= 0; i-- {
+		if rows[i].kind == "repo" {
+			return i
+		}
+	}
+	return -1
+}
+
+func (u *workspaceUI) sidebarHints(width int) []string {
+	hints := []string{}
+	for _, h := range []struct {
+		id   actionID
+		text string
+	}{{"sidebar.focus", "focus sidebar"}, {"sidebar.toggle", "hide sidebar"}} {
+		key := u.keyHint(h.id)
+		if key == "palette" {
+			continue
+		}
+		text := " " + key + " " + h.text
+		if ansi.StringWidth(u.ownedText(text)) >= width {
+			continue
+		}
+		hints = append(hints, text)
+	}
+	return hints
+}
+
+func (u *workspaceUI) paintSidebarRow(screen uv.Screen, r sidebarRow, y, width int) {
+	x, w := 0, width
+	if width >= 16 && (r.kind == "worktree-current" || r.kind == "selection") {
+		x, w = 1, width-2
+		r.text = strings.TrimPrefix(r.text, " ")
+	}
+	u.chromeRow(screen, buffer.Rect{X: x, Y: y, Width: w}, r.text, r.right, r.kind)
+	if r.id == "" {
+		return
+	}
+	u.chrome(screen, x, y+1, w, "", r.kind)
+	room := x + w - sidebarLabelColumn - 1
+	if r.activity == "" || room <= 0 {
+		return
+	}
+	label, mark := activityLabel(r.activity)
+	text := u.ownedText(mark + " " + label)
+	if ansi.StringWidth(text) > room {
+		text = u.ownedText(mark)
+	}
+	putStyledText(screen, sidebarLabelColumn, y+1, room, text, u.activityStyle(r.activity, r.kind))
+}
+
+// Terminal-default themes mark highlighted rows with reverse video, where a
+// tone foreground would become an unreadable background.
+func (u *workspaceUI) activityStyle(state, kind string) uv.Style {
+	s := u.style(kind)
+	if u.theme.Workspace.TerminalDefaults && kind != "rail" {
+		return s
+	}
+	s.Fg = u.style(activityTone(state)).Fg
+	return s
 }
 
 func insetPane(rect buffer.Rect) bool { return rect.Width >= 26 && rect.Height >= 8 }
