@@ -137,6 +137,7 @@ type ViewClaim struct {
 	Token       string `json:"token,omitempty"`
 }
 type Request struct {
+	Hyperlinks  bool       `json:"hyperlinks,omitempty"`
 	StyledCells bool       `json:"styled_cells,omitempty"`
 	ScreenRuns  bool       `json:"screen_runs,omitempty"`
 	WideScreen  bool       `json:"wide_screen,omitempty"`
@@ -188,11 +189,12 @@ type Resize struct {
 	Rows    int    `json:"rows"`
 }
 type Attached struct {
-	Geometry uint64 `json:"geometry,omitempty"`
-	Binding  int64  `json:"binding,omitempty"`
-	Info     Info   `json:"info"`
-	Lease    string `json:"lease,omitempty"`
-	ReadOnly bool   `json:"read_only"`
+	Directory string `json:"directory,omitempty"` // Launch directory for relative file links on negotiated writers.
+	Geometry  uint64 `json:"geometry,omitempty"`
+	Binding   int64  `json:"binding,omitempty"`
+	Info      Info   `json:"info"`
+	Lease     string `json:"lease,omitempty"`
+	ReadOnly  bool   `json:"read_only"`
 }
 type Ack struct {
 	Number   uint64         `json:"number"`

@@ -58,8 +58,17 @@ Outer incomplete controls are bounded to 4 KiB and oversized controls are draine
 to their terminator before detaching. Child control-string storage is capped at
 4 MiB; unknown mode numbers are ignored without retaining state. Mouse
 forwarding and advanced graphics are not implemented. Use the workspace
-client for multi-pane composition. Child clipboard, title and hyperlink escapes
-cannot pass through to the outer terminal.
+client for multi-pane composition. Child clipboard and title escapes are
+discarded. The host parses OSC 8 links and drops child parameters. Only
+validated web targets can become new hyperlinks in the outer terminal.
+Local file links are handled by [Supertree's editor](native.md#links-and-file-references).
+
+Clients negotiate `hyperlinks-v1` for optional screen and history spans.
+Writable attachments also receive the program's launch directory to resolve
+relative paths. The host keeps up to 512 distinct link targets per terminal,
+each at most 4 KiB, with a 64 KiB metadata budget per snapshot. When these
+limits are reached the label remains readable and copyable. Older clients
+receive the original frames without the extra fields.
 
 The native child profile is independent of the outer terminal:
 
@@ -71,7 +80,7 @@ The native child profile is independent of the outer terminal:
 | Input | Legacy xterm press events, application cursor/keypad modes, Shift-Tab, xterm modifier parameters for navigation/F1–F12, Ctrl-c/Ctrl-z job control and mode-aware bracketed paste. Ctrl-j is the portable Codex newline binding; Shift-Enter is not guaranteed by legacy terminals. |
 | Focus | Child-requested mode 1004 follows the focused writable pane, outer focus, and overlays; detaching/disconnecting blurs the previous writer. Older loaded hosts simply omit focus events. |
 | Queries | Cursor position, device/status/mode reports are answered by the host, including while detached. Unknown modes report unrecognized and are not retained. |
-| Unsupported | Kitty/CSI-u/modifyOtherKeys negotiation and release events, mouse forwarding, graphics, child clipboard/title/hyperlink passthrough. An outer decoder recognizing an enhanced key does not advertise that protocol to the child. |
+| Unsupported | Kitty/CSI-u/modifyOtherKeys negotiation and release events, mouse forwarding, graphics, raw child OSC passthrough. An outer decoder recognizing an enhanced key does not advertise that protocol to the child. |
 
 ## Terminal acceptance
 

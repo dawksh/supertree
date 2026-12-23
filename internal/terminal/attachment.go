@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -12,8 +13,9 @@ import (
 )
 
 type Snapshot struct {
-	Screen Screen
-	Info   Info
+	Screen    Screen
+	Info      Info
+	Directory string
 }
 
 // Attachment has one reader, one serialized mutation stream, and one latest
@@ -24,6 +26,7 @@ type Attachment struct {
 	focusEvents            bool
 	wheelEvents            bool
 	screenRuns             bool
+	hyperlinks             bool
 	columnLimit            int
 	conn                   net.Conn
 	namespace, epoch       string
@@ -89,6 +92,7 @@ func dialManagedAttachment(ctx context.Context, dir string, target Target, readO
 	request := Request{Version: ProtocolVersion, Namespace: status.Namespace, Epoch: status.Epoch, Op: "attach", Target: &target, ReadOnly: readOnly, View: view, Binding: binding}
 	request.StyledCells = RequireCapabilities(*status, styledCellsCapability) == nil
 	request.ScreenRuns = RequireCapabilities(*status, "screen-runs-v1") == nil
+	request.Hyperlinks = RequireCapabilities(*status, hyperlinkCapability) == nil
 	columns := status.ScreenColumnLimit()
 	request.WideScreen = columns == MaxColumns
 	if size != nil && RequireCapabilities(*status, "attach-size-v1") == nil {
@@ -114,11 +118,15 @@ func dialManagedAttachment(ctx context.Context, dir string, target Target, readO
 	if welcome.Attached.Geometry != 0 && request.InitialSize == nil {
 		return nil, failure("protocol_mismatch", "unsolicited attachment geometry")
 	}
+	if dir := welcome.Attached.Directory; dir != "" && (!request.Hyperlinks || readOnly || !filepath.IsAbs(dir)) {
+		return nil, failure("protocol_mismatch", "invalid or unnegotiated attachment directory")
+	}
 	lifetime, cancel := context.WithCancel(ctx)
 	s := &Attachment{Attached: *welcome.Attached, conn: conn, namespace: status.Namespace, epoch: status.Epoch, ctx: lifetime, cancel: cancel, frames: make(chan Snapshot, 1), acks: make(chan Ack, 1), done: make(chan struct{}), heartbeatDone: make(chan struct{})}
 	s.focusEvents = RequireCapabilities(*status, "focus-events-v1") == nil
 	s.wheelEvents = RequireCapabilities(*status, "wheel-events-v1") == nil
 	s.screenRuns = request.ScreenRuns
+	s.hyperlinks = request.Hyperlinks
 	s.columnLimit = columns
 	_ = conn.SetDeadline(time.Time{})
 	go s.read()
@@ -313,6 +321,10 @@ func (a *Attachment) read() {
 			a.fail(packet.Error)
 			return
 		}
+		if f := packet.Screen; f != nil && len(f.Links) > 0 && (packet.Event != "snapshot_begin" || !a.hyperlinks || !validLinks(f.Links, f.Columns, f.Height)) {
+			a.fail(failure("protocol_mismatch", "invalid or unnegotiated screen links"))
+			return
+		}
 		switch packet.Event {
 		case "pong":
 		case "ack":
@@ -334,7 +346,7 @@ func (a *Attachment) read() {
 			}
 			copy := *f
 			copy.Cells = make([]Cell, f.Columns*f.Height)
-			pending = &Snapshot{Screen: copy, Info: *packet.Info}
+			pending = &Snapshot{Screen: copy, Info: *packet.Info, Directory: a.Attached.Directory}
 			row = 0
 		case "snapshot_chunk":
 			f := packet.Screen

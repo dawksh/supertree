@@ -17,6 +17,7 @@ import (
 type copyPoint struct{ row, col int }
 type copyView struct {
 	history        *terminal.History
+	directory      string
 	label          string
 	cursor         copyPoint
 	anchor         *copyPoint
@@ -48,7 +49,7 @@ func (u *workspaceUI) startCopy() {
 		u.message = "Wait for the terminal to attach"
 		return
 	}
-	v := &copyView{label: u.programLabel(p.target.TerminalID)}
+	v := &copyView{label: u.programLabel(p.target.TerminalID), directory: s.Directory}
 	if u.requestHistory(p, s, &copyReply{view: v}) {
 		p.scroll = nil
 		u.copy = v
@@ -60,7 +61,7 @@ func (u *workspaceUI) startCopy() {
 }
 
 func readHistory(ctx context.Context, dir, epoch string, target terminal.Target) (*terminal.History, error) {
-	r, err := terminal.Call(ctx, dir, terminal.Request{Op: "history", Epoch: epoch, Target: &target, StyledCells: true})
+	r, err := terminal.Call(ctx, dir, terminal.Request{Op: "history", Epoch: epoch, Target: &target, StyledCells: true, Hyperlinks: true})
 	if err == nil && (r.History == nil || r.History.HostEpoch != epoch || r.History.TerminalID != target.TerminalID || r.History.Generation != target.Generation) {
 		err = fmt.Errorf("history identity differs; return to live view and retry")
 	}

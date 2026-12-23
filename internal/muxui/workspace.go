@@ -420,7 +420,7 @@ type workspaceUI struct {
 	geometry                       buffer.Geometry
 	motion                         paneMotion
 	menu                           *picker
-	scratchpadEdit                 *scratchpadEdit
+	foregroundEdit                 foregroundEdit
 	copy                           *copyView
 	outerBlurred                   bool
 	message                        string
@@ -594,20 +594,16 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 	dirty()
 	for {
 		u.advanceWorkflow()
-		if edit := u.scratchpadEdit; edit != nil {
-			u.scratchpadEdit = nil
+		if edit := u.foregroundEdit; edit != nil {
+			u.foregroundEdit = nil
 			u.outerBlurred = true
 			u.syncFocus()
-			cleanup()
-			cleanup = nil
-			u.message = edit.run(life, socket, input, output)
-			if life.Err() != nil {
-				return nil
-			}
-			o, cleanup, err = openOuter(life, input, output)
-			if err != nil {
+			var msg string
+			o, cleanup, msg, err = edit.run(life, input, output, cleanup)
+			if o == nil {
 				return err
 			}
+			u.showMessage(msg)
 			u.outer, u.outerBlurred = o, false
 			if err = u.resize(); err != nil {
 				return err
@@ -827,16 +823,16 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 				dirty()
 			}
 		case e := <-o.events:
+			if u.followLink(e) {
+				dirty()
+				continue
+			}
 			if u.paneClickEvent(e) {
 				dirty()
 			}
 			if repaint, message := o.selectionEvent(e); repaint {
 				if message != "" {
-					if u.copy != nil {
-						u.copy.message = message
-					} else {
-						u.message = message
-					}
+					u.showMessage(message)
 				}
 				dirty()
 			}
@@ -1936,7 +1932,9 @@ func (u *workspaceUI) paint() error {
 		u.paintCopy(screen)
 		if v := u.copy; v.history != nil && !v.searching {
 			rows := min(u.height-2, len(v.history.Lines)-v.top)
-			u.outer.selectable = append(u.outer.selectable, selectionSource{area: uv.Rect(0, 1, u.width, rows), history: v.history, top: v.top, left: v.left})
+			src := selectionSource{area: uv.Rect(0, 1, u.width, rows), history: v.history, top: v.top, left: v.left, directory: v.directory}
+			src.paintLinks(screen)
+			u.outer.selectable = append(u.outer.selectable, src)
 		}
 		return u.outer.render()
 	}
@@ -1982,19 +1980,24 @@ func (u *workspaceUI) paint() error {
 			} else if f.ready {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
 				scrolled := p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h)
-				if u.menu == nil && u.draft == nil && !u.sidebarFocused {
-					src := selectionSource{pane: p, area: uv.Rect(rect.X, rect.Y, w, h), frame: &frame.Screen}
+				if !scrolled && !f.reuse {
+					paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
+				}
+				if u.menu == nil && u.draft == nil {
+					src := selectionSource{pane: p, area: uv.Rect(rect.X, rect.Y, w, h), frame: &frame.Screen, directory: frame.Directory}
 					if scrolled {
 						src.history = p.scroll.history
 						src.top = len(src.history.Lines) - p.scroll.frame.Height - p.scroll.offset
 					}
-					u.outer.selectable = append(u.outer.selectable, src)
+					if !f.reuse {
+						src.paintLinks(screen)
+					}
+					if !u.sidebarFocused {
+						u.outer.selectable = append(u.outer.selectable, src)
+					}
 				}
 				if scrolled {
 					continue
-				}
-				if !f.reuse {
-					paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
 				}
 				if place.PaneID == u.focus && u.menu == nil && u.draft == nil && !u.sidebarFocused && !u.readOnly && !frame.Screen.CursorHidden && frame.Screen.CursorX >= 0 && frame.Screen.CursorY >= 0 && frame.Screen.CursorX < w && frame.Screen.CursorY < h && frame.Info.State == "running" {
 					shape, blink := uv.CursorShape(frame.Screen.CursorShape), frame.Screen.CursorBlink

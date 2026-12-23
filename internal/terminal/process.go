@@ -22,6 +22,7 @@ type process struct {
 	reaped                          bool
 	mu                              sync.Mutex
 	vt                              *vt.Emulator
+	links                           linkTable
 	cmd                             *exec.Cmd
 	pty                             *os.File
 	outputDone, repliesDone, exited chan struct{}
@@ -95,9 +96,9 @@ func startProcess(d Definition) (*process, error) {
 	}
 	p := &process{reapWake: make(chan struct{}, 1), vt: vt.NewEmulator(d.Columns, d.Rows), cmd: cmd, pty: f, outputDone: make(chan struct{}), repliesDone: make(chan struct{}), exited: make(chan struct{}), sequence: 1, geometry: 1, subscribers: map[chan struct{}]bool{}}
 	p.limitScrollback(d.Columns)
-	// Do not retain arbitrary link/title/cwd strings in cells/history. Their
-	// parser buffer is bounded upstream; none is a supported outer side effect.
-	for _, cmd := range []int{0, 1, 2, 7, 8, 52} {
+	// Retain bounded link handles, never raw OSC strings or child parameters.
+	p.vt.SetCallbacks(vt.Callbacks{Hyperlink: p.links.capture})
+	for _, cmd := range []int{0, 1, 2, 7, 52} {
 		p.vt.RegisterOscHandler(cmd, func([]byte) bool { return true })
 	}
 	go p.readReplies()

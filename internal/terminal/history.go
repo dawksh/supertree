@@ -20,6 +20,7 @@ type History struct {
 	Lines            []string        `json:"lines"`
 	Styles           [][]HistorySpan `json:"styles,omitempty"`
 	ScrollbackPushed uint64          `json:"scrollback_pushed,omitempty"`
+	Links            []Hyperlink     `json:"links,omitempty"`
 }
 
 // HistorySpan is a half-open range that can extend beyond the trimmed text, for example when
@@ -99,6 +100,7 @@ func (p *process) history(info Info, styled bool) (History, error) {
 		h.ScrollbackPushed = p.vt.Scrollback().Pushed()
 	}
 	budget, spans := MaxHistoryBytes, maxHistorySpans
+	var links linkSpans
 	for y := len(h.Lines) - 1; y >= 0; y-- {
 		width := h.Columns
 		cellAt := func(x int) *uv.Cell { return p.vt.CellAt(x, y-back) }
@@ -118,8 +120,19 @@ func (p *process) history(info Info, styled bool) (History, error) {
 		if styled && spans > 0 {
 			h.Styles[y] = historyStyles(width, cellAt, &spans)
 		}
+		if len(p.links.targets) != 0 {
+			for x := range width {
+				if c := cellAt(x); c != nil && c.Link.URL != "" {
+					links.add(y, x, c.Width, p.links.targets[c.Link.URL])
+				}
+			}
+		}
 		h.Lines[y] = line
 		budget -= len(line)
+	}
+	h.Links = links.spans
+	for i := range h.Links {
+		h.Links[i].Row -= h.Omitted
 	}
 	return h, nil
 }

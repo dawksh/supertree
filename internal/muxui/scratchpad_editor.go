@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,7 +16,6 @@ import (
 	"github.com/dawksh/supertree/internal/rpc"
 	"github.com/dawksh/supertree/internal/terminal"
 	"golang.org/x/sys/unix"
-	"golang.org/x/term"
 )
 
 type scratchpadEdit struct {
@@ -35,27 +32,14 @@ type scratchpadDraft struct {
 
 const scratchpadDraftFile = "scratchpad.md"
 
-// The editor borrows the foreground TTY. The native host and its existing
-// pane attachments keep running. Only a clean editor exit publishes the draft.
+// Only a clean editor exit publishes the draft.
 func (e scratchpadEdit) run(ctx context.Context, socket string, input, output *os.File) string {
 	dir, lock, err := createScratchpadDraft(e.root, e.note)
 	if err != nil {
 		return "Could not prepare scratchpad draft: " + err.Error()
 	}
 	defer lock.Close()
-	state, err := term.GetState(int(input.Fd()))
-	if err != nil {
-		return "Could not read terminal settings. Your draft is in Scratchpads"
-	}
-	args := append(slices.Clone(e.editor.Args), filepath.Join(dir, scratchpadDraftFile))
-	cmd := exec.CommandContext(ctx, e.editor.Executable, args...)
-	cmd.Dir, cmd.Stdin, cmd.Stdout, cmd.Stderr = e.editor.Directory, input, output, output
-	for name, value := range e.editor.Environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	err = cmd.Run()
-	restoreErr := term.Restore(int(input.Fd()), state)
-	if err != nil || restoreErr != nil || ctx.Err() != nil {
+	if err := runEditor(ctx, e.editor, input, output, filepath.Join(dir, scratchpadDraftFile)); err != nil {
 		return "Editor interrupted. Recover the draft in Scratchpads"
 	}
 	text, err := readScratchpadDraft(dir)

@@ -30,12 +30,17 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	ctx = o.ctx
-	screen := o.screen
-	events := o.events
-	inputErrors := o.errors
-	winch := o.winch
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+	root := attachment.Attached.Directory
+	if root == "" {
+		root, _ = os.Getwd()
+	}
+	files := fileOpener{workspace: attachment.Attached.Info.WorkspaceID, root: root, readOnly: readOnly}
+	var message string
 	width, height := 0, 0
 	var desiredGeometry uint64
 	var latest *terminal.Snapshot
@@ -65,6 +70,7 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 		if latest.Screen.Geometry < desiredGeometry {
 			return nil
 		}
+		screen := o.screen
 		paintScreen(screen, latest.Screen, width, height)
 		rows := min(height, latest.Screen.Height)
 		if latest.Info.State == "exited" && height > 0 {
@@ -84,16 +90,41 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 			}
 			hideCursor(screen)
 		}
+		if message != "" && height > 0 {
+			rows = min(rows, height-1)
+			putText(screen, 0, height-1, width, message+strings.Repeat(" ", width))
+		}
 		o.selectable = append(o.selectable[:0], selectionSource{area: uv.Rect(0, 0, min(width, latest.Screen.Columns), rows), frame: &latest.Screen})
+		o.selectable[0].paintLinks(screen)
 		return o.render()
 	}
-	if err = resize(); err != nil {
+	resume := func() error {
+		if err := resize(); err != nil {
+			return err
+		}
+		if err := attachment.SendFocus(ctx, true); err != nil {
+			return err
+		}
+		return paint()
+	}
+	if err = resume(); err != nil {
 		return err
 	}
-	if err = attachment.SendFocus(ctx, true); err != nil {
-		return err
-	}
+	var edit foregroundEdit
 	for {
+		if edit != nil {
+			if err = attachment.SendFocus(ctx, false); err != nil {
+				return err
+			}
+			o, cleanup, message, err = edit.run(ctx, input, output, cleanup)
+			edit = nil
+			if o == nil {
+				return err
+			}
+			if err = resume(); err != nil {
+				return err
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return nil
@@ -102,12 +133,12 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 				return nil
 			}
 			return attachment.Err()
-		case err := <-inputErrors:
+		case err := <-o.errors:
 			if ctx.Err() != nil {
 				return nil
 			}
 			return err
-		case <-winch:
+		case <-o.winch:
 			if err = resize(); err != nil {
 				return err
 			}
@@ -131,8 +162,27 @@ func Attach(ctx context.Context, dir string, target terminal.Target, readOnly bo
 					return err
 				}
 			}
-		case event := <-events:
-			if repaint, _ := o.selectionEvent(event); repaint {
+		case event := <-o.events:
+			previous := message
+			switch event.(type) {
+			case uv.MouseClickEvent, uv.KeyPressEvent, uv.PasteEvent:
+				message = ""
+			}
+			if ref := o.clickedLink(event); ref != "" {
+				if webTarget(ref) {
+					message = o.openWeb(ref)
+				} else {
+					edit, message = files.prepare(ctx, ref)
+					if edit != nil {
+						continue
+					}
+				}
+			}
+			repaint, notice := o.selectionEvent(event)
+			if _, failed := event.(browserFailed); failed {
+				message = notice
+			}
+			if repaint || message != previous {
 				if err = paint(); err != nil {
 					return err
 				}
