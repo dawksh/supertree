@@ -32,6 +32,7 @@ Saving a desired layout currently records metadata; it does not change live tmux
 - Add or update focused behavioral tests for meaningful changes, including failure and compatibility cases where relevant. Prefer tests of observable behavior over implementation details. Update the README or other relevant documentation when user-facing behavior or setup changes.
 - Respect existing uncommitted changes. Do not overwrite unrelated work or perform destructive Git operations. Keep generated binaries and `.dev/` state out of source changes.
 - Use Conventional Commits for commit messages: `<type>(<optional scope>): <description>`, for example `feat: add workspace search`, `fix: preserve window order`, or `chore: update agent guidance`. Choose a type that describes the change, such as `feat`, `fix`, `docs`, `refactor`, `test`, or `chore`; use `!` and a `BREAKING CHANGE:` footer when appropriate for breaking changes.
+- To bring a branch up to date with `main`, rebase it onto `main`; do not merge `main` into the branch. Resolve conflicts during the rebase and push with `--force-with-lease`, never a plain `--force`.
 - Communicate clearly and directly: explain the outcome, relevant tradeoffs, tests run, and any remaining limitations. Do not claim a preference or project guarantee that the available evidence does not support.
 
 ## Development and verification
