@@ -269,7 +269,8 @@ ST_POST_CREATE='
 	tool("agent_activity_report", core.AgentActivityArgs{WorkspaceID: tree.WorkspaceID, Source: "session-b", State: core.ActivityRunning}, &activity, "")
 	currentActivity(tree.WorkspaceID, core.ActivityInput)
 	nativeAwait(t, func() bool {
-		return strings.Contains(strings.Join(strings.Fields(mainUI.text()), " "), "renamed-feature !")
+		screen := mainUI.text()
+		return strings.Contains(screen, "renamed-feature") && strings.Contains(screen, "! Needs input")
 	})
 	_ = mainUI.write([]byte("\x1b "))
 	nativeAwait(t, func() bool { return strings.Contains(mainUI.text(), "Actions") })
