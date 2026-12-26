@@ -203,9 +203,16 @@ unpushed_count() {
 }
 
 unpushed_log() { # dir [git log format]
-  local dir=$1
-  [ -n "$(git -C "$dir" remote 2>/dev/null)" ] || return 0
-  git -C "$dir" log --format="${2:-%h %s}" HEAD --not --remotes 2>/dev/null || true
+  checked_unpushed_log "$@" || true
+}
+
+# A preview may omit unavailable history, but removal must know whether
+# the remote and commit checks succeeded before allowing a program to stop.
+checked_unpushed_log() {
+  local dir=$1 remotes
+  remotes=$(git -C "$dir" remote 2>/dev/null) || return 1
+  [ -n "$remotes" ] || return 0
+  git -C "$dir" log --format="${2:-%h %s}" HEAD --not --remotes 2>/dev/null
 }
 
 # Rows: status, repo key, repo name, branch, main|worktree, path, session,

@@ -221,6 +221,10 @@ mkdir -p "$ST_STATE/seen/$repo"
 touch "$ST_STATE/seen/$repo/$gamma_slug.customharness" "$ST_STATE/seen/$repo/$gamma_slug.codex" \
   "$ST_STATE/seen/$repo/$epsilon_slug.customharness"
 git -C "$TEST_ROOT/demo" worktree lock "$gamma_dir"
+if "$ROOT/bin/st" rm gamma --native --check --force > "$TEST_ROOT/locked.out" 2>&1; then
+  fail 'native removal would have stopped programs before detecting a locked worktree'
+fi
+grep -q 'is locked' "$TEST_ROOT/locked.out" || fail 'missing lock explanation'
 : > "$ST_TEST_LOG"
 if printf 'y\n' | "$ROOT/bin/st" rm gamma > "$TEST_ROOT/locked.out" 2>&1; then
   fail 'rm reported success on a locked worktree'
@@ -324,6 +328,23 @@ status=0
 [ "$status" = 3 ] || fail "rm --check did not refuse dirty work with exit 3 (got $status)"
 [ -d "$gamma_dir" ] || fail 'rm --check removed a dirty tree'
 rm "$gamma_dir/untracked.txt"
+
+# A failed check is not a clean tree or a force-confirmable dirty tree.
+export ST_TEST_REAL_GIT
+ST_TEST_REAL_GIT=$(command -v git)
+cat > "$HOME/.local/bin/git" <<'EOF'
+#!/bin/sh
+[ "${3:-}" != "$ST_TEST_FAIL_GIT" ] || exit 1
+exec "$ST_TEST_REAL_GIT" "$@"
+EOF
+chmod +x "$HOME/.local/bin/git"
+for probe in status remote log; do
+  status=0
+  ST_TEST_FAIL_GIT=$probe "$ROOT/bin/st" rm gamma --native --check > "$TEST_ROOT/failed-probe.out" 2>&1 || status=$?
+  [ "$status" = 1 ] && grep -q 'cannot check' "$TEST_ROOT/failed-probe.out" ||
+    fail "native rm --check continued after failed git $probe"
+done
+rm "$HOME/.local/bin/git"
 
 # Native removal refuses an open tmux session rather than closing it, and
 # never closes one when none is open.
