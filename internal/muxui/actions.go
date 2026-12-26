@@ -420,11 +420,13 @@ func (u *workspaceUI) dispatch(id actionID) {
 	}
 }
 
+var keyHintModifiers = strings.NewReplacer("alt+", "M-", "ctrl+", "C-", "shift+", "S-")
+
 func (u *workspaceUI) keyHint(id actionID) string {
 	if u.keys != nil {
 		for _, a := range u.keys.actions {
 			if a.ID == id && len(a.Keys) > 0 {
-				return strings.NewReplacer("alt+", "M-", "ctrl+", "C-", "shift+", "S-").Replace(a.Keys[0])
+				return keyHintModifiers.Replace(a.Keys[0])
 			}
 		}
 	}

@@ -11,17 +11,52 @@ import (
 // The attachment publishes a new immutable snapshot for every update. Retain
 // only the last visible frame per pane, never a second grid of rendered cells.
 type paneFrame struct {
-	snapshot         *terminal.Snapshot
-	rect             buffer.Rect
-	cursorX, cursorY int
-	err              error
-	ready, reuse     bool
+	snapshot            *terminal.Snapshot
+	rect                buffer.Rect
+	cursorX, cursorY    int
+	skipTop, skipBottom int
+	err                 error
+	ready, reuse        bool
+}
+
+// A key echo usually changes a single row. Retain matching rows above and
+// below it, but never split a wrapped URL or file reference across paints.
+// A trailing space in both frames is a safe boundary for the link scanner.
+func unchangedRows(before, after *terminal.Screen, width, height int) (top, bottom int) {
+	if width < 1 || before.Columns != width || after.Columns != width || !slices.Equal(before.Links, after.Links) {
+		return 0, 0
+	}
+	same := func(y int) bool {
+		start, end := y*width, (y+1)*width
+		return slices.Equal(before.Cells[start:end], after.Cells[start:end])
+	}
+	for top < height && same(top) {
+		top++
+	}
+	if top == height {
+		return top, 0
+	}
+	for bottom < height-top-1 && same(height-bottom-1) {
+		bottom++
+	}
+	endsInSpace := func(frame *terminal.Screen, row int) bool {
+		i := (row+1)*width - 1
+		return frame.Cells[i].Text == " " && (width == 1 || frame.Cells[i-1].Width != 2)
+	}
+	for top > 0 && !endsInSpace(before, top-1) {
+		top--
+	}
+	for bottom > 0 && (!endsInSpace(before, height-bottom-1) || !endsInSpace(after, height-bottom-1)) {
+		bottom--
+	}
+	return top, bottom
 }
 
 func (u *workspaceUI) prepareCanvas(screen *uv.TerminalScreen) {
 	// Overlays can write inside the child grid. Repaint on both edges of
 	// their lifetime, even if no output arrived while the pane was covered.
-	clean := u.menu == nil && u.outer.drag == nil && u.draft == nil && u.motion.kind == 0 &&
+	// Pane motion only accents the frame, divider or heading outside the grid.
+	clean := u.menu == nil && u.outer.drag == nil && u.draft == nil &&
 		!(u.sidebarFocused && u.workspaceLeft() == 0)
 	if len(u.painted) != len(u.geometry.Panes) {
 		u.painted = make([]paneFrame, len(u.geometry.Panes))
@@ -49,8 +84,14 @@ func (u *workspaceUI) prepareCanvas(screen *uv.TerminalScreen) {
 		u.grids = append(u.grids, rect)
 		f.rect = rect
 		f.cursorX, f.cursorY = frame.Screen.CursorX, frame.Screen.CursorY
-		f.reuse = clean && u.paintedScreen == screen && prev.snapshot == frame && prev.rect == rect &&
-			prev.cursorX == f.cursorX && prev.cursorY == f.cursorY
+		if clean && u.paintedScreen == screen && prev.snapshot != nil && prev.rect == rect {
+			if prev.snapshot == frame {
+				f.reuse = prev.cursorX == f.cursorX && prev.cursorY == f.cursorY
+			} else {
+				f.skipTop, f.skipBottom = unchangedRows(&prev.snapshot.Screen, &frame.Screen, rect.Width, rect.Height)
+				f.reuse = f.skipTop == rect.Height
+			}
+		}
 	}
 	u.paintedScreen = nil
 	if clean {

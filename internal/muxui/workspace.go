@@ -1981,7 +1981,9 @@ func (u *workspaceUI) paint() error {
 				w, h := min(rect.Width, frame.Screen.Columns), min(rect.Height, frame.Screen.Height)
 				scrolled := p.paintScroll(screen, frame.Screen, rect.X, rect.Y, w, h)
 				if !scrolled && !f.reuse {
-					paintCells(screen, frame.Screen, rect.X, rect.Y, w, h)
+					grid := frame.Screen
+					grid.Cells = grid.Cells[f.skipTop*grid.Columns:]
+					paintCells(screen, grid, rect.X, rect.Y+f.skipTop, w, h-f.skipTop-f.skipBottom)
 				}
 				if u.menu == nil && u.draft == nil {
 					src := selectionSource{pane: p, area: uv.Rect(rect.X, rect.Y, w, h), frame: &frame.Screen, directory: frame.Directory}
@@ -1990,7 +1992,12 @@ func (u *workspaceUI) paint() error {
 						src.top = len(src.history.Lines) - p.scroll.frame.Height - p.scroll.offset
 					}
 					if !f.reuse {
-						src.paintLinks(screen)
+						// Selection still spans the full pane, including retained rows.
+						changed := src
+						changed.area.Min.Y += f.skipTop
+						changed.area.Max.Y -= f.skipBottom
+						changed.top += f.skipTop
+						changed.paintLinks(screen)
 					}
 					if !u.sidebarFocused {
 						u.outer.selectable = append(u.outer.selectable, src)
