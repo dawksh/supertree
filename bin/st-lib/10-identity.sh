@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # supertree identity module
 
-slugify() { printf '%s' "$1" | tr '/.: ' '----'; }
+slugify() { printf '%s' "${1//[\/.: ]/-}"; }
 
 # sha256sum first: macOS shasum is a perl script and costs ~2x per call.
 sha256_stream() {
@@ -44,7 +44,10 @@ branch_key() { key_part "$1"; }
 tree_dir()  { printf '%s/%s/%s' "$ST_WORKTREE_ROOT" "$1" "$2"; }
 
 # Folder names keep 5 hash chars so paths stay readable; state keys keep the full hash.
-short_key() { printf '%s-%s' "${1%-*}" "$(printf '%s' "${1##*-}" | cut -c1-5)"; }
+short_key() {
+  local hash=${1##*-}
+  printf '%s-%s' "${1%-*}" "${hash:0:5}"
+}
 
 short_tree_dir() { tree_dir "$(short_key "$1")" "$(short_key "$2")"; }
 

@@ -46,14 +46,14 @@ create_tree() { # branch base repo bare [new-only] [expected path] [receipt] [pi
   [ "$bare" = 1 ] || prepare_repo_config "$main" "$receipt"
   register_repo "$main"
 
-  if [ -n "$base" ] && git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
+  if [ "$new_only" = 0 ] && [ -n "$base" ] && git -C "$main" show-ref --verify --quiet "refs/heads/$branch"; then
     info "$branch already exists; ignoring --from $base"
   fi
   existing=$(branch_worktree "$main" "$branch" || true)
   if [ -n "$existing" ]; then
     [ "$new_only" = 0 ] || die "worktree already exists: $branch"
     [ "$existing" != "$main" ] || die "$branch is the main checkout ($main); use 'st go'"
-    managed_tree "$main" "$branch" "$existing" ||
+    managed_tree "$main" "$branch" "$existing" "$repo" "$slug" ||
       die "$branch is already checked out outside supertree: $existing"
     dir=$existing
     info "worktree already exists: $(basename "$main")/$branch"
@@ -90,13 +90,16 @@ create_tree() { # branch base repo bare [new-only] [expected path] [receipt] [pi
 
   # A bare creation may never change the tmux session list.
   if [ -d "$ST_STATE/sidebar" ]; then : > "$ST_STATE/sidebar/stale"; fi
-  if [ "$dir" -ef "$(tree_dir "$(basename "$main")" "$(slugify "$branch")")" ] &&
-     [ -f "$ST_STATE/idx/$(basename "$main")/$(slugify "$branch")" ] &&
+  local old_repo old_slug
+  old_repo=$(basename "$main")
+  old_slug=$(slugify "$branch")
+  if [ "$dir" -ef "$(tree_dir "$old_repo" "$old_slug")" ] &&
+     [ -f "$ST_STATE/idx/$old_repo/$old_slug" ] &&
      [ ! -f "$ST_STATE/idx/$repo/$slug" ]; then
     mkdir -p "$ST_STATE/idx/$repo"
-    cp "$ST_STATE/idx/$(basename "$main")/$(slugify "$branch")" "$ST_STATE/idx/$repo/$slug"
+    cp "$ST_STATE/idx/$old_repo/$old_slug" "$ST_STATE/idx/$repo/$slug"
   fi
-  idx=$(tree_index "$repo" "$slug" "$(basename "$main")")
+  idx=$(tree_index "$repo" "$slug" "$old_repo")
   created_main=$main created_repo=$repo created_dir=$dir created_idx=$idx
 }
 
@@ -311,13 +314,16 @@ cmd_rm() {
   repo=$(repo_key "$main")
   slug=$(branch_key "$branch")
   dir=$(branch_worktree "$main" "$branch" || true)
-  [ -n "$dir" ] && managed_tree "$main" "$branch" "$dir" || die "no managed worktree for $branch"
+  [ -n "$dir" ] && managed_tree "$main" "$branch" "$dir" "$repo" "$slug" || die "no managed worktree for $branch"
   sess=$(tree_session "$repo" "$branch")
   [ -d "$dir" ] || die "no worktree for $branch at $dir"
   [ "$dir" != "$main" ] || die "cannot remove the main worktree"
-  old_sess=$(sess_name "$(basename "$main")" "$(slugify "$branch")")
+  local old_repo old_slug
+  old_repo=$(basename "$main")
+  old_slug=$(slugify "$branch")
+  old_sess=$(sess_name "$old_repo" "$old_slug")
   if [ "$old_sess" != "$sess" ] &&
-     [ "$dir" -ef "$(tree_dir "$(basename "$main")" "$(slugify "$branch")")" ] &&
+     [ "$dir" -ef "$(tree_dir "$old_repo" "$old_slug")" ] &&
      tmux has-session -t "=$old_sess" 2>/dev/null; then
     die "an older session for $branch is still open; close it before removing the tree"
   fi
@@ -325,9 +331,9 @@ cmd_rm() {
     die "$branch has an open tmux session; close it with 'st down $branch' first"
   fi
 
-  ! git_op_in_progress "$dir" || die "$branch is mid rebase or bisect; finish or abort it first"
-  label="$(basename "$main")/$branch"
-  report=$(tree_dirty_report "$dir")
+  check_removal_state "$dir" "$branch"
+  label="$old_repo/$branch"
+  report=$(tree_dirty_report "$dir") || die "$report"
   if [ "$force" = 0 ] && [ -n "$report" ]; then
     if [ "$UI_ROWS" = 1 ]; then
       ui_title "$label has work that exists only here"
@@ -392,11 +398,15 @@ native_guard() { # dir
   return 0
 }
 
-# Removing a worktree drops its rebase state and reflog, losing rebased commits.
-git_op_in_progress() {
+# Check before stopping native programs. A locked tree would refuse the
+# eventual Git removal, and removing a rebase would lose its reflog.
+check_removal_state() {
   local git_dir
-  git_dir=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || return 1
-  [ -e "$git_dir/rebase-merge" ] || [ -e "$git_dir/rebase-apply" ] || [ -e "$git_dir/BISECT_START" ]
+  git_dir=$(git -C "$1" rev-parse --absolute-git-dir 2>/dev/null) || die "cannot inspect Git state for $2"
+  [ ! -e "$git_dir/locked" ] || die "$2 is locked; unlock the worktree before removing it"
+  if [ -e "$git_dir/rebase-merge" ] || [ -e "$git_dir/rebase-apply" ] || [ -e "$git_dir/BISECT_START" ]; then
+    die "$2 is mid rebase or bisect; finish or abort it first"
+  fi
 }
 
 # Picker and sidebar rows carry a tree's path, not its branch.
@@ -438,8 +448,12 @@ show_unsaved_work() {
 
 tree_dirty_report() {
   local dir=$1 dirty unpushed
-  dirty=$(git -C "$dir" status --porcelain 2>/dev/null || true)
-  unpushed=$(unpushed_log "$dir" %s)
+  # The picker also treats a nonempty report as a reason to skip this tree.
+  if ! dirty=$(git -C "$dir" status --porcelain 2>/dev/null) ||
+     ! unpushed=$(checked_unpushed_log "$dir" %s); then
+    printf 'cannot check for uncommitted or unpushed work in %s\n' "$dir"
+    return 1
+  fi
   [ -z "$dirty" ] || printf 'uncommitted changes:\n%s\n' "$dirty"
   [ -z "$unpushed" ] || printf 'unpushed commits:\n%s\n' "$unpushed"
 }
@@ -518,8 +532,7 @@ cmd_remove_all() {
       done < <(git -C "$dir" worktree list --porcelain | sed -n 's/^worktree //p')
     fi
     native_guard "$dir"
-    ! git_op_in_progress "$dir" ||
-      die "$(basename "${mains[i]}")/${branches[i]:-(detached)} is mid rebase or bisect; finish or abort it first"
+    check_removal_state "$dir" "$(basename "${mains[i]}")/${branches[i]:-(detached)}"
     if [ "$force" = 0 ] && [ -n "$(tree_dirty_report "$dir")" ]; then
       die "refusing to remove $(basename "${mains[i]}")/${branches[i]:-(detached)} with uncommitted or unpushed work; pass --force"
     fi

@@ -131,9 +131,7 @@ tree_branch() {
 }
 
 managed_tree() {
-  local main=$1 branch=$2 path=$3 repo slug
-  repo=$(repo_key "$main")
-  slug=$(branch_key "$branch")
+  local main=$1 branch=$2 path=$3 repo=$4 slug=$5
   [ "$path" -ef "$(short_tree_dir "$repo" "$slug")" ] && return 0
   [ "$path" -ef "$(tree_dir "$repo" "$slug")" ] && return 0
   [ "$path" -ef "$(tree_dir "$(basename "$main")" "$(slugify "$branch")")" ]
