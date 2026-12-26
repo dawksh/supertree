@@ -59,6 +59,11 @@ func TestPaneMotionKeepsFinalContentAndSettles(t *testing.T) {
 	if cell.Content != text || cell.Style != style {
 		t.Fatal("motion changed the child frame")
 	}
+	for _, frame := range u.painted {
+		if !frame.reuse {
+			t.Fatal("outline motion repainted an unchanged child grid")
+		}
+	}
 	u.motion.advance(start.Add(paneMotionFrames*paneMotionFrame), true)
 	if u.motion != (paneMotion{}) {
 		t.Fatal("motion did not become idle after four updates")
