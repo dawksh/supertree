@@ -83,6 +83,43 @@ always revalidate the owning Git worktree; cached sidebar metadata cannot
 authorize a launch. Unchanged discovery skips identity updates and physical
 workspace-row rewrites, and each refresh resolves a shared repository once.
 
+## Creating and removing a worktree
+
+The keyboard integration test logs three timings from the client's outer
+PTY. It also holds creation and removal open while it checks that the current
+shell still receives input. To measure a release build in a disposable sandbox,
+run the following from the repository root.
+
+```sh
+bash scripts/test-local.sh -- bash -ec '
+  export ST_TEST_NATIVE_BINARY="$TMPDIR/st-next"
+  go build -o "$ST_TEST_NATIVE_BINARY" ./cmd/st-next
+  go test -v -count=5 -run "^TestNativeKeyboardCreateAndGuardedRemoveUseTheShell$" ./cmd/st-next
+'
+```
+
+Local sample on December 26, 2026, with an M3 Pro, macOS 27 and Go 1.25.0.
+The table shows medians from five runs per build, alternating which build ran
+first. Both builds used the same timing probes and their own shell modules.
+
+| Action to observed result | 1821cff | 1fa72bb |
+|---|---:|---:|
+| Confirm creation to first shell output | 435 ms | 374 ms |
+| Request removal to confirmation prompt | 228 ms | 207 ms |
+| Confirm removal to previous worktree on screen | 12 ms | 11 ms |
+
+The fixture uses a small local Git repository, one shell and a deliberately
+unavailable second program. It polls the rendered screen at 10 ms intervals,
+so the last row is near the measurement floor. Deletion continues after the
+switch. Repository size, hooks, dependency installation and agent startup can
+change these times considerably.
+
+The separate 20-worktree workload above passed the performance checks on the
+same Mac with 80 samples and 120 seconds idle. At p95, the output bounds were
+1.02 ms for cached worktree switches, 1.30 ms for tabs and 1.46 ms for the
+sidebar. Combined idle CPU was 0.375% of one core with zero outer-terminal
+bytes written.
+
 ## Initial measurements
 
 Initial Stage 12A sample, December 1, 2026: Go 1.24.6, 40 samples per latency path,
