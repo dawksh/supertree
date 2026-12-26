@@ -45,6 +45,7 @@ func TestTakeoverIsExplicitConfirmedAndUnavailableToReadOnlyClients(t *testing.T
 	if u.menu == nil || len(u.menu.items) != 2 || u.menu.items[0].label != "Cancel" || !strings.Contains(u.menu.title, "Disconnect") {
 		t.Fatal("takeover did not ask for an explicit decision")
 	}
+	u.pickerQuery("take over")
 	u.key(uv.Key{Code: uv.KeyEnter})
 	if u.menu != nil || u.viewEpoch != 0 || len(u.requests) != 0 {
 		t.Fatal("default choice took over a writer")

@@ -854,12 +854,12 @@ func (u *workspaceUI) startRemove() {
 		}
 		title := "Remove " + w.Label + "?"
 		summary := []string{programs, "Deletes the checkout. The branch is deleted only if merged."}
-		items := []menuItem{{label: "Cancel", run: func() {}}}
+		var accept menuItem
 		if !dirty {
-			items = append(items, menuItem{label: "Confirm removal", danger: true, run: func() { u.beginRemoval(w, false, confirmed) }})
+			accept = menuItem{label: "Confirm removal", danger: true, run: func() { u.beginRemoval(w, false, confirmed) }}
 		} else {
 			summary = append([]string{"Uncommitted or unpushed work will be lost."}, summary...)
-			items = append(items, menuItem{label: "Force remove… (type the branch name)", detail: reason, danger: true, run: func() {
+			accept = menuItem{label: "Force remove… (type the branch name)", detail: reason, danger: true, run: func() {
 				p := &picker{title: "Type " + w.Branch + " to force-remove", summary: []string{"Unsaved work will be lost.", w.Branch}}
 				p.free = func(text string) {
 					if text != w.Branch {
@@ -869,11 +869,9 @@ func (u *workspaceUI) startRemove() {
 					u.beginRemoval(w, true, confirmed)
 				}
 				u.menu = p
-			}})
+			}}
 		}
-		// Input stays live during the check. Typed-ahead text must not filter
-		// this menu down to the destructive row.
-		u.menu = &picker{title: title, summary: summary, items: items, choicesOnly: true}
+		u.menu = confirmation(title, summary, nil, accept)
 	}
 	select {
 	case u.requests <- func() workspaceReply {
@@ -976,25 +974,23 @@ func loanInvolves(data core.NativeSession, workspaceID string) bool {
 // for example after a removal outside native mode or an interrupted one.
 func (u *workspaceUI) forgetLayout(w workspace.Workspace, revision int64) {
 	ctx, socket := u.ctx, u.socket
-	u.menu = &picker{title: w.Label + " no longer exists. Forget its saved layout?", items: []menuItem{
-		{label: "Cancel", run: func() {}},
-		{label: "Forget the layout (stopped programs are released)", run: func() {
-			u.background("Forgetting "+w.Label+"…", func() (core.NativeSession, error) {
-				raw, _ := json.Marshal(core.BufferClose{WorkspaceID: w.ID, ExpectedRevision: revision})
-				if _, err := rpc.Call(ctx, socket, "buffer.close", raw, rpc.Meta{Directory: w.RepositoryPath}); err != nil {
-					return core.NativeSession{}, err
+	summary := []string{w.Label, "Releases stopped programs."}
+	u.menu = confirmation("Worktree no longer exists", summary, nil, menuItem{label: "Forget saved layout", danger: true, run: func() {
+		u.background("Forgetting "+w.Label+"…", func() (core.NativeSession, error) {
+			raw, _ := json.Marshal(core.BufferClose{WorkspaceID: w.ID, ExpectedRevision: revision})
+			if _, err := rpc.Call(ctx, socket, "buffer.close", raw, rpc.Meta{Directory: w.RepositoryPath}); err != nil {
+				return core.NativeSession{}, err
+			}
+			return readNativeSession(ctx, socket)
+		}, func(err error) {
+			if err == nil {
+				u.message = "Forgot " + w.Label
+				if entries := u.bufferEntries(); len(entries) > 0 {
+					u.selectBuffer(entries[0].ID)
 				}
-				return readNativeSession(ctx, socket)
-			}, func(err error) {
-				if err == nil {
-					u.message = "Forgot " + w.Label
-					if entries := u.bufferEntries(); len(entries) > 0 {
-						u.selectBuffer(entries[0].ID)
-					}
-				}
-			})
-		}},
-	}}
+			}
+		})
+	}})
 }
 
 // removeNative settles programs before Git work. It re-runs the guards and

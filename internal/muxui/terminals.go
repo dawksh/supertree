@@ -66,7 +66,8 @@ func (u *workspaceUI) retirePicker() {
 				label = id
 			}
 			items = append(items, menuItem{label: label, meta: info.State, mutates: true, run: func() {
-				u.menu = &picker{title: "Release stopped terminal slot and discard retained screen?", items: []menuItem{{label: "Cancel", run: func() {}}, {label: "Release terminal slot", danger: true, mutates: true, run: func() {
+				summary := []string{"Discards the retained screen.", label + " · " + u.workspaceLabel(a.WorkspaceID)}
+				u.menu = confirmation("Release stopped terminal slot?", summary, nil, menuItem{label: "Release terminal slot", danger: true, mutates: true, run: func() {
 					u.background("Releasing stopped terminal…", func() (core.NativeSession, error) {
 						raw, _ := json.Marshal(a)
 						if _, err := rpc.Call(u.ctx, u.socket, "terminal.retire", raw, rpc.Meta{}); err != nil {
@@ -74,7 +75,7 @@ func (u *workspaceUI) retirePicker() {
 						}
 						return readNativeSession(u.ctx, u.socket)
 					}, nil)
-				}}}}
+				}})
 			}})
 		}
 	}

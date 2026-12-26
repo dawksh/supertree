@@ -10,6 +10,14 @@ import (
 	"github.com/dawksh/supertree/internal/buffer"
 )
 
+// A typed or pasted query must never filter Cancel out of a confirmation.
+func confirmation(title string, summary []string, cancel func(), accept menuItem) *picker {
+	return &picker{
+		title: title, summary: summary, choicesOnly: true, cancel: cancel,
+		items: []menuItem{{label: "Cancel", run: cancel}, accept},
+	}
+}
+
 func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	p := u.menu
 	if p == nil || u.width < 1 || u.height < 1 {
@@ -64,7 +72,7 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	fillChrome(screen, r, u.style("overlay"))
 	u.paintBox(screen, r, "overlay-border")
 	inner := buffer.Rect{X: x + 2, Y: y + 1, Width: width - 4}
-	u.chromeRow(screen, inner, p.title, p.step, "picker-header")
+	u.choiceRow(screen, inner, p.title, p.step, "picker-header")
 	row := inner.Y + 1
 	for _, line := range summary {
 		u.chromeRow(screen, buffer.Rect{X: inner.X, Y: row, Width: inner.Width}, line, "", "raised")
@@ -95,7 +103,7 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	if start+room < len(visible) {
 		u.chrome(screen, x+width-2, row+room-1, 1, "↓", "overlay")
 	}
-	hint := pickerHint(p, inner.Width)
+	hint := pickerHint(p, inner.Width, len(visible))
 	if showNotice {
 		u.chrome(screen, inner.X, footer-1, inner.Width, notice, "raised")
 	} else if notice != "" {
@@ -125,16 +133,25 @@ func pickerEmptyText(p *picker) string {
 	return "No matches"
 }
 
-func pickerHint(p *picker, width int) string {
+func pickerHint(p *picker, width, matches int) string {
 	escape := "Esc cancel"
 	if p.back != nil {
 		escape = "Esc back"
 	}
-	if p.free != nil && len(p.items) == 0 {
-		if hint := "Enter continue · " + escape; ansi.StringWidth(hint) <= width {
+	if width < ansi.StringWidth("Enter · Esc") {
+		return "Esc"
+	}
+	if matches == 0 {
+		if p.free != nil {
+			if hint := "Enter continue · " + escape; ansi.StringWidth(hint) <= width {
+				return hint
+			}
+			return "Enter · Esc"
+		}
+		if hint := "Ctrl-U clear · " + escape; p.query != "" && ansi.StringWidth(hint) <= width {
 			return hint
 		}
-		return "Enter · Esc"
+		return escape
 	}
 	for _, hint := range []string{"↑/↓ select · Enter choose · Tab info · " + escape, "Enter · Tab info · " + escape, "Enter · Tab · Esc"} {
 		if ansi.StringWidth(hint) <= width {
@@ -160,7 +177,7 @@ func (u *workspaceUI) paintCompactPicker(screen *uv.TerminalScreen, visible []in
 	fillChrome(screen, buffer.Rect{Width: u.width, Height: u.height}, u.style("overlay"))
 	y := 0
 	if u.height >= 3 {
-		u.chromeRow(screen, buffer.Rect{Width: u.width}, p.title, p.step, "picker-header")
+		u.choiceRow(screen, buffer.Rect{Width: u.width}, p.title, p.step, "picker-header")
 		y++
 	}
 	if p.choicesOnly && len(p.summary) > 0 && u.height-y >= 2 {
@@ -195,7 +212,7 @@ func (u *workspaceUI) paintCompactPicker(screen *uv.TerminalScreen, visible []in
 		}
 	}
 	if y < u.height {
-		u.chrome(screen, 0, u.height-1, u.width, pickerHint(p, u.width), "raised")
+		u.chrome(screen, 0, u.height-1, u.width, pickerHint(p, u.width, len(visible)), "raised")
 	}
 }
 
@@ -244,7 +261,12 @@ func (u *workspaceUI) paintPickerDetails(screen *uv.TerminalScreen, visible []in
 		r.X += 2
 		r.Width -= 4
 	}
+	title := p.title
 	parts := slices.Clone(p.summary)
+	if ansi.StringWidth(u.ownedText(title)) > r.Width || height == 1 {
+		parts = append([]string{title}, parts...)
+		title = "Details"
+	}
 	if len(visible) > 0 {
 		item := p.items[visible[min(p.selected, len(visible)-1)]]
 		parts = append(parts, item.label)
@@ -282,7 +304,7 @@ func (u *workspaceUI) paintPickerDetails(screen *uv.TerminalScreen, visible []in
 	p.inspectScroll = min(max(0, len(lines)-room), p.inspectScroll)
 	contentY := r.Y
 	if r.Height >= 2 {
-		u.chrome(screen, r.X, r.Y, r.Width, p.title, "overlay-title")
+		u.chrome(screen, r.X, r.Y, r.Width, title, "overlay-title")
 		contentY++
 	}
 	for i := p.inspectScroll; i < len(lines) && i-p.inspectScroll < room; i++ {

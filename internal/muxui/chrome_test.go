@@ -372,6 +372,7 @@ func TestClosePaneConfirmationDefaultsToCancel(t *testing.T) {
 	if u.menu == nil || !strings.Contains(u.menu.title, "Close this pane") || u.menu.items[0].label != "Cancel" || !u.menu.items[1].danger {
 		t.Fatal("close must explain and confirm the stop")
 	}
+	u.pickerQuery("stop program")
 	u.key(uv.Key{Code: uv.KeyEnter})
 	if u.pending || len(u.requests) != 0 || u.focus != "right" || u.menu != nil {
 		t.Fatal("cancel changed the pane or sent a stop")
@@ -820,6 +821,9 @@ func TestNativeVisualStates(t *testing.T) {
 		{"wizard-review", "dark", 100, 28, false, false},
 		{"handoff", "dark", 100, 28, false, false},
 		{"palette", "dark", 120, 36, false, false},
+		{"writable", "dark", 100, 28, false, false},
+		{"close", "dark", 100, 28, false, false},
+		{"no-matches", "light", 80, 20, true, false},
 		{"ascii", "dark", 100, 28, true, false},
 		{"ansi", "ansi", 100, 28, true, false},
 	}
@@ -867,6 +871,13 @@ func TestNativeVisualStates(t *testing.T) {
 			case "handoff":
 				u.showAgentHandoff(core.AgentHandoff{Handoff: &core.AgentHandoffBody{Summary: "Buffer switching stays off the Git path.", Checks: []string{"go test ./internal/muxui", "Keyboard walkthrough in WezTerm"}, Mode: "provider_subagent", Provider: "Codex"}}, nil)
 				u.menu.selected = slices.IndexFunc(u.menu.items, func(item menuItem) bool { return item.label == "Checks" })
+			case "writable":
+				u.view = &terminal.View{}
+			case "close":
+				u.panes[u.focus].target.TerminalID = "aeditor"
+				u.confirmStop(false)
+			case "no-matches":
+				u.pickerQuery("zzzz")
 			case "palette":
 				u.view = &terminal.View{Claim: terminal.ViewClaim{Token: "fixture-view"}}
 				u.actionMenu(false)
