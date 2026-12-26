@@ -775,6 +775,29 @@ exit 2
 	}
 }
 
+func TestRecordedCreationKeepsSubsequentStepsOnTheSelectedWorktree(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.startRecording()
+	u.creating = &creation{
+		answers: createAnswers{repo: "/repo", branch: "feat", base: "main", tabs: []string{"shell"}},
+		path:    "/repo/feat", created: workspace.Workspace{ID: "new", Label: "repo/feat", Path: "/repo/feat"},
+	}
+	u.bufferPicker()
+	menu := u.menu
+	u.finishCreation(u.creating, nil)
+	if u.menu != menu || u.workspace != "a" {
+		t.Fatal("creation interrupted the active picker")
+	}
+	if u.recording == nil || len(u.recording.Steps) != 3 {
+		t.Fatalf("expected create, open and focus: %+v (%s)", u.recording, u.message)
+	}
+	steps := u.recording.Steps
+	if steps[0].Action != "workspace.create" || steps[1].Action != "workspace.open" ||
+		steps[2].Action != "workspace.focus" || steps[2].Args["workspace_id"] != "a" {
+		t.Fatalf("replay would target a different worktree: %+v", steps)
+	}
+}
+
 func TestCreationCompletionPreservesIndependentEdit(t *testing.T) {
 	u := lifecycleFixture(t)
 	u.pending = true

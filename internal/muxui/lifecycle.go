@@ -742,6 +742,11 @@ func (u *workspaceUI) finishCreation(job *creation, err error) {
 	result := workflow.TreeResult{WorkspaceID: w.ID, Path: w.Path}
 	u.recordAction("workspace.create", workflow.CreateArgs{Repository: answers.repo, Branch: answers.branch, Base: answers.base}, result)
 	u.recordAction("workspace.open", workflow.OpenArgs{WorkspaceID: w.ID, Tabs: slices.Clone(answers.tabs)}, result)
+	// Replay of workspace.open always focuses the new buffer. If a picker or
+	// edit kept us here, subsequent steps must still target this workspace.
+	if stay && u.recording != nil && u.workspace != "" && u.workspace != w.ID {
+		u.recordAction("workspace.focus", workflow.WorkspaceArgs{WorkspaceID: u.workspace}, workflow.TreeResult{WorkspaceID: u.workspace})
+	}
 	if job.partial != "" {
 		if stay {
 			u.message += " · " + job.partial
