@@ -127,7 +127,10 @@ func TestNativeRecordedWorkflowCreatesTwoTreesAndPreservesPrograms(t *testing.T)
 	send("\r")
 	await("first tree", func() bool {
 		_, ok := findTree("workflow-a")
-		return ok && strings.Contains(outer.text(), "workflow-a") && strings.Contains(outer.text(), "AGENT_FIXTURE_READY")
+		// The creation footer and sidebar can name the new tree while the
+		// original agent is still on screen. Wait for the active breadcrumb.
+		screen := outer.text()
+		return ok && strings.Contains(screen, "repo / workflow-a") && strings.Contains(screen, "AGENT_FIXTURE_READY")
 	})
 	first, _ := findTree("workflow-a")
 	before := map[string]int{}

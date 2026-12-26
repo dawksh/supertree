@@ -8,9 +8,12 @@ Native workflow macros are client-owned workspace actions, available in the
 palette: Start recording, Stop recording, Replay last, Repeat last, Save last,
 Run named workflow, Cancel, and Macro result. Recording includes acknowledged
 layout changes, navigation, worktree creation/open and named program recipes.
-It never stores terminal keystrokes, pasted prompts, clipboard contents, writer
-tokens, argv/environment captures or approval responses. Starting a new program
-records its recipe name. Stop recording waits for the current action's reply.
+If a picker keeps the current worktree active when creation finishes, replay
+opens the new worktree and returns focus to the recorded worktree before the
+next step. Recording never stores terminal keystrokes, pasted prompts, clipboard
+contents, writer tokens, argv/environment captures or approval responses.
+Starting a new program records its recipe name. Stop recording waits for the
+current action's reply.
 Unsupported operations stop recording instead of inventing a replay step.
 Ctrl-C and Ctrl-G cancel workflow confirmations, including from their details.
 Escape first closes details; another Escape or the Cancel row cancels the
