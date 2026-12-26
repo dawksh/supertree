@@ -70,7 +70,7 @@ func (u *workspaceUI) sortedEntries(includeUnopened bool) []bufferEntry {
 	if includeUnopened {
 		for id, w := range u.workspaces {
 			_, open := indices[id]
-			if id != u.removingID && !open && w.Managed && w.State == "available" && w.Kind != "bare" {
+			if id != u.removingID && !open && !u.settingUp(w) && w.Managed && w.State == "available" && w.Kind != "bare" {
 				e := worktreeEntry(w)
 				e.Unopened = true
 				indices[id] = len(result)
@@ -192,6 +192,7 @@ func (u *workspaceUI) switchBuffer(id string, restore bool) {
 		u.message = "Buffer is no longer available"
 		return
 	}
+	u.clearWorktreeNotice()
 	u.rememberSelection()
 	old := u.workspace
 	u.history = slices.DeleteFunc(u.history, func(previous string) bool { return previous == old || previous == id })

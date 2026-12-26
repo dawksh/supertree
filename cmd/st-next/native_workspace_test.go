@@ -780,24 +780,25 @@ func TestNativeKeyboardCreateAndGuardedRemoveUseTheShell(t *testing.T) {
 	t.Setenv("ST_NATIVE_CONFIG", config)
 	t.Setenv("ST_AGENT_TOOLS", "0")
 	entry := filepath.Join(checkout, "st")
-	// Hold the real, confirmed shell removal open until the other buffer
-	// has processed input. The read-only guards still run normally.
+	// Hold confirmed removal and a second creation open until the current
+	// buffer has processed input. The read-only guards still run normally.
 	gate := filepath.Join(base, "remove-gate")
 	t.Setenv("ST_TEST_GATE", gate)
 	t.Setenv("ST_TEST_ENTRY", entry)
 	wrapper := filepath.Join(base, "entry")
 	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
 case "$*" in
-  "rm feat "*"--native")
-    touch "$ST_TEST_GATE.started"
-    i=0
-    while [ ! -f "$ST_TEST_GATE" ] && [ "$i" -lt 300 ]; do
-      sleep .05
-      i=$((i+1))
-    done
-    [ -f "$ST_TEST_GATE" ] || exit 1
-    ;;
+  "_create deferred "*) ST_TEST_GATE="$ST_TEST_GATE.create" ;;
+  "rm feat "*"--native") ;;
+  *) exec "$ST_TEST_ENTRY" "$@" ;;
 esac
+touch "$ST_TEST_GATE.started"
+i=0
+while [ ! -f "$ST_TEST_GATE" ] && [ "$i" -lt 300 ]; do
+  sleep .05
+  i=$((i+1))
+done
+[ -f "$ST_TEST_GATE" ] || exit 1
 exec "$ST_TEST_ENTRY" "$@"
 `), 0700); err != nil {
 		t.Fatal(err)
@@ -829,8 +830,12 @@ exec "$ST_TEST_ENTRY" "$@"
 	send("\r")
 	send("\r")
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "5/5") })
-	send("\r")
+	createStart := time.Now()
+	if err := outer.write([]byte("\r")); err != nil {
+		t.Fatal(err)
+	}
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_feat") })
+	t.Log("create to first program output", time.Since(createStart))
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "not started: ghost") })
 	tree := ""
 	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").CombinedOutput()
@@ -852,10 +857,19 @@ exec "$ST_TEST_ENTRY" "$@"
 	}
 	send("\x1b/")
 	send("buffer.remove")
-	send("\r")
+	checkStart := time.Now()
+	if err := outer.write([]byte("\r")); err != nil {
+		t.Fatal(err)
+	}
 	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "Confirm removal") })
+	t.Log("remove to confirmation", time.Since(checkStart))
 	send("\x1b[B")
-	send("\r")
+	removeStart := time.Now()
+	if err := outer.write([]byte("\r")); err != nil {
+		t.Fatal(err)
+	}
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_repo") })
+	t.Log("confirm removal to previous program output", time.Since(removeStart))
 	nativeAwait(t, func() bool {
 		_, err := os.Stat(gate + ".started")
 		screen := outer.text()
@@ -883,6 +897,34 @@ exec "$ST_TEST_ENTRY" "$@"
 			t.Fatalf("removed worktree still holds host slot %s (%s)", info.TerminalID, info.State)
 		}
 	}
+	// Type part of a command during setup. Its suffix must reach the same
+	// program even if creation completes between the two writes.
+	send("\x1br")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "1/5") })
+	send("\rdeferred\r\r\r")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "5/5") })
+	send("\r")
+	nativeAwait(t, func() bool {
+		_, err := os.Stat(gate + ".create.started")
+		return err == nil && strings.Contains(outer.text(), "Creating deferred")
+	})
+	send("alive\rsame")
+	nativeAwait(t, func() bool {
+		screen := outer.text()
+		return strings.Contains(screen, "REPLY_alive") && strings.Contains(screen, "Creating deferred") && strings.Contains(screen, "1s")
+	})
+	if err := os.WriteFile(gate+".create", nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	nativeAwait(t, func() bool {
+		screen := outer.text()
+		return strings.Contains(screen, "Ready · repo/deferred") && strings.Contains(screen, "TREE_repo")
+	})
+	send("-terminal\r")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "REPLY_same-terminal") })
+	send("\x1bw")
+	send("deferred\r")
+	nativeAwait(t, func() bool { return strings.Contains(outer.text(), "TREE_deferred") })
 	send("\x1bq")
 	nativeAwait(t, func() bool { _, done := outer.clientCode(); return done })
 }

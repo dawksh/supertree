@@ -119,7 +119,6 @@ printf '%s\n' "$new_path"
 	u.create = &createAnswers{repo: repo, repoLabel: "repo", branch: "recorded", base: "main", tabs: selected, tabsSet: true}
 	u.runCreate()
 	runQueued(t, u)
-	runQueued(t, u)
 	u.stopRecording()
 	assertTabs("recorded", selected)
 	def := u.lastWorkflow
