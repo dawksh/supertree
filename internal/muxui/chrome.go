@@ -151,7 +151,11 @@ func (u *workspaceUI) choiceRow(screen uv.Screen, rect buffer.Rect, left, right,
 	style := u.style(kind)
 	fillChrome(screen, buffer.Rect{X: rect.X, Y: rect.Y, Width: rect.Width, Height: 1}, style)
 	left = u.ownedText(left)
-	room := u.paintRight(screen, rect, left, right, style)
+	meta := style
+	if kind == "overlay" && right != "" {
+		meta = u.style("raised")
+	}
+	room := u.paintRight(screen, rect, left, right, meta)
 	putStyledText(screen, rect.X, rect.Y, room, u.fitName(left, room), style)
 }
 
@@ -589,7 +593,7 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 	room := max(0, bottom-startY)
 	if hints := u.sidebarHints(width); len(hints) > 0 && sidebarHeight(rows)+1+len(hints) <= room {
 		for i, hint := range hints {
-			u.chrome(screen, 0, bottom-len(hints)+i, width, hint, "rail")
+			u.paintShortcut(screen, 1, bottom-len(hints)+i, hint, "rail")
 		}
 		room -= len(hints)
 	}
@@ -672,21 +676,15 @@ func sidebarHeading(rows []sidebarRow, index int) int {
 	return -1
 }
 
-func (u *workspaceUI) sidebarHints(width int) []string {
-	hints := []string{}
+func (u *workspaceUI) sidebarHints(width int) []shortcutHint {
+	var hints []shortcutHint
 	for _, h := range []struct {
 		id   actionID
 		text string
 	}{{"sidebar.focus", "focus sidebar"}, {"sidebar.toggle", "hide sidebar"}} {
-		key := u.keyHint(h.id)
-		if key == "palette" {
-			continue
+		if hint := u.shortcut(h.id, h.text); hint.width > 0 && hint.width+1 < width {
+			hints = append(hints, hint)
 		}
-		text := " " + key + " " + h.text
-		if ansi.StringWidth(u.ownedText(text)) >= width {
-			continue
-		}
-		hints = append(hints, text)
 	}
 	return hints
 }
@@ -960,7 +958,7 @@ func (u *workspaceUI) paintPaneNotice(screen uv.Screen, rect buffer.Rect, title,
 }
 
 func (u *workspaceUI) footerInstructions(full, compact string) string {
-	if ansi.StringWidth(u.ownedText(full+u.keyHint("help")+" Keys"))+6 > u.width {
+	if ansi.StringWidth(u.ownedText(full))+u.footerHelp().width+4 > u.width {
 		return compact
 	}
 	return full

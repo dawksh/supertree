@@ -327,11 +327,11 @@ worktree. Press Enter to switch, or Up then Enter to create a worktree.
 Long branch names keep both ends visible when space allows. The picker
 reserves a line for hints so moving between choices keeps the list steady.
 The picker searches cached labels, branches and paths. Type or paste to
-filter, or use Escape or Ctrl-g to cancel. Available managed worktrees appear in
-both places before any terminals have started. Selecting one in a writable view
-starts the configured tabs on its first open. Switching between existing
-buffers works while the control daemon is offline and remembers tab and pane
-focus for this client.
+filter. Ctrl-u clears the filter. Escape or Ctrl-g cancels. Available managed
+worktrees appear in both places before any terminals have started. Selecting
+one in a writable view starts the configured tabs on its first open. Switching
+between existing buffers works while the control daemon is offline and
+remembers tab and pane focus for this client.
 Chrome uses the shared Supertree theme and textual focus/status cues;
 `ST_THEME=ansi`, `NO_COLOR` and `ST_ASCII` remain supported. Navigation switches
 immediately. Optional pane motion briefly highlights a pane outline, shared
@@ -392,10 +392,12 @@ terminals add a line above and below the bar. Long labels and large tab sets giv
 the tabs a row of their own. The first nine tabs show their shortcut slots before
 their labels (`1 Codex`). On narrow screens, arrows mark hidden tabs and
 the active tab stays visible. A tab with a program open
-elsewhere shows an arrow. The footer shows the effective picker and help
-shortcuts when idle. With `[footer]` → `activity = true`, the idle footer also
-counts worktrees whose agent needs input, is running or finished its turn;
-status messages still take the footer's place.
+elsewhere shows an arrow. The idle footer shows the configured shortcuts for
+switching worktrees and opening help. Writable views also show New, Split and
+Merge when space permits. Narrow layouts drop whole shortcuts to keep help
+visible. With `[footer]` → `activity = true`, the idle footer also counts
+worktrees whose agent needs input, is running or finished its turn. Status
+messages replace the counts.
 Terminal counts, branding and decorative text stay out of the working view.
 Zoom, narrow layouts, read-only mode and errors remain visible.
 Tabs show a single label (Codex, Nvim, Shell, or a custom tab name), and the
@@ -426,9 +428,11 @@ remain distinguishable and unavailable choices keep their reason. Tab opens the
 complete selected label/path/action details;
 arrows or Page Up/Down scroll, and Tab/Escape returns to the same query and
 selection. Enter never executes an action while inspecting details. Ctrl-G
-cancels the picker. Long queries keep the insertion end visible. The action
-palette shows human-readable names and effective bindings; stable action IDs
-remain searchable and appear in details.
+cancels the picker. When a confirmation opens on Cancel, move the selection
+with the arrow keys and press Enter to proceed. Typing or pasting into these
+confirmations cannot filter out Cancel. Long queries keep the insertion end
+visible. The action palette shows human-readable names and effective bindings.
+Stable action IDs remain searchable and appear in details.
 
 Native mode follows your terminal's palette by default: foreground, background,
 and ANSI focus/status colours come from your terminal profile. An explicit

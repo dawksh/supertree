@@ -414,10 +414,11 @@ func (u *workspaceUI) dispatch(id actionID) {
 			u.message = "Read-only attachment cannot take over a writer"
 			return
 		}
-		u.menu = &picker{title: "Disconnect the other writer? Programs keep running.", items: []menuItem{
-			{label: "Cancel", run: func() {}},
-			{label: "Take over input for this buffer", run: func() { u.claimViewWithTakeover(true); u.reconcile() }},
-		}}
+		summary := []string{"Programs keep running.", u.workspaceLabel(u.workspace)}
+		u.menu = confirmation("Disconnect the other writer?", summary, nil, menuItem{
+			label: "Take over input for this buffer",
+			run:   func() { u.claimViewWithTakeover(true); u.reconcile() },
+		})
 	case "actions":
 		u.actionMenu(false)
 	case "help":

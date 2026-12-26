@@ -506,39 +506,39 @@ func (u *workspaceUI) executeWorkflow(req *workflowRequest) error {
 		if !known {
 			return fmt.Errorf("repository is not in this workspace inventory")
 		}
-		u.menu = &picker{title: fmt.Sprintf("Create %s from %s in %s and run trusted setup?", a.Branch, a.Base, a.Repository), cancel: func() { u.finishWorkflowStep(fmt.Errorf("creation cancelled")) }, items: []menuItem{
-			{label: "Cancel", run: func() { u.finishWorkflowStep(fmt.Errorf("creation cancelled")) }},
-			{label: "Create worktree and run setup", run: func() {
-				log, err := newShellLog()
+		title := fmt.Sprintf("Create %s from %s?", a.Branch, a.Base)
+		summary := []string{"Runs trusted setup in the new worktree.", "Repository  " + a.Repository}
+		cancel := func() { u.finishWorkflowStep(fmt.Errorf("creation cancelled")) }
+		u.menu = confirmation(title, summary, cancel, menuItem{label: "Create worktree and run setup", run: func() {
+			log, err := newShellLog()
+			if err != nil {
+				u.finishWorkflowStep(err)
+				return
+			}
+			var w workspace.Workspace
+			var path string
+			u.shellTask("Creating "+a.Branch+"…", func() (core.NativeSession, error) {
+				var err error
+				path, err = CreateNewWorktree(context.WithoutCancel(req.ctx), a.Repository, a.Branch, a.Base, a.Repository, log.file)
 				if err != nil {
-					u.finishWorkflowStep(err)
+					return core.NativeSession{}, err
+				}
+				w, err = inspectAt(u.ctx, u.socket, path)
+				if err != nil {
+					return core.NativeSession{}, err
+				}
+				return readNativeSession(u.ctx, u.socket)
+			}, func(err error) {
+				req.result = workflow.TreeResult{WorkspaceID: w.ID, Path: path}
+				if err != nil {
+					u.message = log.fail("Creation stopped; inspect the worktree before retrying")
 					return
 				}
-				var w workspace.Workspace
-				var path string
-				u.shellTask("Creating "+a.Branch+"…", func() (core.NativeSession, error) {
-					var err error
-					path, err = CreateNewWorktree(context.WithoutCancel(req.ctx), a.Repository, a.Branch, a.Base, a.Repository, log.file)
-					if err != nil {
-						return core.NativeSession{}, err
-					}
-					w, err = inspectAt(u.ctx, u.socket, path)
-					if err != nil {
-						return core.NativeSession{}, err
-					}
-					return readNativeSession(u.ctx, u.socket)
-				}, func(err error) {
-					req.result = workflow.TreeResult{WorkspaceID: w.ID, Path: path}
-					if err != nil {
-						u.message = log.fail("Creation stopped; inspect the worktree before retrying")
-						return
-					}
-					log.discard()
-					u.workspaces[w.ID] = w
-					req.result = workflow.TreeResult{WorkspaceID: w.ID, Path: w.Path}
-				})
-			}},
-		}}
+				log.discard()
+				u.workspaces[w.ID] = w
+				req.result = workflow.TreeResult{WorkspaceID: w.ID, Path: w.Path}
+			})
+		}})
 		return nil
 	case "workspace.open", "workspace.focus":
 		var a workflow.OpenArgs

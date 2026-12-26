@@ -71,41 +71,18 @@ func (u *workspaceUI) footerActivity(footer string) []activityGroup {
 	return groups
 }
 
-// The counts keep the left edge; key hints give up pieces from the left until
-// both fit, then the counts truncate if even the help hint has no room.
-func (u *workspaceUI) paintActivityFooter(screen uv.Screen, groups []activityGroup, switchHint, hint string) {
+// Return the first free column after the activity counts.
+func (u *workspaceUI) paintActivityFooter(screen uv.Screen, groups []activityGroup) int {
 	y := u.height - 1
-	u.chrome(screen, 0, y, u.width, "", "surface")
-	countsWidth := 0
-	for i, g := range groups {
-		countsWidth += ansi.StringWidth(u.ownedText(g.text))
-		if i > 0 {
-			countsWidth += 2
-		}
-	}
-	right := ""
-	for _, candidate := range []string{switchHint + "  " + hint, hint, u.keyHint("help") + " Keys"} {
-		candidate = u.ownedText(strings.TrimSpace(candidate))
-		if 1+countsWidth+2+ansi.StringWidth(candidate) <= u.width {
-			right = candidate
-			break
-		}
-	}
-	room := u.width - 1
-	if right != "" {
-		rw := ansi.StringWidth(right)
-		putStyledText(screen, u.width-rw-1, y, rw, right, u.style("surface"))
-		room -= rw + 2
-	}
 	x := 1
 	for i, g := range groups {
 		text := u.ownedText(g.text)
 		if i > 0 {
 			text = "  " + text
 		}
-		width := room - (x - 1)
+		width := u.width - x
 		if width <= 0 {
-			return
+			return x
 		}
 		if ansi.StringWidth(text) > width {
 			text = ansi.Truncate(text, width, u.ellipsis())
@@ -113,4 +90,5 @@ func (u *workspaceUI) paintActivityFooter(screen uv.Screen, groups []activityGro
 		putStyledText(screen, x, y, width, text, u.style(g.kind))
 		x += ansi.StringWidth(text)
 	}
+	return x
 }

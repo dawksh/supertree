@@ -1902,7 +1902,12 @@ func (u *workspaceUI) confirmStop(force bool) {
 		}
 	}
 	recordClose := u.recordSubmission("pane.close", a)
-	u.menu = &picker{title: "Close this pane? Unsaved work may be lost", cancel: cancelClose, items: []menuItem{{label: "Cancel", run: cancelClose}, {label: label, danger: true, run: func() {
+	program := u.programLabel(target.TerminalID)
+	if program == "" {
+		program = target.TerminalID
+	}
+	summary := []string{"Unsaved work may be lost.", program + " · " + u.workspaceLabel(wid)}
+	u.menu = confirmation("Close this pane?", summary, cancelClose, menuItem{label: label, danger: true, run: func() {
 		if u.readOnly || u.view == nil || u.pending {
 			return
 		}
@@ -1953,7 +1958,7 @@ func (u *workspaceUI) confirmStop(force bool) {
 		default:
 			u.message = "Control request pending"
 		}
-	}}}}
+	}})
 }
 func (u *workspaceUI) help() { u.actionMenu(true) }
 
@@ -2162,35 +2167,7 @@ func (u *workspaceUI) paint() error {
 	if u.readOnly {
 		footer = strings.TrimSuffix("READ ONLY · "+footer, " · ")
 	}
-	hint := u.keyHint("help") + " Keys "
-	switchHint := u.keyHint("buffer.pick") + " Switch"
-	if !progress.IsZero() {
-		// Leave the whole row for the operation on narrow terminals.
-		hint = ""
-		if elapsed := int(time.Since(progress).Seconds()); elapsed > 0 {
-			hint = fmt.Sprintf("%ds", elapsed)
-		}
-	} else if u.menu != nil {
-		hint = ""
-	} else if key := u.keyHint("pane.merge"); key != "palette" && !u.readOnly && u.view != nil {
-		lead := footer
-		if lead == "" {
-			lead = switchHint
-		}
-		withMerge := key + " Merge  " + hint
-		if ansi.StringWidth(u.ownedText(" "+lead+"  "+withMerge)) <= u.width {
-			hint = withMerge
-		}
-	}
-	if groups := u.footerActivity(footer); len(groups) > 0 {
-		u.paintActivityFooter(screen, groups, switchHint, strings.TrimSpace(hint))
-	} else {
-		if u.menu == nil && footer == "" {
-			footer = switchHint + "  " + strings.TrimSpace(hint)
-			hint = ""
-		}
-		u.chromeRow(screen, buffer.Rect{Y: u.height - 1, Width: u.width}, " "+footer, hint, "surface")
-	}
+	u.paintFooter(screen, footer, progress)
 	if !cursorDrawn && u.menu == nil {
 		hideCursor(screen)
 	}
