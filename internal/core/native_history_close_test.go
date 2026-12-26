@@ -2,12 +2,14 @@ package core_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/dawksh/supertree/internal/buffer"
+	"github.com/dawksh/supertree/internal/command"
 	"github.com/dawksh/supertree/internal/core"
 	"github.com/dawksh/supertree/internal/store"
 	"github.com/dawksh/supertree/internal/terminal"
@@ -54,5 +56,33 @@ func TestCloseRemovedBufferWithLargeLaunchHistory(t *testing.T) {
 	}
 	if len(hello.Status.Terminals) != 0 {
 		t.Fatal("closed buffer retained a host slot")
+	}
+}
+
+func TestCloseUnverifiedWorktreeKeepsLayoutAndStoppedTerminal(t *testing.T) {
+	f := stoppedNativeTerminal(t)
+	doc := buffer.Document{Version: 1, WorkspaceID: f.workspaceID, Terminals: []buffer.Terminal{{ID: f.original.TerminalID}}, Tabs: []buffer.Tab{}, Loans: []buffer.Loan{}}
+	if _, err := callNative(t.Context(), f.registry, "buffer.save", core.BufferSave{Edits: []core.BufferEdit{{Buffer: doc}}}); err != nil {
+		t.Fatal(err)
+	}
+	// An unreadable registration can hide a checkout while its files remain.
+	if err := os.Rename(filepath.Join(f.tree, ".git"), filepath.Join(f.tree, "hidden-registration")); err != nil {
+		t.Fatal(err)
+	}
+	_, err := callNative(t.Context(), f.registry, "buffer.close", core.BufferClose{WorkspaceID: f.workspaceID, ExpectedRevision: 1})
+	var coded *command.Error
+	if !errors.As(err, &coded) || coded.Code != "workspace_unavailable" {
+		t.Fatalf("close without confirmed removal: %v", err)
+	}
+	if info := f.inventory(t); info.TerminalID != f.original.TerminalID {
+		t.Fatal("close retired the stopped program")
+	}
+	value, err := callNative(t.Context(), f.registry, "buffer.inspect", core.InspectArgs{WorkspaceID: f.workspaceID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := value.(core.Buffers).Buffers[0]
+	if saved.Revision != 1 || len(saved.Buffer.Terminals) != 1 || saved.Buffer.Terminals[0].ID != f.original.TerminalID {
+		t.Fatal("close discarded the saved layout")
 	}
 }

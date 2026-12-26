@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -111,12 +112,8 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 			}
 			continue
 		}
-		gitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		cmd := exec.CommandContext(gitCtx, "git", "-C", path, "worktree", "list", "--porcelain", "-z")
 		var stderr bytes.Buffer
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		cancel()
+		out, repoDir, err := readRegistration(ctx, path, &stderr)
 		if ctx.Err() != nil {
 			return snapshot, ctx.Err()
 		}
@@ -135,12 +132,6 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 		repoPath := canonical(trees[0].path)
 		if seenRepos[repoPath] {
 			continue
-		}
-		// Ask the repository we actually scanned rather than trusting the main
-		// checkout's .git entry: that checkout may itself have been replaced.
-		repoDir := gitCommonDirectory(ctx, path)
-		if ctx.Err() != nil {
-			return snapshot, ctx.Err()
 		}
 		if repoDir == "" {
 			snapshot.Warnings = append(snapshot.Warnings, Warning{"repository_scan_failed", path, "cannot verify Git administrative directory"})
@@ -188,18 +179,30 @@ func DiscoverGit(ctx context.Context, o Options) (Snapshot, error) {
 	return snapshot, nil
 }
 
-func gitCommonDirectory(ctx context.Context, path string) string {
+// readRegistration overlaps two read-only Git probes within a single timeout.
+// Ask the same checkout for both, since the main checkout's .git entry can
+// have been replaced. Each launch still performs a fresh pair of checks.
+func readRegistration(ctx context.Context, path string, stderr io.Writer) ([]byte, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	var out bytes.Buffer
+	list := exec.CommandContext(ctx, "git", "-C", path, "worktree", "list", "--porcelain", "-z")
+	list.Stdout, list.Stderr = &out, stderr
+	if err := list.Start(); err != nil {
+		return nil, "", err
+	}
 	common, err := exec.CommandContext(ctx, "git", "-C", path, "rev-parse", "--git-common-dir").Output()
-	if err != nil || len(common) == 0 {
-		return ""
+	if listErr := list.Wait(); listErr != nil {
+		return nil, "", listErr
 	}
 	dir := strings.TrimSuffix(string(common), "\n")
+	if err != nil || dir == "" {
+		return out.Bytes(), "", nil
+	}
 	if !filepath.IsAbs(dir) {
 		dir = filepath.Join(path, dir)
 	}
-	return canonical(dir)
+	return out.Bytes(), canonical(dir), nil
 }
 
 // RegistrationMatches verifies a previously reconciled checkout without
@@ -209,10 +212,8 @@ func RegistrationMatches(ctx context.Context, w Workspace) bool {
 	if w.State != "available" || w.IdentityKey == "" || w.RepositoryKey == "" || canonical(w.Path) != w.Path {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "git", "-C", w.Path, "worktree", "list", "--porcelain", "-z").Output()
-	if err != nil {
+	out, repo, err := readRegistration(ctx, w.Path, nil)
+	if err != nil || ctx.Err() != nil || fileIdentity(repo) != w.RepositoryKey {
 		return false
 	}
 	trees, err := parseWorktrees(out)
@@ -222,10 +223,6 @@ func RegistrationMatches(ctx context.Context, w Workspace) bool {
 	for i, tree := range trees {
 		if filepath.Clean(tree.path) != w.Path {
 			continue
-		}
-		repo := gitCommonDirectory(ctx, w.Path)
-		if fileIdentity(repo) != w.RepositoryKey {
-			return false
 		}
 		dir := registeredGitDirectory(w.Path, repo, i == 0, tree.bare)
 		return fileIdentity(dir) == w.IdentityKey

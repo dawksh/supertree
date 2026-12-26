@@ -113,8 +113,17 @@ func (c *Core) closeBuffer(ctx context.Context, args BufferClose) (Buffers, erro
 	if err := c.refreshState(ctx, c.options.Directory, command.Caller(ctx)); err != nil {
 		return Buffers{}, err
 	}
-	if w, err := c.workspace(args.WorkspaceID); err == nil && w.State == "available" {
+	w, err := c.workspace(args.WorkspaceID)
+	if err != nil {
+		return Buffers{}, err
+	}
+	if w.State == "available" {
 		return Buffers{}, &command.Error{Code: "invalid_state", Message: "worktree still exists; remove it before closing its buffer"}
+	}
+	// Failed Git probes and permission errors can leave an existing checkout
+	// unavailable. Only a confirmed missing path permits retiring its programs.
+	if w.State != "missing" {
+		return Buffers{}, &command.Error{Code: "workspace_unavailable", Message: "cannot verify worktree removal; saved layout kept"}
 	}
 	saved, err := c.loadBuffers(ctx)
 	if err != nil {
@@ -198,7 +207,10 @@ func (c *Core) closeBuffer(ctx context.Context, args BufferClose) (Buffers, erro
 	if err := c.store.DeleteDocuments(ctx, deletes); err != nil {
 		return Buffers{}, err
 	}
-	return c.inspectBuffers(ctx, "")
+	// The refresh lock covers the read and the deletion. No other layout
+	// changed, so rebuild references from the remaining decoded documents.
+	remaining := slices.DeleteFunc(saved, func(b SavedBuffer) bool { return b.Buffer.WorkspaceID == args.WorkspaceID })
+	return c.inspectSavedBuffers(remaining, ""), nil
 }
 
 func (c *Core) editBuffer(ctx context.Context, args BufferChange) (Buffers, error) {
@@ -244,7 +256,7 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 		return Buffers{}, err
 	}
 	if slices.ContainsFunc(saved, func(s SavedBuffer) bool { return s.Buffer.WorkspaceID == args.WorkspaceID }) {
-		return c.inspectBuffers(ctx, args.WorkspaceID)
+		return c.inspectSavedBuffers(saved, args.WorkspaceID), nil
 	}
 	if err := c.checkNativeReservations(ctx, []string{args.WorkspaceID}, ""); err != nil {
 		return Buffers{}, err
@@ -289,13 +301,16 @@ func (c *Core) openBuffer(ctx context.Context, args BufferOpen) (Buffers, error)
 	for i, t := range doc.Tabs {
 		updates = append(updates, store.DocumentUpdate{Kind: terminalRecipeKind, ID: doc.Terminals[i].ID, Value: terminalRecipe{Recipe: t.Name}})
 	}
-	if _, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, updates); err != nil {
+	result, err := c.saveBuffersWith(ctx, BufferSave{Edits: []BufferEdit{{Buffer: doc}}}, updates)
+	if err != nil {
 		return Buffers{}, err
 	}
 	if len(failed) > 0 {
 		return Buffers{}, &command.Error{Code: PartialOpen, Message: fmt.Sprintf("opened %d of %d tabs; not started: %s", len(doc.Tabs), len(intent.Tabs), strings.Join(failed, "; "))}
 	}
-	return c.inspectBuffers(ctx, args.WorkspaceID)
+	// saveBuffersWith already inspected the committed buffers and references.
+	result.Buffers = slices.DeleteFunc(result.Buffers, func(b SavedBuffer) bool { return b.Buffer.WorkspaceID != args.WorkspaceID })
+	return result, nil
 }
 
 // PartialOpen reports a saved buffer that is missing tabs which failed to start.
@@ -304,14 +319,11 @@ const PartialOpen = "partial_open"
 // openIntent records the tabs before any launch. A pending intent from an
 // interrupted open wins over new arguments, whose environment may differ.
 func (c *Core) openIntent(ctx context.Context, args BufferOpen) (openIntent, int64, error) {
-	docs, err := c.store.Documents(ctx, nativeOpenKind)
+	doc, exists, err := c.store.Document(ctx, nativeOpenKind, args.WorkspaceID)
 	if err != nil {
 		return openIntent{}, 0, err
 	}
-	for _, doc := range docs {
-		if doc.ID != args.WorkspaceID {
-			continue
-		}
+	if exists {
 		var intent openIntent
 		if json.Unmarshal(doc.Data, &intent) != nil || intent.Version != 1 || len(intent.Tabs) == 0 {
 			return openIntent{}, 0, &command.Error{Code: "invalid_state", Message: "native open was already completed for this workspace; its buffer is missing"}
