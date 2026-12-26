@@ -443,3 +443,15 @@ func TestSidebarOwnsUnknownPrefixInput(t *testing.T) {
 		t.Fatalf("sidebar leaked %d keys into the hidden child", len(p.queue))
 	}
 }
+
+func TestPickerFuzzySearchPreservesOrderAcrossUnicodeAndRepeatedLetters(t *testing.T) {
+	p := picker{query: "東aA", items: []menuItem{
+		{label: "prefix/東京/a-a"},
+		{label: "東/a"},
+		{label: "東-a-a"},
+		{label: "東aa"},
+	}}
+	if got := fmt.Sprint(p.visible()); got != "[3 2 0]" {
+		t.Fatalf("wrong search matches or order: %s", got)
+	}
+}

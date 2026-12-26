@@ -315,6 +315,8 @@ when there is none. When the whole list fits, the bottom of the sidebar shows it
 focus and hide keys. Its arrows change the highlighted row. Enter switches, and Escape returns to the same program.
 Option-w puts **New worktree…** at the top and selects the most recent other
 worktree. Press Enter to switch, or Up then Enter to create a worktree.
+Long branch names keep both ends visible when space allows. The picker
+reserves a line for hints so moving between choices keeps the list steady.
 The picker searches cached labels, branches and paths. Type or paste to
 filter, or use Escape or Ctrl-g to cancel. Available managed worktrees appear in
 both places before any terminals have started. Selecting one in a writable view
@@ -379,7 +381,8 @@ it never stops a program implicitly.
 The worktree breadcrumb and right-aligned tabs share a row when they fit. Roomy
 terminals add a line above and below the bar. Long labels and large tab sets give
 the tabs a row of their own. The first nine tabs show their shortcut slots before
-their labels (`1 Codex`). A tab with a program open
+their labels (`1 Codex`). On narrow screens, arrows mark hidden tabs and
+the active tab stays visible. A tab with a program open
 elsewhere shows an arrow. The footer shows the effective picker and help
 shortcuts when idle. With `[footer]` → `activity = true`, the idle footer also
 counts worktrees whose agent needs input, is running or finished its turn;

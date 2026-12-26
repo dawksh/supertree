@@ -36,7 +36,23 @@ func worktreeEntry(w workspace.Workspace) bufferEntry {
 }
 
 func (u *workspaceUI) bufferEntries() []bufferEntry {
-	result := []bufferEntry{}
+	return u.sortedEntries(false)
+}
+
+func (u *workspaceUI) worktreeEntries() []bufferEntry {
+	return u.sortedEntries(true)
+}
+
+// The sidebar and picker include unopened worktrees. Build the complete list
+// before sorting, and join the latest activity by ID once per refresh.
+func (u *workspaceUI) sortedEntries(includeUnopened bool) []bufferEntry {
+	size := len(u.data.Buffers.Buffers)
+	var indices map[string]int
+	if includeUnopened {
+		size = max(size, len(u.workspaces))
+		indices = make(map[string]int, size)
+	}
+	result := make([]bufferEntry, 0, size)
 	for _, saved := range u.data.Buffers.Buffers {
 		id := saved.Buffer.WorkspaceID
 		if id == u.removingID {
@@ -46,7 +62,26 @@ func (u *workspaceUI) bufferEntries() []bufferEntry {
 		if w, ok := u.workspaces[id]; ok {
 			e = worktreeEntry(w)
 		}
+		if includeUnopened {
+			indices[id] = len(result)
+		}
 		result = append(result, e)
+	}
+	if includeUnopened {
+		for id, w := range u.workspaces {
+			_, open := indices[id]
+			if id != u.removingID && !open && w.Managed && w.State == "available" && w.Kind != "bare" {
+				e := worktreeEntry(w)
+				e.Unopened = true
+				indices[id] = len(result)
+				result = append(result, e)
+			}
+		}
+		for _, a := range slices.Backward(u.data.Activity) {
+			if i, ok := indices[a.WorkspaceID]; ok && result[i].State == "available" {
+				result[i].Activity = a.State
+			}
+		}
 	}
 	slices.SortFunc(result, compareWorktrees)
 	return result
@@ -59,30 +94,6 @@ func compareWorktrees(a, b bufferEntry) int {
 		}
 	}
 	return 0
-}
-
-func (u *workspaceUI) worktreeEntries() []bufferEntry {
-	entries := u.bufferEntries()
-	saved := make(map[string]bool, len(entries))
-	for _, e := range entries {
-		saved[e.ID] = true
-	}
-	for id, w := range u.workspaces {
-		if id != u.removingID && !saved[id] && w.Managed && w.State == "available" && w.Kind != "bare" {
-			e := worktreeEntry(w)
-			e.Unopened = true
-			entries = append(entries, e)
-		}
-	}
-	slices.SortFunc(entries, compareWorktrees)
-	for i := range entries {
-		if entries[i].State == "available" {
-			if n := slices.IndexFunc(u.data.Activity, func(a core.WorkspaceActivity) bool { return a.WorkspaceID == entries[i].ID }); n >= 0 {
-				entries[i].Activity = u.data.Activity[n].State
-			}
-		}
-	}
-	return entries
 }
 
 func (u *workspaceUI) openWorktree(entry bufferEntry) {
@@ -376,21 +387,19 @@ func searchScore(query, text string) (int, bool) {
 			score += i
 			continue
 		}
-		last := -1
-		gap := 0
+		// Search each suffix once. Keep the original byte-offset score so
+		// multibyte branch names rank the same as before.
+		last, next, gap := -1, 0, 0
 		for _, r := range word {
-			found := false
-			for i, c := range text {
-				if i > last && c == r {
-					gap += i - last - 1
-					last = i
-					found = true
-					break
-				}
-			}
-			if !found {
+			offset := strings.IndexRune(text[next:], r)
+			if offset < 0 {
 				return 0, false
 			}
+			i := next + offset
+			gap += i - last - 1
+			last = i
+			_, size := utf8.DecodeRuneInString(text[i:])
+			next = i + size
 		}
 		score += 1000 + gap
 	}
