@@ -301,6 +301,11 @@ func (u *workspaceUI) dispatch(id actionID) {
 	case "pane.copy":
 		u.startCopy()
 	case "detach":
+		if u.creating != nil && !u.detachAnyway {
+			u.detachAnyway = true
+			u.message = "Press detach again to leave. Worktree setup is still running. You may need to open it later"
+			return
+		}
 		if u.removingID != "" && !u.detachAnyway {
 			u.detachAnyway = true
 			u.message = "Still removing a worktree. Press detach again to leave now; you may need to remove it again later"

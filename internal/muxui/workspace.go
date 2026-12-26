@@ -347,6 +347,7 @@ type picker struct {
 	inspectScroll int
 }
 type workspaceReply struct {
+	createOpening   bool
 	removalProgress string
 	restoreEpoch    uint64
 	copy            *copyReply
@@ -424,6 +425,8 @@ type workspaceUI struct {
 	copy                           *copyView
 	outerBlurred                   bool
 	message                        string
+	worktreeNotice                 string
+	worktreeNoticeUntil            time.Time
 	placementNotice                string
 	requests                       chan func() workspaceReply
 	replies                        chan workspaceReply
@@ -432,6 +435,9 @@ type workspaceUI struct {
 	resizeChange                   buffer.Change
 	create                         *createAnswers
 	longTask                       string
+	creating                       *creation
+	createRecovery                 *picker
+	removalStarted                 time.Time
 	checkingRemoval                bool
 	removingID, removalStatus      string
 	viewError                      bool
@@ -670,6 +676,13 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 		case <-paint:
 			paint = nil
 			lastPaint = time.Now()
+			if !u.worktreeNoticeUntil.IsZero() {
+				if u.message != u.worktreeNotice || !lastPaint.Before(u.worktreeNoticeUntil) {
+					u.clearWorktreeNotice()
+				} else {
+					schedulePaint(time.Until(u.worktreeNoticeUntil))
+				}
+			}
 			readyAtStart := u.framesReady()
 			u.motion.advance(lastPaint, u.motionFrameReady())
 			if err = u.paint(); err != nil {
@@ -677,6 +690,9 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 			}
 			if readyAtStart {
 				awaitingFrame = false
+			}
+			if start := u.progressStart(); !start.IsZero() {
+				schedulePaint(time.Until(lastPaint.Add(time.Second - lastPaint.Sub(start)%time.Second)))
 			}
 			if !u.motion.started.IsZero() {
 				schedulePaint(u.motion.untilNextFrame(lastPaint))
@@ -702,6 +718,11 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 			u.reconcile()
 			dirty()
 		case r := <-u.replies:
+			if r.createOpening {
+				u.creating.opening = true
+				dirty()
+				continue
+			}
 			if r.removalProgress != "" {
 				u.removalStatus = r.removalProgress
 				dirty()
@@ -788,7 +809,11 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 				u.message = ""
 			}
 			if r.then != nil {
+				before := u.workspace
 				r.then(r.err)
+				if before != u.workspace {
+					awaitingFrame, awaitingSince = true, time.Now()
+				}
 			}
 			if r.mutation {
 				u.workflowMutationDone(r.err)
@@ -823,6 +848,12 @@ func Workspace(ctx context.Context, socket, hostDir, id string, opts WorkspaceOp
 				dirty()
 			}
 		case e := <-o.events:
+			if u.creating != nil && u.recording == nil {
+				switch e.(type) {
+				case uv.KeyPressEvent, uv.PasteEvent, uv.MouseClickEvent, uv.MouseWheelEvent:
+					u.creating.stay = true
+				}
+			}
 			if u.followLink(e) {
 				dirty()
 				continue
@@ -1532,7 +1563,11 @@ func (u *workspaceUI) resizeKey(k uv.Key) {
 }
 func (u *workspaceUI) bufferPicker() {
 	add := menuItem{label: "New worktree…", action: "buffer.new", meta: u.keyHint("buffer.new")}
-	if u.readOnly || u.view == nil {
+	if u.creating != nil {
+		add.disabled = "A worktree is already being created"
+	} else if u.createRecovery != nil {
+		add.label = "Review worktree setup…"
+	} else if u.readOnly || u.view == nil {
 		add.disabled = "Writable view required to create a worktree"
 	}
 	items := []menuItem{add}
@@ -1922,6 +1957,34 @@ func (u *workspaceUI) confirmStop(force bool) {
 }
 func (u *workspaceUI) help() { u.actionMenu(true) }
 
+// Successful operations briefly replace the idle hints. Errors and partial
+// opens stay visible, even when they arrive before an earlier notice expires.
+func (u *workspaceUI) showWorktreeNotice(text string) {
+	u.message, u.worktreeNotice = text, text
+	u.worktreeNoticeUntil = time.Now().Add(4 * time.Second)
+}
+
+func (u *workspaceUI) clearWorktreeNotice() {
+	if u.message == u.worktreeNotice {
+		u.message = ""
+	}
+	u.worktreeNotice, u.worktreeNoticeUntil = "", time.Time{}
+}
+
+// Only schedule elapsed-time updates while progress is visible.
+func (u *workspaceUI) progressStart() time.Time {
+	if u.detachAnyway || u.copy != nil {
+		return time.Time{}
+	}
+	if u.creating != nil {
+		return u.creating.started
+	}
+	if u.removalStatus != "" {
+		return u.removalStarted
+	}
+	return time.Time{}
+}
+
 func (u *workspaceUI) paint() error {
 	u.syncFocus()
 	screen := u.outer.screen
@@ -2083,15 +2146,31 @@ func (u *workspaceUI) paint() error {
 			footer = "Finishing recording after the current action"
 		}
 	}
-	if u.removalStatus != "" && !u.detachAnyway {
-		footer = strings.TrimSuffix(u.removalStatus+" · "+footer, " · ")
+	progress := u.progressStart()
+	if !progress.IsZero() {
+		if u.removalStatus != "" {
+			footer = strings.TrimSuffix(u.removalStatus+" · "+footer, " · ")
+		}
+		if job := u.creating; job != nil {
+			status := "Creating " + job.answers.branch + "…"
+			if job.opening {
+				status = "Opening " + job.answers.branch + "…"
+			}
+			footer = strings.TrimSuffix(status+" · "+footer, " · ")
+		}
 	}
 	if u.readOnly {
 		footer = strings.TrimSuffix("READ ONLY · "+footer, " · ")
 	}
 	hint := u.keyHint("help") + " Keys "
 	switchHint := u.keyHint("buffer.pick") + " Switch"
-	if u.menu != nil {
+	if !progress.IsZero() {
+		// Leave the whole row for the operation on narrow terminals.
+		hint = ""
+		if elapsed := int(time.Since(progress).Seconds()); elapsed > 0 {
+			hint = fmt.Sprintf("%ds", elapsed)
+		}
+	} else if u.menu != nil {
 		hint = ""
 	} else if key := u.keyHint("pane.merge"); key != "palette" && !u.readOnly && u.view != nil {
 		lead := footer

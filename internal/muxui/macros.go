@@ -94,7 +94,7 @@ func (u *workspaceUI) recordAction(name string, args any, result any) {
 	*u.recording = candidate
 }
 func (u *workspaceUI) startRecording() {
-	if u.workflowRun != nil || u.pending {
+	if u.workflowRun != nil || u.pending || u.creating != nil {
 		u.message = "Finish the pending workflow/operation first"
 		return
 	}
@@ -327,7 +327,7 @@ func (u *workspaceUI) repeatWorkflow() {
 	u.menu = p
 }
 func (u *workspaceUI) promptWorkflow(name string, def workflow.Definition, repeat int) {
-	if u.recording != nil || u.workflowRun != nil || u.pending {
+	if u.recording != nil || u.workflowRun != nil || u.pending || u.creating != nil {
 		u.message = "Finish recording or the pending operation first"
 		return
 	}

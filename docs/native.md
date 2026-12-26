@@ -88,9 +88,17 @@ Choose Cancel at review to discard it. At the base step, Enter uses what you
 typed unless you arrow to a listed branch.
 Choose an unused branch name for a new worktree. Nothing touches Git until
 Create, which runs the same `_create` as `st native new` and opens the new
-buffer. If setup fails, choose to open the kept worktree anyway or leave it
-closed; if opening fails after creation, you can retry opening without
-creating again. Failure messages name a log file with the full setup output.
+buffer. The bottom bar shows progress and elapsed seconds during creation
+and removal. By default, the new worktree takes focus as soon as it opens.
+If you keep typing, paste, click, scroll or navigate during setup, you stay
+where you are. Look for **Ready** and use Option-w to switch when you want.
+One creation runs at a time per client. Macro recording and playback keep
+their steps in order and wait for creation to finish.
+
+If setup fails, choose to open the kept worktree anyway or leave it closed.
+If opening fails after creation, retry opening without creating again.
+If you kept working, Option-r brings up these choices without interrupting
+your current task. Setup failures include a log file with the full output.
 Detaching during creation or confirmed removal asks for a second press.
 A shell command already in progress can finish after you detach. You may
 need to open a new checkout with `st native open` or forget a removed
@@ -99,8 +107,9 @@ checkout’s saved layout when you return.
 "Remove this worktree" in the action palette (Option-Space) is guarded across both
 runtimes. It refuses the main checkout and any buffer with a borrowed or lent
 terminal, then runs `st rm --check` (uncommitted, unpushed and mid-rebase
-guards). It lists the programs it will stop and asks to confirm; unsaved work
-requires typing the branch name.
+guards). A locked worktree or a failed Git status or history check stops
+removal before programs are asked to exit. The confirmation lists the
+programs it will stop. Unsaved work requires typing the branch name.
 
 After confirmation, removal runs in the background. The workspace switches
 to the most recently used available saved buffer, if any. You can keep

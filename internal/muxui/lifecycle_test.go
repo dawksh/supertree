@@ -148,11 +148,20 @@ func TestCreateWizardGoesBackWithAnswersAndCancelsBeforeCreating(t *testing.T) {
 	if u.menu.step != "1/5" || u.create.branch != "feat" {
 		t.Fatal("reopening the wizard lost answers before creation")
 	}
-	u.create.repo, u.create.repoLabel = "/repo", "repo"
+	t.Setenv("ST_ENTRYPOINT", "")
+	u.create.repo, u.create.repoLabel = t.TempDir(), "repo"
 	u.createReview()
 	press(u, uv.KeyEnter, 0)
-	if !u.pending || len(u.requests) != 1 {
-		t.Fatal("Create did not queue exactly one background request")
+	if u.pending || u.creating == nil {
+		t.Fatal("Create did not start independently of pending layout changes")
+	}
+	u.startCreate()
+	if u.menu != nil || !strings.Contains(u.message, "already being created") {
+		t.Fatal("a second create was allowed")
+	}
+	runQueued(t, u)
+	if u.creating != nil || u.create == nil || !strings.Contains(u.message, "Not created") {
+		t.Fatal("failed creation lost the draft or left the client busy")
 	}
 }
 
@@ -263,7 +272,7 @@ func runQueued(t *testing.T, u *workspaceUI) {
 		if r.then != nil {
 			r.then(r.err)
 		}
-	default:
+	case <-time.After(5 * time.Second):
 		t.Fatal("no queued request")
 	}
 }
@@ -308,11 +317,10 @@ func TestFailureAfterCreationOffersOpeningNotRecreating(t *testing.T) {
 	u.socket = filepath.Join(base, "no-daemon.sock")
 	u.create = &createAnswers{repo: base, repoLabel: "repo", branch: "feat", tabs: []string{"agent"}, tabsSet: true}
 	u.runCreate()
-	runQueued(t, u) // creation succeeds; reading the session fails without a daemon
+	runQueued(t, u) // creation succeeds but opening requires the absent daemon
 	if u.create != nil {
 		t.Fatal("answers kept after the worktree was created; a retry would create again")
 	}
-	runQueued(t, u) // opening fails
 	if u.menu == nil || u.menu.title != "Could not open worktree" || !u.menu.choicesOnly || u.menu.summary[0] != filepath.Join(base, "tree") || u.menu.items[0].label != "Retry open" {
 		t.Fatalf("after-create failure: %+v %q", u.menu, u.message)
 	}
@@ -505,9 +513,34 @@ func TestRemovalConfirmationRejectsNewPrograms(t *testing.T) {
 	u.pending = false
 	u.data = checked.data
 	checked.then(nil)
-	if u.menu == nil || !strings.Contains(u.menu.title, "stops Shell") {
+	if u.menu == nil || !strings.Contains(strings.Join(u.menu.summary, " "), "Stops Shell") || !u.menu.choicesOnly {
 		t.Fatalf("confirmation: %+v", u.menu)
 	}
+	u.pickerQuery("confirm removal")
+	press(u, uv.KeyEnter, 0)
+	if u.menu != nil || u.removingID != "" {
+		t.Fatal("typed-ahead text bypassed the default cancel choice")
+	}
+	if err = os.WriteFile(entry, []byte("#!/bin/sh\nexit 3\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	u.startRemove()
+	runQueued(t, u)
+	if u.menu == nil || !strings.Contains(strings.Join(u.menu.summary, " "), "Stops Shell") || !strings.Contains(u.menu.summary[0], "will be lost") {
+		t.Fatalf("dirty confirmation omitted risk or programs: %+v", u.menu)
+	}
+	press(u, uv.KeyDown, 0)
+	press(u, uv.KeyEnter, 0)
+	u.pickerQuery("wrong-name")
+	press(u, uv.KeyEnter, 0)
+	if u.removingID != "" || !strings.Contains(u.message, "nothing was removed") {
+		t.Fatal("dirty removal did not require an exact name")
+	}
+	if err = os.WriteFile(entry, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	u.startRemove()
+	runQueued(t, u)
 	confirmed := u.menu.title
 	// Launch a real additional process through the existing RPC while the
 	// human's confirmation remains open. It was not in the displayed inventory.
@@ -694,5 +727,87 @@ func TestBackgroundRemovalKeepsNavigationAndOtherEditsIndependent(t *testing.T) 
 	}
 	if !u.pending || u.workspace != "b" || u.removingID != "" || len(u.worktreeEntries()) != 3 || !strings.Contains(u.message, "Could not remove topic") {
 		t.Fatalf("failed removal disrupted another buffer or edit: %q %t %q", u.workspace, u.pending, u.message)
+	}
+}
+
+func TestSetupFailureKeepsCurrentPickerAndRetriesOnlyOpen(t *testing.T) {
+	u := lifecycleFixture(t)
+	base := t.TempDir()
+	entry := filepath.Join(base, "st")
+	t.Setenv("ST_ENTRYPOINT", entry)
+	t.Setenv("TMPDIR", base)
+	u.socket = filepath.Join(base, "absent.sock")
+	if err := os.WriteFile(entry, []byte(`#!/bin/sh
+echo called >> calls
+echo 'hook failed' >&2
+printf '%s/tree\n' "$PWD"
+exit 2
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	u.create = &createAnswers{repo: base, branch: "feat", tabs: []string{"shell"}}
+	u.runCreate()
+	u.workspaces["new"] = workspace.Workspace{ID: "new", RepositoryPath: base, Branch: "feat", Managed: true, State: "available"}
+	u.workspaces["other"] = workspace.Workspace{ID: "other", RepositoryPath: "/other", Branch: "feat", Managed: true, State: "available"}
+	u.bufferPicker()
+	active := u.menu
+	if len(active.items) != 4 || active.items[0].disabled == "" {
+		t.Fatalf("expected two saved buffers and only the other repo's unopened feat: %+v", active.items)
+	}
+	runQueued(t, u)
+	if u.menu != active || u.create != nil || u.creating != nil || u.createRecovery == nil || !strings.Contains(u.message, "M-r") {
+		t.Fatalf("setup failure interrupted picker or lost recovery: %+v %q", u.menu, u.message)
+	}
+	press(u, uv.KeyEscape, 0)
+	press(u, 'r', uv.ModAlt)
+	if u.menu == nil || u.menu.title != "Worktree setup failed" || !strings.Contains(u.menu.summary[1], "hook failed") {
+		t.Fatalf("missing setup error: %+v", u.menu)
+	}
+	press(u, uv.KeyEnter, 0)
+	runQueued(t, u)
+	if u.menu == nil || u.menu.title != "Could not open worktree" || u.menu.items[0].label != "Retry open" {
+		t.Fatalf("failed to offer open retry: %+v", u.menu)
+	}
+	press(u, uv.KeyEnter, 0)
+	runQueued(t, u)
+	if calls, err := os.ReadFile(filepath.Join(base, "calls")); err != nil || string(calls) != "called\n" {
+		t.Fatalf("retried creation instead of opening: %q %v", calls, err)
+	}
+}
+
+func TestCreationCompletionPreservesIndependentEdit(t *testing.T) {
+	u := lifecycleFixture(t)
+	u.pending = true
+	u.creating = &creation{answers: createAnswers{branch: "feat"}, path: "/repo/feat", created: workspace.Workspace{ID: "new", Label: "repo/feat"}}
+	u.finishCreation(u.creating, nil)
+	if !u.pending || u.creating != nil || u.workspace != "a" || !strings.Contains(u.message, "Ready") || u.workspaces["new"].ID != "new" {
+		t.Fatalf("background completion disturbed another edit: %+v", u)
+	}
+}
+
+func TestWorktreeProgressAndDetachWarning(t *testing.T) {
+	u, screen := visualFixture(t, 72, 20, "ansi")
+	u.creating = &creation{answers: createAnswers{branch: "feat"}, started: time.Now().Add(-3 * time.Second)}
+	footer := func() string {
+		t.Helper()
+		if err := u.paint(); err != nil {
+			t.Fatal(err)
+		}
+		return screenLine(screen, u.height-1)
+	}
+	if row := footer(); !strings.Contains(row, "Creating feat") || !strings.HasSuffix(strings.TrimSpace(row), "3s") {
+		t.Fatalf("no elapsed time in %q", row)
+	}
+	u.creating.opening = true
+	if row := footer(); !strings.Contains(row, "Opening feat") {
+		t.Fatalf("missing opening phase: %q", row)
+	}
+	u.dispatch("detach")
+	if row := footer(); u.wantDetach || !strings.Contains(row, "Press detach again") || !u.progressStart().IsZero() {
+		t.Fatalf("missing detach warning: %q", row)
+	}
+	u.dispatch("detach")
+	if !u.wantDetach {
+		t.Fatal("explicit second detach was refused")
 	}
 }

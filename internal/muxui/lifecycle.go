@@ -469,8 +469,16 @@ type createAnswers struct {
 }
 
 func (u *workspaceUI) startCreate() {
+	if u.creating != nil {
+		u.message = "A worktree is already being created"
+		return
+	}
 	if u.readOnly || u.view == nil {
 		u.message = "Writable view required"
+		return
+	}
+	if u.createRecovery != nil {
+		u.menu, u.createRecovery, u.message = u.createRecovery, nil, ""
 		return
 	}
 	if u.create == nil {
@@ -618,80 +626,148 @@ func (u *workspaceUI) createReview() {
 	}}
 }
 
+// The event loop owns the progress fields. The worker receives a frozen
+// recipe and writes its result before queuing the final session refresh.
+type creation struct {
+	answers       createAnswers
+	config        nativeconfig.Config
+	started       time.Time
+	opening, stay bool
+
+	path, output, partial string
+	created               workspace.Workspace
+}
+
+func (u *workspaceUI) settingUp(w workspace.Workspace) bool {
+	return u.creating != nil && w.RepositoryPath == u.creating.answers.repo && w.Branch == u.creating.answers.branch
+}
+
 func (u *workspaceUI) runCreate() {
-	answers := *u.create
-	ctx, socket, config := u.ctx, u.socket, u.config
-	log, err := newShellLog()
-	if err != nil {
-		u.message = "Cannot record setup output: " + err.Error()
+	u.launchCreation(&creation{answers: *u.create, config: u.config})
+}
+
+func (u *workspaceUI) launchCreation(job *creation) {
+	if u.pending || u.creating != nil {
+		u.message = "Wait for the pending operation"
 		return
 	}
-	var created workspace.Workspace
-	var path, partial string
-	open := func() (core.NativeSession, error) {
-		w, err := inspectAt(ctx, socket, path)
+	job.started, job.stay, job.opening = time.Now(), false, job.path != ""
+	u.creating, u.message, u.detachAnyway = job, "", false
+	// Keep a recorded create/open pair ordered with respect to other steps.
+	recording := u.recording != nil
+	u.pending = recording
+	ctx, socket, requests, replies := u.ctx, u.socket, u.requests, u.replies
+	go func() {
+		err := job.prepare(ctx, socket, replies)
+		// Only the final inventory read shares the ordered control queue.
+		// Applying a snapshot from this worker could undo a newer pane edit.
+		select {
+		case requests <- func() workspaceReply {
+			r := workspaceReply{err: err, mutation: recording, quiet: recording}
+			if err == nil {
+				r.data, r.err = readNativeSession(ctx, socket)
+			}
+			r.then = func(err error) { u.finishCreation(job, err) }
+			return r
+		}:
+		case <-ctx.Done():
+		}
+	}()
+}
+
+func (job *creation) prepare(ctx context.Context, socket string, replies chan<- workspaceReply) error {
+	a := job.answers
+	// Once the shell has reported a path, retries can only open that tree.
+	if job.path == "" {
+		log, err := newShellLog()
 		if err != nil {
-			return core.NativeSession{}, err
+			job.output = "Cannot record setup output: " + err.Error()
+			return err
 		}
-		created = w
-		if err = EnsureBuffer(ctx, socket, rpc.Meta{Directory: path}, w, config, answers.tabs); IsPartialOpen(err) {
-			partial = err.Error()
-		} else if err != nil {
-			return core.NativeSession{}, err
+		job.path, err = CreateNewWorktree(context.WithoutCancel(ctx), a.repo, a.branch, a.base, a.repo, log.file)
+		if err != nil {
+			label := "Not created"
+			if errors.Is(err, ErrSetupFailed) {
+				label = "Setup log"
+			}
+			job.output = log.fail(label)
+			return err
 		}
-		return readNativeSession(ctx, socket)
+		log.discard()
+		select {
+		case replies <- workspaceReply{createOpening: true}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	var opened func(error)
-	opened = func(err error) {
-		if err != nil {
-			// The worktree exists; offer to open it again, never to re-create it.
-			u.message = ""
-			u.menu = &picker{title: "Could not open worktree", choicesOnly: true, summary: []string{path, err.Error()}, items: []menuItem{
-				{label: "Retry open", run: func() { u.background("Opening…", open, opened) }},
-				{label: "Leave closed", run: func() {}},
-			}}
-			return
-		}
-		u.workspaces[created.ID] = created
+	w, err := inspectAt(ctx, socket, job.path)
+	if err != nil {
+		return err
+	}
+	job.created, job.partial = w, ""
+	err = EnsureBuffer(ctx, socket, rpc.Meta{Directory: job.path}, w, job.config, a.tabs)
+	if IsPartialOpen(err) {
+		job.partial = err.Error()
+		return nil
+	}
+	return err
+}
+
+func (u *workspaceUI) finishCreation(job *creation, err error) {
+	u.creating, u.detachAnyway = nil, false
+	if err != nil && u.recording != nil {
+		u.stopRecording()
+	}
+	if job.path == "" {
+		// Nothing was created. Keep the draft for another attempt.
+		u.message = job.output
+		return
+	}
+	u.create = nil
+	stay := job.stay || u.pending || u.menu != nil || u.copy != nil || u.draft != nil
+	if err != nil {
+		u.offerOpen(job, err, stay)
+		return
+	}
+	answers, w := job.answers, job.created
+	u.workspaces[w.ID] = w
+	if stay {
+		u.showWorktreeNotice("Ready · " + w.Label + " · " + u.keyHint("buffer.pick") + " Switch")
+	} else {
 		u.recordInhibit = true
-		u.switchBuffer(created.ID, false)
+		u.switchBuffer(w.ID, false)
 		u.recordInhibit = false
-		u.recordAction("workspace.create", workflow.CreateArgs{Repository: answers.repo, Branch: answers.branch, Base: answers.base}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
-		u.recordAction("workspace.open", workflow.OpenArgs{WorkspaceID: created.ID, Tabs: slices.Clone(answers.tabs)}, workflow.TreeResult{WorkspaceID: created.ID, Path: created.Path})
-		u.message = "Opened " + created.Label
-		if partial != "" {
-			u.message = partial
+		u.showWorktreeNotice("Opened " + w.Label)
+	}
+	result := workflow.TreeResult{WorkspaceID: w.ID, Path: w.Path}
+	u.recordAction("workspace.create", workflow.CreateArgs{Repository: answers.repo, Branch: answers.branch, Base: answers.base}, result)
+	u.recordAction("workspace.open", workflow.OpenArgs{WorkspaceID: w.ID, Tabs: slices.Clone(answers.tabs)}, result)
+	if job.partial != "" {
+		if stay {
+			u.message += " · " + job.partial
+		} else {
+			u.message = job.partial
 		}
 	}
-	u.shellTask("Creating "+answers.branch+" and running setup…", func() (core.NativeSession, error) {
-		var err error
-		path, err = CreateNewWorktree(context.WithoutCancel(ctx), answers.repo, answers.branch, answers.base, answers.repo, log.file)
-		if err != nil {
-			return core.NativeSession{}, err
-		}
-		// A successful reply replaces the client's session data.
-		return readNativeSession(ctx, socket)
-	}, func(err error) {
-		if err != nil && u.recording != nil {
-			u.stopRecording()
-		}
-		switch {
-		case errors.Is(err, ErrSetupFailed):
-			u.create = nil
-			u.message = ""
-			u.menu = &picker{title: "Worktree setup failed", choicesOnly: true, summary: []string{path, log.fail("Setup log")}, items: []menuItem{
-				{label: "Open worktree", run: func() { u.background("Opening…", open, opened) }},
-				{label: "Leave closed", run: func() {}},
-			}}
-		case err != nil && path == "":
-			// Nothing was created, so the answers stay for another attempt.
-			u.message = log.fail("Not created")
-		default:
-			log.discard()
-			u.create = nil
-			u.background("Opening "+answers.branch+"…", open, opened)
-		}
-	})
+}
+
+// Don't replace an active picker or intercept terminal input with a prompt
+// after the user has moved on. Keep the same choices available through M-r.
+func (u *workspaceUI) offerOpen(job *creation, err error, stay bool) {
+	title, action, detail := "Could not open worktree", "Retry open", err.Error()
+	if errors.Is(err, ErrSetupFailed) {
+		title, action, detail = "Worktree setup failed", "Open worktree", job.output
+	}
+	menu := &picker{title: title, choicesOnly: true, summary: []string{job.path, detail}, items: []menuItem{
+		{label: action, run: func() { u.launchCreation(job) }},
+		{label: "Leave closed", run: func() {}},
+	}}
+	if stay {
+		u.createRecovery = menu
+		u.message = title + " · " + u.keyHint("buffer.new") + " review · " + job.answers.branch
+	} else {
+		u.menu, u.message = menu, ""
+	}
 }
 
 func (u *workspaceUI) startRemove() {
@@ -764,7 +840,7 @@ func (u *workspaceUI) startRemove() {
 		}
 		reason := check.last()
 		check.discard()
-		programs := "no running programs"
+		programs := "No running programs"
 		running := []string{}
 		for _, target := range confirmed {
 			label := u.programLabel(target.TerminalID)
@@ -774,16 +850,17 @@ func (u *workspaceUI) startRemove() {
 			running = append(running, label)
 		}
 		if len(running) > 0 {
-			programs = "stops " + strings.Join(running, ", ")
+			programs = "Stops " + strings.Join(running, ", ")
 		}
-		title := "Remove " + w.Label + "? " + programs + "; deletes the checkout; merged branch is deleted"
+		title := "Remove " + w.Label + "?"
+		summary := []string{programs, "Deletes the checkout. The branch is deleted only if merged."}
 		items := []menuItem{{label: "Cancel", run: func() {}}}
 		if !dirty {
 			items = append(items, menuItem{label: "Confirm removal", danger: true, run: func() { u.beginRemoval(w, false, confirmed) }})
 		} else {
-			title = w.Label + " has uncommitted or unpushed work (" + reason + ")"
-			items = append(items, menuItem{label: "Force remove, losing that work... (type the branch name)", danger: true, run: func() {
-				p := &picker{title: "Type " + w.Branch + " to force-remove; unsaved work is lost | Esc cancels"}
+			summary = append([]string{"Uncommitted or unpushed work will be lost."}, summary...)
+			items = append(items, menuItem{label: "Force remove… (type the branch name)", detail: reason, danger: true, run: func() {
+				p := &picker{title: "Type " + w.Branch + " to force-remove", summary: []string{"Unsaved work will be lost.", w.Branch}}
 				p.free = func(text string) {
 					if text != w.Branch {
 						u.message = "Name did not match; nothing was removed"
@@ -796,7 +873,7 @@ func (u *workspaceUI) startRemove() {
 		}
 		// Input stays live during the check. Typed-ahead text must not filter
 		// this menu down to the destructive row.
-		u.menu = &picker{title: title, items: items, choicesOnly: true}
+		u.menu = &picker{title: title, summary: summary, items: items, choicesOnly: true}
 	}
 	select {
 	case u.requests <- func() workspaceReply {
@@ -804,6 +881,7 @@ func (u *workspaceUI) startRemove() {
 		return workspaceReply{data: d, err: err, then: confirm}
 	}:
 		u.checkingRemoval = true
+		u.removalStarted = time.Now()
 		u.removalStatus = "Checking " + w.Branch + " for unsaved work…"
 		u.message = ""
 	default:
@@ -825,6 +903,7 @@ func (u *workspaceUI) beginRemoval(w workspace.Workspace, force bool, confirmed 
 		u.message = "Cannot record removal output: " + err.Error()
 		return
 	}
+	u.removalStarted = time.Now()
 	u.removingID, u.removalStatus = w.ID, "Rechecking "+w.Branch+"…"
 	u.message, u.detachAnyway = "", false
 	for _, e := range u.recentEntries() {
@@ -845,6 +924,7 @@ func (u *workspaceUI) beginRemoval(w workspace.Workspace, force bool, confirmed 
 			}
 		}
 		removed, err := removeNative(ctx, socket, w, force, log.file, confirmed, progress)
+		success := err == nil
 		message := "Removed " + w.Label
 		switch {
 		case err == nil:
@@ -869,7 +949,11 @@ func (u *workspaceUI) beginRemoval(w workspace.Workspace, force bool, confirmed 
 				if u.workspace == w.ID {
 					u.reconcile()
 				}
-				u.message = message
+				if success && err == nil {
+					u.showWorktreeNotice(message)
+				} else {
+					u.message = message
+				}
 			}}
 		}:
 		case <-ctx.Done():

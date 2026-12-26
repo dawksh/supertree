@@ -20,7 +20,7 @@ func navigationFixture() *workspaceUI {
 	makeDoc := func(id string) buffer.Document {
 		return buffer.Document{Version: 1, WorkspaceID: id, Tabs: []buffer.Tab{{ID: "agent", Name: "Agent", Root: "split", Nodes: []buffer.Node{{ID: "left", Kind: "pane", TerminalID: id + "agent"}, {ID: "right", Kind: "pane", TerminalID: id + "editor"}, {ID: "split", Kind: "split", Axis: "columns", Ratio: 50, Children: []string{"left", "right"}}}}, {ID: "shell", Name: "Shell", Root: "shell-pane", Nodes: []buffer.Node{{ID: "shell-pane", Kind: "pane", TerminalID: id + "shell"}}}}}
 	}
-	u := &workspaceUI{ctx: context.Background(), workspace: "a", tab: "agent", focus: "right", width: 120, height: 30, data: core.NativeSession{Buffers: core.Buffers{Buffers: []core.SavedBuffer{{Revision: 1, Buffer: makeDoc("b")}, {Revision: 1, Buffer: makeDoc("a")}}}}, workspaces: map[string]workspace.Workspace{"a": {ID: "a", RepositoryPath: "/repo", Path: "/repo/main", Label: "main", Branch: "main", State: "available"}, "b": {ID: "b", RepositoryPath: "/repo", Path: "/repo/second", Label: "second", Branch: "feature", State: "missing"}}, panes: map[string]*livePane{}, requests: make(chan func() workspaceReply, 1)}
+	u := &workspaceUI{ctx: context.Background(), workspace: "a", tab: "agent", focus: "right", width: 120, height: 30, data: core.NativeSession{Buffers: core.Buffers{Buffers: []core.SavedBuffer{{Revision: 1, Buffer: makeDoc("b")}, {Revision: 1, Buffer: makeDoc("a")}}}}, workspaces: map[string]workspace.Workspace{"a": {ID: "a", RepositoryPath: "/repo", Path: "/repo/main", Label: "main", Branch: "main", State: "available"}, "b": {ID: "b", RepositoryPath: "/repo", Path: "/repo/second", Label: "second", Branch: "feature", State: "missing"}}, panes: map[string]*livePane{}, requests: make(chan func() workspaceReply, 1), replies: make(chan workspaceReply, 2)}
 	u.keys, _ = buildKeymap(nativeconfig.Config{})
 	return u
 }
@@ -453,5 +453,20 @@ func TestPickerFuzzySearchPreservesOrderAcrossUnicodeAndRepeatedLetters(t *testi
 	}}
 	if got := fmt.Sprint(p.visible()); got != "[3 2 0]" {
 		t.Fatalf("wrong search matches or order: %s", got)
+	}
+}
+
+func TestWorktreeSuccessDoesNotDisplaceNewerErrors(t *testing.T) {
+	u := navigationFixture()
+	u.showWorktreeNotice("Removed old")
+	u.message = "Connection lost"
+	u.clearWorktreeNotice()
+	if u.message != "Connection lost" || !u.worktreeNoticeUntil.IsZero() {
+		t.Fatal("expired notice erased a newer error or kept the timer alive")
+	}
+	u.showWorktreeNotice("Ready")
+	u.selectBuffer("b")
+	if u.message != "" || !u.worktreeNoticeUntil.IsZero() {
+		t.Fatal("worktree switch left a stale success notice")
 	}
 }
