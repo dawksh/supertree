@@ -31,21 +31,14 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	}
 	width := min(68, u.width-4)
 	notice := p.notice
-	if p.selected < len(visible) {
-		item := p.items[visible[p.selected]]
-		if notice == "" {
-			notice = item.disabled
-		}
-		if notice == "" {
-			notice = item.resumeHint
-		}
-		if notice == "" && item.resume != nil {
-			notice = "Enter start fresh · Ctrl-R resume agent"
-		}
-		if notice == "" && p.preview && item.meta != "" && u.height >= 12 {
-			notice = item.detail
-		}
+	if notice == "" && p.selected < len(visible) {
+		notice = u.pickerNotice(p.items[visible[p.selected]])
 	}
+	// Reserve the same detail line while moving through these results. A
+	// disabled action or resume hint should never shift the list by a row.
+	reserveNotice := notice != "" || slices.ContainsFunc(visible, func(i int) bool {
+		return u.pickerNotice(p.items[i]) != ""
+	})
 	// Reserve the row for the selected action before adding context. Tab
 	// exposes every line in the inspection view at any terminal size.
 	summaryRows := u.height - 7
@@ -61,7 +54,9 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	x := (u.width - width) / 2
 	y := min(max(1, u.height/8), (u.height-min(baseRows+max(1, len(p.items)), u.height-2))/2)
 	rows := baseRows + max(1, len(visible))
-	if notice != "" {
+	// A free-form prompt already has a blank row for validation.
+	freeRow := len(visible) == 0 && p.free != nil
+	if reserveNotice && !freeRow {
 		rows++
 	}
 	height := min(rows, u.height-y-1)
@@ -80,7 +75,7 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 		row++
 	}
 	footer := y + height - 2
-	showNotice := notice != "" && footer-row >= 2
+	showNotice := reserveNotice && (footer-row >= 2 || freeRow)
 	room := footer - row
 	if showNotice {
 		room--
@@ -89,7 +84,7 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	for i := start; i < len(visible) && i-start < room; i++ {
 		item := p.items[visible[i]]
 		prefix, kind := pickerRowStyle(item, i == p.selected)
-		u.chromeRow(screen, buffer.Rect{X: inner.X, Y: row + i - start, Width: inner.Width}, prefix+item.label, item.meta, kind)
+		u.choiceRow(screen, buffer.Rect{X: inner.X, Y: row + i - start, Width: inner.Width}, prefix+item.label, item.meta, kind)
 	}
 	if len(visible) == 0 && p.free == nil && !p.choicesOnly {
 		u.chrome(screen, inner.X, row, inner.Width, pickerEmptyText(p), "raised")
@@ -109,6 +104,20 @@ func (u *workspaceUI) paintPicker(screen *uv.TerminalScreen) {
 	u.chrome(screen, inner.X, footer, inner.Width, hint, "raised")
 }
 
+func (u *workspaceUI) pickerNotice(item menuItem) string {
+	switch {
+	case item.disabled != "":
+		return item.disabled
+	case item.resumeHint != "":
+		return item.resumeHint
+	case item.resume != nil:
+		return "Enter start fresh · Ctrl-R resume agent"
+	case u.menu.preview && item.meta != "" && u.height >= 12:
+		return item.detail
+	}
+	return ""
+}
+
 func pickerEmptyText(p *picker) string {
 	if p.query == "" && p.empty != "" {
 		return p.empty
@@ -121,16 +130,18 @@ func pickerHint(p *picker, width int) string {
 	if p.back != nil {
 		escape = "Esc back"
 	}
-	if width < 28 {
-		return "Enter · Tab · Esc"
+	if p.free != nil && len(p.items) == 0 {
+		if hint := "Enter continue · " + escape; ansi.StringWidth(hint) <= width {
+			return hint
+		}
+		return "Enter · Esc"
 	}
-	if p.free != nil && len(p.items) == 0 && len(p.summary) == 0 {
-		return "Enter continue · " + escape
+	for _, hint := range []string{"↑/↓ select · Enter choose · Tab info · " + escape, "Enter · Tab info · " + escape, "Enter · Tab · Esc"} {
+		if ansi.StringWidth(hint) <= width {
+			return hint
+		}
 	}
-	if width < 48 {
-		return "Enter · Tab info · " + escape
-	}
-	return "↑/↓ select · Enter choose · Tab info · " + escape
+	return "Enter · Esc"
 }
 
 func (u *workspaceUI) paintBox(screen uv.Screen, r buffer.Rect, kind string) {
@@ -163,11 +174,11 @@ func (u *workspaceUI) paintCompactPicker(screen *uv.TerminalScreen, visible []in
 	if y < u.height && len(visible) > 0 {
 		item := p.items[visible[min(p.selected, len(visible)-1)]]
 		prefix, kind := pickerRowStyle(item, true)
-		u.chromeRow(screen, buffer.Rect{Y: y, Width: u.width}, prefix+item.label, item.meta, kind)
+		u.choiceRow(screen, buffer.Rect{Y: y, Width: u.width}, prefix+item.label, item.meta, kind)
 		y++
 		notice := p.notice
 		if notice == "" {
-			notice = item.disabled
+			notice = u.pickerNotice(item)
 		}
 		if notice != "" && y < u.height {
 			u.chrome(screen, 0, y, u.width, notice, "raised")
@@ -315,10 +326,10 @@ func (u *workspaceUI) paintPickerQuery(screen *uv.TerminalScreen, x, y, width in
 	prompt := "› "
 	budget := max(0, width-3)
 	if length > budget {
-		query = ansi.Cut(query, length-budget, length)
+		query = textTail(query, length-budget)
 		prompt = "‹ "
 	}
-	if query == "" {
+	if length == 0 {
 		placeholder := "type to filter…"
 		if u.menu.free != nil {
 			placeholder = "type an answer…"

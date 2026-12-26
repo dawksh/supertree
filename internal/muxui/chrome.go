@@ -146,18 +146,36 @@ func (u *workspaceUI) chromeRow(screen uv.Screen, rect buffer.Rect, left, right,
 	fillChrome(screen, buffer.Rect{X: rect.X, Y: rect.Y, Width: rect.Width, Height: 1}, u.style(kind))
 	u.writeChromeRow(screen, rect, left, right, kind)
 }
-func (u *workspaceUI) writeChromeRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
-	left, right = u.ownedText(left), u.ownedText(right)
+
+func (u *workspaceUI) choiceRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
 	style := u.style(kind)
+	fillChrome(screen, buffer.Rect{X: rect.X, Y: rect.Y, Width: rect.Width, Height: 1}, style)
+	left = u.ownedText(left)
+	room := u.paintRight(screen, rect, left, right, style)
+	putStyledText(screen, rect.X, rect.Y, room, u.fitName(left, room), style)
+}
+
+func (u *workspaceUI) writeChromeRow(screen uv.Screen, rect buffer.Rect, left, right, kind string) {
+	left = u.ownedText(left)
+	style := u.style(kind)
+	room := u.paintRight(screen, rect, left, right, style)
+	putStyledText(screen, rect.X, rect.Y, room, ansi.Truncate(left, max(0, room), u.ellipsis()), style)
+}
+
+func (u *workspaceUI) paintRight(screen uv.Screen, rect buffer.Rect, left, right string, style uv.Style) int {
 	room := rect.Width
+	if right == "" {
+		return room
+	}
+	right = u.ownedText(right)
 	rw := ansi.StringWidth(right)
 	// Identity leads; optional right metadata disappears before it squeezes the
 	// primary label to a handful of cells.
-	if right != "" && room >= rw+min(16, ansi.StringWidth(left))+3 {
+	if room >= rw+min(16, ansi.StringWidth(left))+3 {
 		putStyledText(screen, rect.X+room-rw-1, rect.Y, rw, right, style)
 		room -= rw + 2
 	}
-	putStyledText(screen, rect.X, rect.Y, room, ansi.Truncate(left, max(0, room), u.ellipsis()), style)
+	return room
 }
 func (u *workspaceUI) ellipsis() string {
 	if u.theme != nil && u.theme.ASCII {
@@ -165,6 +183,32 @@ func (u *workspaceUI) ellipsis() string {
 	}
 	return "…"
 }
+
+// Names often differ only in a ticket number or the last part of a branch.
+// Keep both ends visible, measuring whole graphemes in terminal cells.
+func (u *workspaceUI) fitName(name string, width int) string {
+	length := ansi.StringWidth(name)
+	if length <= width {
+		return name
+	}
+	if width < 7 {
+		return ansi.Truncate(name, max(0, width), u.ellipsis())
+	}
+	tail := textTail(name, length-width/3)
+	return ansi.Truncate(name, width-ansi.StringWidth(tail), u.ellipsis()) + tail
+}
+
+// Drop whole graphemes through the cut, including a wide glyph spanning it.
+// The remaining text must fit even when the cursor needs the very last cell.
+func textTail(text string, drop int) string {
+	for len(text) > 0 && drop > 0 {
+		cluster, width := ansi.FirstGraphemeCluster(text, ansi.GraphemeWidth)
+		text = text[len(cluster):]
+		drop -= width
+	}
+	return text
+}
+
 func (u *workspaceUI) programLabel(id string) string {
 	for _, p := range u.data.Programs {
 		if p.TerminalID == id {
@@ -371,14 +415,17 @@ func (u *workspaceUI) paintChrome(screen *uv.TerminalScreen) {
 func (u *workspaceUI) paintBreadcrumb(screen uv.Screen, area buffer.Rect) {
 	label := u.ownedText(u.breadcrumb())
 	repo, branch, ok := strings.Cut(label, " / ")
-	if !ok || ansi.StringWidth(label) > area.Width {
-		u.chromeRow(screen, area, label, "", "location")
+	if !ok || area.Width < 12 {
+		u.chrome(screen, area.X, area.Y, area.Width, u.fitName(label, area.Width), "location")
 		return
+	}
+	if ansi.StringWidth(label) > area.Width {
+		repo = u.fitName(repo, area.Width-3-min(area.Width/2, ansi.StringWidth(branch)))
 	}
 	prefix := repo + " / "
 	width := ansi.StringWidth(prefix)
 	putStyledText(screen, area.X, area.Y, width, prefix, u.style("surface"))
-	putStyledText(screen, area.X+width, area.Y, area.Width-width, branch, u.style("location"))
+	putStyledText(screen, area.X+width, area.Y, area.Width-width, u.fitName(branch, area.Width-width), u.style("location"))
 }
 
 type tabCell struct {
@@ -404,21 +451,9 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 	if len(labels) == 0 || area.Width == 0 {
 		return
 	}
-	start := 0
-	for start < active {
-		n := 0
-		for i := start; i <= active; i++ {
-			n += labels[i].width
-		}
-		room := area.Width
-		if start > 0 {
-			room -= 2
-		}
-		if n <= room {
-			break
-		}
-		start++
-	}
+	// Anchor the strip to the active tab. Keep complete neighbors and reserve
+	// the overflow marks up front so neither mark overwrites the active tab.
+	start, stop := bar.visible(area.Width)
 	gap, padding := 0, 1
 	if area.Width > total+len(labels)-1 {
 		gap = 1
@@ -429,12 +464,18 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		}
 	}
 	x := area.X + max(0, area.Width-total-1)
-	if start > 0 && area.Width >= 2+min(8, labels[active].width) {
-		u.chrome(screen, x, y, 2, "‹ ", "tab")
-		x += 2
-	}
 	end := area.X + area.Width
-	for i := start; i < len(labels) && x < end; i++ {
+	if area.Width >= 8 {
+		if start > 0 {
+			u.chrome(screen, x, y, 1, "‹", "tab")
+			x++
+		}
+		if stop < len(labels) {
+			end--
+			u.chrome(screen, end, y, 1, "›", "tab")
+		}
+	}
+	for i := start; i < stop && x < end; i++ {
 		kind := "tab"
 		if i == active {
 			kind = "tab-active"
@@ -449,21 +490,46 @@ func (u *workspaceUI) paintTabs(screen uv.Screen, area buffer.Rect, y int) {
 		if width-len(slot) < 7 {
 			suffix = ""
 		}
-		text := strings.Repeat(" ", padding) + slot + ansi.Truncate(label.label, max(0, width-2*padding-len(slot)-ansi.StringWidth(suffix)), u.ellipsis()) + suffix
+		pad := min(padding, max(0, (width-1)/2))
+		text := strings.Repeat(" ", pad) + slot + u.fitName(label.label, width-2*pad-len(slot)-ansi.StringWidth(suffix)) + suffix
 		u.chrome(screen, x, y, width, text, kind)
 		x += width + gap
-		if x >= end && i+1 < len(labels) && width >= 2 {
-			u.chrome(screen, end-1, y, 1, "›", "tab")
-		}
 	}
+}
+
+func (bar tabBar) visible(width int) (int, int) {
+	if width >= bar.total {
+		return 0, len(bar.labels)
+	}
+	start, stop := bar.active, bar.active+1
+	fits := func(start, stop, used int) bool {
+		if start > 0 {
+			used++
+		}
+		if stop < len(bar.labels) {
+			used++
+		}
+		return used <= width
+	}
+	used := bar.labels[start].width
+	for start > 0 && fits(start-1, stop, used+bar.labels[start-1].width) {
+		start--
+		used += bar.labels[start].width
+	}
+	for stop < len(bar.labels) && fits(start, stop+1, used+bar.labels[stop].width) {
+		used += bar.labels[stop].width
+		stop++
+	}
+	return start, stop
 }
 
 type sidebarRow struct{ text, right, id, kind, activity string }
 
 func (u *workspaceUI) sidebarRows() []sidebarRow {
-	rows := []sidebarRow{}
+	entries := u.worktreeEntries()
+	rows := make([]sidebarRow, 0, len(entries)+1)
 	repo := ""
-	for _, e := range u.worktreeEntries() {
+	for _, e := range entries {
 		if e.Repo != repo || len(rows) == 0 {
 			if len(rows) > 0 {
 				rows = append(rows, sidebarRow{kind: "rail"})
@@ -532,6 +598,11 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 		selected = u.sidebarSelection
 	}
 	index := slices.IndexFunc(rows, func(r sidebarRow) bool { return r.id == selected })
+	if room == 1 && index >= 0 {
+		r := rows[index]
+		u.choiceRow(screen, buffer.Rect{Y: startY, Width: width}, r.text, r.right, r.kind)
+		return
+	}
 	start := sidebarStart(rows, index, room)
 	if heading := sidebarHeading(rows, index); heading >= 0 && heading < start && room >= 3 {
 		// Keep the selected buffer's repository visible when scrolling moves
@@ -548,10 +619,10 @@ func (u *workspaceUI) paintSidebar(screen uv.Screen) {
 		used += rows[end].height()
 	}
 	if start > 0 && room > 0 {
-		u.chrome(screen, width-2, startY, 1, "↑", "rail")
+		u.chrome(screen, width-1, startY, 1, "↑", "rail")
 	}
 	if end < len(rows) && room > 0 {
-		u.chrome(screen, width-2, startY+room-1, 1, "↓", "rail")
+		u.chrome(screen, width-1, startY+room-1, 1, "↓", "rail")
 	}
 	if u.workspaceLeft() != 0 {
 		line := uv.Cell{Content: u.ownedText("│"), Width: 1, Style: u.style("surface-border")}
@@ -621,12 +692,14 @@ func (u *workspaceUI) sidebarHints(width int) []string {
 }
 
 func (u *workspaceUI) paintSidebarRow(screen uv.Screen, r sidebarRow, y, width int) {
-	x, w := 0, width
-	if width >= 16 && (r.kind == "worktree-current" || r.kind == "selection") {
+	// Reserve the outermost cell for scroll marks. Names then fit identically
+	// on either side of a focus change, even when a row is highlighted.
+	x, w := 0, max(1, width-1)
+	if width >= 16 && r.id != "" {
 		x, w = 1, width-2
 		r.text = strings.TrimPrefix(r.text, " ")
 	}
-	u.chromeRow(screen, buffer.Rect{X: x, Y: y, Width: w}, r.text, r.right, r.kind)
+	u.choiceRow(screen, buffer.Rect{X: x, Y: y, Width: w}, r.text, r.right, r.kind)
 	if r.id == "" {
 		return
 	}
