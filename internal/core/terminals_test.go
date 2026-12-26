@@ -365,11 +365,23 @@ func TestNativeRestartResumeAndCloseRemovedBuffer(t *testing.T) {
 	program := func(script string) terminal.Definition {
 		return terminal.Definition{WorkspaceID: workspaceID, Executable: "/bin/sh", Args: []string{"-c", script}, Directory: linked, Environment: map[string]string{"PATH": "/usr/bin:/bin"}, Columns: 80, Rows: 24}
 	}
-	value, err := callNative(ctx, r, "buffer.open", core.BufferOpen{WorkspaceID: workspaceID, Tabs: []core.OpenTab{{Name: "agent", Definition: program("printf fresh >> runs; exit 0")}}})
-	if err != nil {
+	main := nativeDocument(workspace.IDForPath(repo), "shell")
+	if _, err := callNative(ctx, r, "buffer.save", core.BufferSave{Edits: []core.BufferEdit{{Buffer: main}}}); err != nil {
 		t.Fatal(err)
 	}
-	saved := value.(core.Buffers).Buffers[0]
+	open := core.BufferOpen{WorkspaceID: workspaceID, Tabs: []core.OpenTab{{Name: "agent", Definition: program("printf fresh >> runs; exit 0")}}}
+	var saved core.SavedBuffer
+	for range 2 {
+		value, err := callNative(ctx, r, "buffer.open", open)
+		if err != nil {
+			t.Fatal(err)
+		}
+		buffers := value.(core.Buffers).Buffers
+		if len(buffers) != 1 || buffers[0].Buffer.WorkspaceID != workspaceID || buffers[0].Revision != 1 {
+			t.Fatalf("open did not return only the selected worktree: %+v", buffers)
+		}
+		saved = buffers[0]
+	}
 	id := saved.Buffer.Terminals[0].ID
 	waitState := func(generation int64, want string) {
 		t.Helper()
@@ -426,14 +438,13 @@ func TestNativeRestartResumeAndCloseRemovedBuffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitState(2, "exited")
-	value, err = callNative(ctx, r, "buffer.close", closeArgs)
+	value, err := callNative(ctx, r, "buffer.close", closeArgs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, b := range value.(core.Buffers).Buffers {
-		if b.Buffer.WorkspaceID == workspaceID {
-			t.Fatal("closed buffer is still listed")
-		}
+	remaining := value.(core.Buffers).Buffers
+	if len(remaining) != 1 || remaining[0].Buffer.WorkspaceID != main.WorkspaceID || remaining[0].Revision != 1 {
+		t.Fatalf("close did not preserve the other worktree: %+v", remaining)
 	}
 }
 
